@@ -5,6 +5,7 @@ import {
   manifest,
 } from "../../test/integration/database-helper";
 import { licenseKeyHmac } from "../security/license-key.service";
+import { activations } from "./schema";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "commerce reconciliation",
@@ -162,6 +163,154 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ).rows[0]?.n,
       ).toBe(0);
     });
+    it("reconciles provider-owned instance deactivation and frees the activation slot", async () => {
+      const source = manifest();
+      source.instances.push({
+        id: "legacy-1",
+        licenseId: "license-1",
+        deviceName: "Old Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      source.instances[0]!.deviceName = "Updated Provider Device";
+      source.instances[0]!.activatedAt = "2026-02-01T00:00:00Z";
+      source.instances[0]!.deactivatedAt = "2026-03-01T00:00:00Z";
+      expect(
+        await context.commerce.applyLegacyManifest(source, "dry-run"),
+      ).toMatchObject({
+        ok: true,
+        updated: { activations: 1 },
+        skipped: { activations: 0 },
+      });
+      expect(
+        (await context.db.select().from(activations))[0]?.deactivatedAt,
+      ).toBeNull();
+      expect(
+        await context.commerce.applyLegacyManifest(source, "apply"),
+      ).toMatchObject({
+        ok: true,
+        updated: { activations: 1 },
+        skipped: { activations: 0 },
+      });
+      expect((await context.db.select().from(activations))[0]).toMatchObject({
+        deviceName: "Updated Provider Device",
+        activatedAt: new Date("2026-02-01T00:00:00Z"),
+        deactivatedAt: new Date("2026-03-01T00:00:00Z"),
+        carvdActivatedAt: null,
+      });
+      await expect(
+        context.licenses.activateInstallation({
+          keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+          deviceIdHash: "a".repeat(64),
+          deviceName: "Available Slot",
+          at: new Date("2026-11-16T00:00:00Z"),
+        }),
+      ).resolves.toMatchObject({ migrationReplacement: false });
+      expect(
+        await context.commerce.applyLegacyManifest(source, "apply"),
+      ).toMatchObject({
+        ok: true,
+        skipped: { activations: 1 },
+        updated: { activations: 0 },
+      });
+    });
+    it.each([false, true])(
+      "preserves Carvd-owned instance state after provider changes (deactivated: %s)",
+      async (deactivated) => {
+        const source = manifest();
+        source.instances.push({
+          id: "legacy-1",
+          licenseId: "license-1",
+          deviceName: "Old Device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: null,
+        });
+        await context.commerce.applyLegacyManifest(source, "apply");
+        const input = {
+          keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+          deviceIdHash: "a".repeat(64),
+          deviceName: "Carvd Device",
+          legacyInstanceId: "legacy-1",
+          at: new Date("2026-11-16T00:00:00Z"),
+        };
+        await context.licenses.activateInstallation(input);
+        if (deactivated) await context.licenses.deactivateInstallation(input);
+        const before = await context.db.select().from(activations);
+        expect(before[0]).toMatchObject({
+          deviceName: "Carvd Device",
+          deviceIdHash: "a".repeat(64),
+          carvdActivatedAt: input.at,
+          deactivatedAt: deactivated ? input.at : null,
+        });
+        source.instances[0]!.deviceName = "Changed Provider Device";
+        source.instances[0]!.activatedAt = "2026-02-01T00:00:00Z";
+        source.instances[0]!.deactivatedAt = deactivated
+          ? null
+          : "2026-03-01T00:00:00Z";
+        for (const mode of ["dry-run", "apply"] as const) {
+          expect(
+            await context.commerce.applyLegacyManifest(source, mode),
+          ).toMatchObject({
+            ok: true,
+            skipped: { activations: 1 },
+            updated: { activations: 0 },
+          });
+          expect(await context.db.select().from(activations)).toEqual(before);
+        }
+      },
+    );
+    it.each([false, true])(
+      "rejects imported instance association changes atomically (Carvd-owned: %s)",
+      async (carvdOwned) => {
+        const source = manifest();
+        source.instances.push({
+          id: "legacy-1",
+          licenseId: "license-1",
+          deviceName: "Old Device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: null,
+        });
+        await context.commerce.applyLegacyManifest(source, "apply");
+        if (carvdOwned)
+          await context.licenses.activateInstallation({
+            keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+            deviceIdHash: "a".repeat(64),
+            deviceName: "Carvd Device",
+            legacyInstanceId: "legacy-1",
+            at: new Date("2026-11-16T00:00:00Z"),
+          });
+        const before = await context.db.select().from(activations);
+        source.customers[0]!.displayName = "Must Not Apply";
+        source.licenses.push({
+          ...source.licenses[0]!,
+          id: "license-2",
+          key: "Second-Key",
+        });
+        source.instances[0]!.licenseId = "license-2";
+        source.instances.push({ ...source.instances[0]!, id: "legacy-2" });
+        for (const mode of ["dry-run", "apply"] as const) {
+          expect(
+            await context.commerce.applyLegacyManifest(source, mode),
+          ).toMatchObject({
+            ok: false,
+            conflicts: [{ code: "association_conflict", recordId: "legacy-1" }],
+          });
+          expect(await context.db.select().from(activations)).toEqual(before);
+          expect(
+            (
+              await context.db.execute(
+                sql`select count(*)::int as n from licenses`,
+              )
+            ).rows[0]?.n,
+          ).toBe(1);
+          expect(
+            (await context.db.execute(sql`select display_name from customers`))
+              .rows[0]?.display_name,
+          ).toBe("Test Buyer");
+        }
+      },
+    );
     it("does not replay an old import over a migrated or deactivated activation", async () => {
       const source = manifest();
       source.instances.push({

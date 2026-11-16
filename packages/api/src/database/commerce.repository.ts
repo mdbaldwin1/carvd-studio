@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { createHash, createHmac } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
 import {
   licenseKeyHmac,
@@ -334,12 +334,31 @@ export class CommerceRepository {
         row.deactivatedAt === null ? null : new Date(row.deactivatedAt),
       carvdActivatedAt: null,
     }));
+    for (const row of activationRows) {
+      const existing = existingActivations.find(
+        (activation) => activation.id === row.id,
+      );
+      if (existing && existing.licenseId !== row.licenseId)
+        report.conflicts.push({
+          code: "association_conflict",
+          recordId: safeId(row.legacyInstanceId),
+        });
+    }
+    if (report.conflicts.length) throw new ImportConflictError(report);
+    const providerOwnedActivations = activationRows.filter(
+      (row) =>
+        !existingActivations.some(
+          (existing) =>
+            existing.id === row.id && existing.carvdActivatedAt !== null,
+        ),
+    );
+    report.skipped.activations =
+      activationRows.length - providerOwnedActivations.length;
     const writes = new Set<string>();
     const count = (
       entity: ImportEntity,
       rows: { id: string }[],
       existing: { id: string }[],
-      immutable = false,
     ) => {
       for (const row of rows) {
         const old = existing.find((e) => e.id === row.id);
@@ -347,7 +366,6 @@ export class CommerceRepository {
           report.inserted[entity]++;
           writes.add(`${entity}:${row.id}`);
         } else if (
-          immutable ||
           Object.entries(row).every(
             ([key, value]) =>
               JSON.stringify(value) ===
@@ -365,8 +383,8 @@ export class CommerceRepository {
     count("purchases", purchaseRows, existingPurchases);
     count("entitlements", grantRows, existingGrants);
     count("licenses", licenseRows, existingLicenses);
-    // Imported snapshots never overwrite activations after Carvd has taken ownership.
-    count("activations", activationRows, existingActivations, true);
+    // Reconcile provider snapshots only until Carvd takes ownership of the instance.
+    count("activations", providerOwnedActivations, existingActivations);
     report.ok = true;
     if (mode === "dry-run") return report;
     if (manifest.orders.length) {
@@ -443,13 +461,32 @@ export class CommerceRepository {
         });
     for (const row of activationRows.filter((row) =>
       writes.has(`activations:${row.id}`),
-    ))
-      await tx
-        .insert(activations)
-        .values(row)
-        .onConflictDoNothing({
-          target: [activations.licenseId, activations.legacyInstanceId],
-        });
+    )) {
+      if (existingActivations.some((existing) => existing.id === row.id)) {
+        await tx
+          .update(activations)
+          .set({
+            deviceIdHash: row.deviceIdHash,
+            deviceName: row.deviceName,
+            legacyInstanceId: row.legacyInstanceId,
+            activatedAt: row.activatedAt,
+            deactivatedAt: row.deactivatedAt,
+          })
+          .where(
+            and(
+              eq(activations.id, row.id),
+              isNull(activations.carvdActivatedAt),
+            ),
+          );
+      } else {
+        await tx
+          .insert(activations)
+          .values(row)
+          .onConflictDoNothing({
+            target: [activations.licenseId, activations.legacyInstanceId],
+          });
+      }
+    }
     return report;
   }
 
