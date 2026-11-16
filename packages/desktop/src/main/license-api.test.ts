@@ -130,6 +130,58 @@ describe('provider-neutral Carvd licensing transport', () => {
     );
   });
 
+  it.each([
+    { error: { code: 'license_revoked' } },
+    { error: { code: 'license_revoked', message: 'License request could not be completed.' } },
+    { error: { code: 'license_revoked' }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: '' }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: '   ' }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: null }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: {} }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: ['message'] }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: 'message', extra: true }, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: 'request-id', extra: true },
+    { error: [{ code: 'license_revoked', message: 'message' }], requestId: 'request-id' },
+    { error: null, requestId: 'request-id' },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: '' },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: 'a'.repeat(65) },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: 'with spaces' },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: 'unsafe\n' },
+    { error: { code: 'license_revoked', message: 'message' }, requestId: 123 },
+    { error: { code: 'not_supported', message: 'message' }, requestId: 'request-id' },
+    { error: { code: 'timeout', message: 'message' }, requestId: 'request-id' }
+  ])('treats malformed or unsupported error envelopes as an unavailable service: %j', async (body) => {
+    fetchMock.mockResolvedValue(response(body, 403));
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+      code: 'invalid_response',
+      unavailable: true
+    });
+  });
+
+  it('treats a non-JSON error response as unavailable', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>upstream failed</html>', { status: 403 }));
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+      code: 'invalid_response',
+      unavailable: true
+    });
+  });
+
+  it.each(['r', 'A'.repeat(64)])(
+    'accepts the server request-id boundary %s for an authoritative error',
+    async (requestId) => {
+      fetchMock.mockResolvedValue(
+        response(
+          { error: { code: 'license_revoked', message: 'License request could not be completed.' }, requestId },
+          403
+        )
+      );
+      await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+        code: 'license_revoked',
+        unavailable: false
+      });
+    }
+  );
+
   it.each([408, 429, 500, 503])('classifies HTTP %i as unavailable, never an invalid key', async (status) => {
     fetchMock.mockResolvedValue(response({ error: { code: 'internal_error', message: key } }, status));
     await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({

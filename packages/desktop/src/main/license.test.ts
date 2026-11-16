@@ -90,7 +90,10 @@ describe('certificate-first license lifecycle', () => {
       entitlements: ['desktop_v1']
     });
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   it('migrates the stored key and legacy instance, persists a verified certificate, and removes legacy fallback', async () => {
     seedLegacy();
@@ -124,6 +127,37 @@ describe('certificate-first license lifecycle', () => {
     expect(getStoredLicenseData()).toEqual(legacyData);
     expect(state.persisted.get('license_instance_id')).toBe('legacy-instance');
     expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true });
+  });
+
+  it('preserves paid migration access across a malformed 403 revocation envelope without persisting rejection', async () => {
+    seedLegacy();
+    const transport = await vi.importActual<typeof import('./license-api')>('./license-api');
+    vi.mocked(activateRemoteLicense).mockImplementation(transport.activateRemoteLicense);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ error: { code: 'license_revoked' } }), { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true, data: legacyData });
+    expect(state.persisted.has('license_migration_rejected')).toBe(false);
+    expect(state.persisted.get('license_migration_cache')).toEqual({ key: 'PAID-KEY', data: legacyData });
+    expect(state.persisted.get('license_instance_id')).toBe('legacy-instance');
+    fetchMock.mockRejectedValue(new Error('network unavailable'));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true, data: legacyData });
+    expect(getStoredLicenseData()).toEqual(legacyData);
+  });
+
+  it('preserves a signed certificate across a malformed 403 revocation during explicit refresh', async () => {
+    await activateLicenseKey('PAID-KEY');
+    const stored = state.persisted.get('license_certificate');
+    const transport = await vi.importActual<typeof import('./license-api')>('./license-api');
+    vi.mocked(validateRemoteLicense).mockImplementation(transport.validateRemoteLicense);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'license_revoked' } }), { status: 403 }))
+    );
+    expect(await verifyLicense('PAID-KEY', true)).toMatchObject({ valid: true });
+    expect(state.persisted.get('license_certificate')).toBe(stored);
+    expect(state.persisted.has('license_migration_rejected')).toBe(false);
   });
 
   it('never grants a new key access or consumes another activation through migration fallback', async () => {

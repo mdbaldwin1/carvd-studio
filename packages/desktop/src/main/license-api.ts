@@ -12,6 +12,21 @@ export interface RemoteValidation {
   entitlements: string[];
 }
 
+// API contract codes only; locally generated transport errors are never server authority.
+const apiErrorCodes = new Set([
+  'invalid_request',
+  'invalid_license',
+  'license_disabled',
+  'license_revoked',
+  'entitlement_inactive',
+  'activation_limit_reached',
+  'activation_not_found',
+  'invalid_certificate',
+  'unknown_signing_key',
+  'device_mismatch',
+  'internal_error'
+]);
+
 const messages: Readonly<Record<string, string>> = {
   invalid_request: 'The licensing request could not be accepted.',
   invalid_license: 'License key was not recognized.',
@@ -85,14 +100,23 @@ async function request<T>(operation: string, payload: object, accepts: (body: un
       throw new LicenseApiError(controller.signal.aborted ? 'timeout' : 'invalid_response', true);
     }
     if (!response.ok) {
-      const code =
-        object(body) &&
-        object(body.error) &&
-        typeof body.error.code === 'string' &&
-        Object.hasOwn(messages, body.error.code)
-          ? body.error.code
-          : 'invalid_response';
-      throw new LicenseApiError(code, code === 'invalid_response');
+      if (
+        !object(body) ||
+        !fields(body, ['error', 'requestId']) ||
+        !object(body.error) ||
+        !fields(body.error, ['code', 'message']) ||
+        !nonempty(body.error.code) ||
+        !apiErrorCodes.has(body.error.code) ||
+        !nonempty(body.error.message) ||
+        !body.error.message.trim() ||
+        typeof body.requestId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(body.requestId)
+      ) {
+        throw new LicenseApiError('invalid_response', true);
+      }
+      // Ignore the supplied generic message; only the validated code selects trusted local copy.
+      const unavailable = body.error.code === 'internal_error';
+      throw new LicenseApiError(unavailable ? 'service_unavailable' : body.error.code, unavailable);
     }
     if (!accepts(body)) throw new LicenseApiError('invalid_response', true);
     return body as T;
