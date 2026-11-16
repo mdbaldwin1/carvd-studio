@@ -7,7 +7,10 @@ module.exports = {
   test: {
     environment: "node",
     fileParallelism: false,
-    include: ["src/database/*.integration-spec.ts"],
+    include: [
+      "src/database/*.integration-spec.ts",
+      "src/licensing/licensing.e2e-spec.ts",
+    ],
     setupFiles: ["reflect-metadata"],
   },
 };

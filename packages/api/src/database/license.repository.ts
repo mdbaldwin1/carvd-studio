@@ -9,6 +9,7 @@ import {
   type ActivationMutationResult,
   type DeactivationMutation,
   type EntitlementReader,
+  type EntitlementRecord,
   type LicenseRecord,
 } from "./contracts";
 
@@ -30,7 +31,10 @@ export class LicenseRepository implements EntitlementReader {
       )[0] ?? null
     );
   }
-  async listEntitlements(customerId: string, code: "desktop_v1") {
+  async listEntitlements(
+    customerId: string,
+    code: "desktop_v1",
+  ): Promise<(EntitlementRecord & { id: string })[]> {
     return this.access
       .get()
       .select()
