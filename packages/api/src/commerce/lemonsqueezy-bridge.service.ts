@@ -106,11 +106,15 @@ export class LemonSqueezyBridgeService {
         .digest("hex"),
     };
     if (eventType === "order_refunded") {
+      if (resource.type !== "orders") invalid();
+      // Partial refunds do not withdraw perpetual access. There is no licensing
+      // mutation to deduplicate; subsequent license events still reconcile state.
       if (
-        resource.type !== "orders" ||
-        attributes.refunded !== true ||
-        attributes.status !== "refunded"
+        attributes.status === "partial_refund" &&
+        attributes.refunded === false
       )
+        return null;
+      if (attributes.refunded !== true || attributes.status !== "refunded")
         invalid();
       return {
         ...event,
@@ -156,6 +160,19 @@ export class LemonSqueezyBridgeService {
       if (row.type !== type || id(row.id) !== target) invalid();
       return object(row.attributes);
     };
+    // Delivery order is not authoritative: old snapshots may arrive after a
+    // disable. Keep the delivery fingerprint, but reconcile current provider state.
+    const current = await related("license-keys", resourceId);
+    checkMode(current, false);
+    date(current.updated_at);
+    for (const field of [
+      "store_id",
+      "order_id",
+      "order_item_id",
+      "customer_id",
+      "product_id",
+    ])
+      if (id(current[field]) !== id(attributes[field])) invalid();
     const order = await related("orders", orderId);
     const item = await related("order-items", itemId);
     const customer = await related("customers", customerId);
@@ -180,29 +197,28 @@ export class LemonSqueezyBridgeService {
     )
       invalid();
     if (
-      !["paid", "refunded"].includes(text(order.status)) ||
-      typeof order.refunded !== "boolean"
+      !["paid", "partial_refund", "refunded"].includes(text(order.status)) ||
+      typeof order.refunded !== "boolean" ||
+      (order.status === "partial_refund" && order.refunded)
     )
       invalid();
     if (
       !["active", "inactive", "disabled", "expired"].includes(
-        text(attributes.status),
+        text(current.status),
       ) ||
-      ![true, false, 0, 1].includes(attributes.disabled as boolean)
+      ![true, false, 0, 1].includes(current.disabled as boolean)
     )
       invalid();
     if (
-      attributes.expires_at !== null &&
-      Date.parse(date(attributes.expires_at)) > Date.now()
+      current.expires_at !== null &&
+      Date.parse(date(current.expires_at)) > Date.now()
     )
       invalid();
     const refunded = order.refunded || order.status === "refunded";
     const status =
-      refunded ||
-      attributes.status === "expired" ||
-      attributes.expires_at !== null
+      refunded || current.status === "expired" || current.expires_at !== null
         ? "revoked"
-        : attributes.disabled || attributes.status === "disabled"
+        : current.disabled || current.status === "disabled"
           ? "disabled"
           : "active";
     let manifest: CommerceLicenseSnapshot;
@@ -234,10 +250,10 @@ export class LemonSqueezyBridgeService {
           {
             id: resourceId,
             orderId,
-            key: text(attributes.key),
+            key: text(current.key),
             status,
-            activationLimit: attributes.activation_limit,
-            createdAt: date(attributes.created_at),
+            activationLimit: current.activation_limit,
+            createdAt: date(current.created_at),
           },
         ],
         instances: [],

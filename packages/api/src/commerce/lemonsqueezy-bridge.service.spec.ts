@@ -30,6 +30,7 @@ export const webhook = (name = "license_key_created") => ({
 describe("Lemon Squeezy signatures and translation", () => {
   let bridge: LemonSqueezyBridgeService;
   const pages = () => ({
+    "/v1/license-keys/501": { data: licenseResource() },
     "/v1/orders/401": { data: orderResource() },
     "/v1/order-items/601": { data: orderItemResource() },
     "/v1/customers/101": { data: customerResource() },
@@ -129,6 +130,7 @@ describe("Lemon Squeezy signatures and translation", () => {
     async (status) => {
       const value = webhook();
       value.data.attributes.status = status;
+      resources["/v1/license-keys/501"] = { data: value.data };
       const result = await bridge.translate({}, value);
       expect(
         result?.mutation.type === "upsert" &&
@@ -186,10 +188,12 @@ describe("Lemon Squeezy signatures and translation", () => {
         },
       };
     if (fault === "missing") delete resources["/v1/order-items/601"];
-    if (fault === "future-expiry")
+    if (fault === "future-expiry") {
       Object.assign(value.data.attributes, {
         expires_at: "2099-01-01T00:00:00Z",
       });
+      resources["/v1/license-keys/501"] = { data: value.data };
+    }
     await expect(
       bridge.translate(
         fault === "header" ? { "x-event-name": "order_refunded" } : {},
@@ -208,6 +212,7 @@ describe("Lemon Squeezy signatures and translation", () => {
     const value = webhook();
     value.meta.test_mode = false;
     value.data.attributes.status = "inactive";
+    resources["/v1/license-keys/501"] = { data: value.data };
     resources["/v1/orders/401"] = {
       data: {
         ...orderResource(),
@@ -227,7 +232,7 @@ describe("Lemon Squeezy signatures and translation", () => {
     ).toBe("active");
     for (const [url, options] of vi.mocked(globalThis.fetch).mock.calls) {
       expect(String(url)).toMatch(
-        /^https:\/\/api\.lemonsqueezy\.com\/v1\/(orders\/401|order-items\/601|customers\/101)$/,
+        /^https:\/\/api\.lemonsqueezy\.com\/v1\/(license-keys\/501|orders\/401|order-items\/601|customers\/101)$/,
       );
       expect(options).toMatchObject({
         method: "GET",
@@ -247,5 +252,101 @@ describe("Lemon Squeezy signatures and translation", () => {
       await expect(bridge.translate({}, value)).rejects.toThrow();
     }
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it("uses current provider key, limit and status while fingerprinting the delivered event", async () => {
+    const delivered = webhook("license_key_updated");
+    const first = await bridge.translate({}, delivered);
+    resources["/v1/license-keys/501"] = {
+      data: {
+        ...licenseResource(),
+        attributes: {
+          ...licenseResource().attributes,
+          key: "CURRENT-SYNTHETIC-KEY",
+          activation_limit: 1,
+          status: "disabled",
+          disabled: 1,
+          updated_at: "2026-02-01T00:00:00Z",
+        },
+      },
+    };
+    const current = await bridge.translate({}, delivered);
+    expect(current?.eventFingerprint).toBe(first?.eventFingerprint);
+    expect(current?.mutation).toMatchObject({
+      type: "upsert",
+      manifest: {
+        licenses: [
+          {
+            key: "CURRENT-SYNTHETIC-KEY",
+            activationLimit: 1,
+            status: "disabled",
+          },
+        ],
+      },
+    });
+  });
+  it.each(["id", "type", "relationship", "mode"])(
+    "rejects a current license %s mismatch",
+    async (fault) => {
+      const current = licenseResource();
+      if (fault === "id") current.id = "999";
+      if (fault === "type") current.type = "orders";
+      if (fault === "relationship") current.attributes.order_id = 999;
+      if (fault === "mode")
+        Object.assign(current.attributes, { test_mode: false });
+      resources["/v1/license-keys/501"] = { data: current };
+      await expect(bridge.translate({}, webhook())).rejects.toThrow();
+    },
+  );
+  it("acknowledges partial refund events without a revocation mutation or hydration", async () => {
+    vi.stubEnv("LEMON_SQUEEZY_API_KEY", "");
+    const value = {
+      meta: { event_name: "order_refunded", test_mode: true },
+      data: {
+        ...orderResource(),
+        attributes: {
+          ...orderResource().attributes,
+          status: "partial_refund",
+          refunded: false,
+          refunded_at: null,
+          refunded_amount: 3300,
+          refunded_amount_usd: 3300,
+        },
+      },
+    };
+    expect(await bridge.translate({}, value)).toBeNull();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it("allows a license disable after a partial refund while preserving purchase authorization", async () => {
+    resources["/v1/orders/401"] = {
+      data: {
+        ...orderResource(),
+        attributes: {
+          ...orderResource().attributes,
+          status: "partial_refund",
+          refunded: false,
+          refunded_at: null,
+          refunded_amount: 3300,
+          refunded_amount_usd: 3300,
+        },
+      },
+    };
+    resources["/v1/license-keys/501"] = {
+      data: {
+        ...licenseResource(),
+        attributes: {
+          ...licenseResource().attributes,
+          status: "disabled",
+          disabled: 1,
+        },
+      },
+    };
+    const result = await bridge.translate({}, webhook("license_key_updated"));
+    expect(result?.mutation).toMatchObject({
+      type: "upsert",
+      manifest: {
+        orders: [{ status: "paid", refundedAt: null }],
+        licenses: [{ status: "disabled" }],
+      },
+    });
   });
 });

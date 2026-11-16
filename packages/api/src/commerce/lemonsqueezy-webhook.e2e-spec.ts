@@ -115,6 +115,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
   () => {
     let app: INestApplication;
     let context: Awaited<ReturnType<typeof integrationContext>>;
+    let providerResources: Record<string, unknown>;
     beforeAll(async () => {
       context = await integrationContext();
       vi.stubEnv("DATABASE_URL", process.env.TEST_DATABASE_URL);
@@ -125,20 +126,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: URL) => {
-          const pages: Record<string, unknown> = {
-            "/v1/orders/401": { data: orderResource() },
-            "/v1/order-items/601": { data: orderItemResource() },
-            "/v1/customers/101": { data: customerResource() },
-          };
-          return new globalThis.Response(JSON.stringify(pages[url.pathname]), {
-            status: 200,
-          });
+          return new globalThis.Response(
+            JSON.stringify(providerResources[url.pathname]),
+            {
+              status: 200,
+            },
+          );
         }),
       );
       app = await createApp();
       await app.init();
     });
-    beforeEach(async () => context.reset());
+    beforeEach(async () => {
+      providerResources = {
+        "/v1/license-keys/501": { data: licenseResource() },
+        "/v1/orders/401": { data: orderResource() },
+        "/v1/order-items/601": { data: orderItemResource() },
+        "/v1/customers/101": { data: customerResource() },
+      };
+      await context.reset();
+    });
     afterAll(async () => {
       await app?.close();
       await context?.close();
@@ -166,6 +173,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       ).toBe(1);
       const updated = payload("license_key_updated");
       updated.data.attributes.disabled = 1;
+      providerResources["/v1/license-keys/501"] = { data: updated.data };
       await deliver(updated).expect(200);
       expect(
         (await context.db.execute(sql`select status from licenses`)).rows,
@@ -232,6 +240,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       await deliver(payload()).expect(200);
       const collision = payload();
       collision.data.id = "502";
+      providerResources["/v1/license-keys/502"] = { data: collision.data };
       await deliver(collision).expect(400);
       expect(
         (await context.db.execute(sql`select id from provider_events`))
@@ -253,6 +262,106 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       expect(
         (await context.db.execute(sql`select id from licenses`)).rowCount,
       ).toBe(0);
+    });
+    it("keeps a disabled license disabled when an older active event arrives last", async () => {
+      const older = payload();
+      const newer = payload("license_key_updated");
+      Object.assign(newer.data.attributes, {
+        status: "disabled",
+        disabled: 1,
+        updated_at: "2026-02-01T00:00:00Z",
+      });
+      providerResources["/v1/license-keys/501"] = { data: newer.data };
+      await deliver(newer).expect(200);
+      await deliver(older).expect(200);
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "disabled" }]);
+      expect(
+        (await context.db.execute(sql`select id from provider_events`))
+          .rowCount,
+      ).toBe(2);
+    });
+    it("rejects a current provider identity mismatch before committing an event", async () => {
+      providerResources["/v1/license-keys/501"] = {
+        data: licenseResource("999"),
+      };
+      await deliver(payload()).expect(400);
+      expect(
+        (await context.db.execute(sql`select id from provider_events`))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (await context.db.execute(sql`select id from licenses`)).rowCount,
+      ).toBe(0);
+    });
+    it("acknowledges a partial refund without revoking access or storing an event marker", async () => {
+      await deliver(payload()).expect(200);
+      const partial = {
+        meta: { event_name: "order_refunded", test_mode: true },
+        data: {
+          ...orderResource(),
+          attributes: {
+            ...orderResource().attributes,
+            status: "partial_refund",
+            refunded: false,
+            refunded_at: null,
+            refunded_amount: 3300,
+            refunded_amount_usd: 3300,
+          },
+        },
+      };
+      await deliver(partial).expect(200);
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "active" }]);
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows,
+      ).toEqual([{ status: "active" }]);
+      expect(
+        (await context.db.execute(sql`select status from purchases`)).rows,
+      ).toEqual([{ status: "paid" }]);
+      expect(
+        (await context.db.execute(sql`select id from provider_events`))
+          .rowCount,
+      ).toBe(1);
+    });
+    it("successfully disables a license after its order is partially refunded", async () => {
+      await deliver(payload()).expect(200);
+      providerResources["/v1/orders/401"] = {
+        data: {
+          ...orderResource(),
+          attributes: {
+            ...orderResource().attributes,
+            status: "partial_refund",
+            refunded: false,
+            refunded_at: null,
+            refunded_amount: 3300,
+            refunded_amount_usd: 3300,
+          },
+        },
+      };
+      const updated = payload("license_key_updated");
+      Object.assign(updated.data.attributes, {
+        status: "disabled",
+        disabled: 1,
+        updated_at: "2026-02-01T00:00:00Z",
+      });
+      providerResources["/v1/license-keys/501"] = { data: updated.data };
+      await deliver(updated).expect(200);
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "disabled" }]);
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows,
+      ).toEqual([{ status: "active" }]);
+      expect(
+        (await context.db.execute(sql`select status from purchases`)).rows,
+      ).toEqual([{ status: "paid" }]);
+      expect(
+        (await context.db.execute(sql`select id from provider_events`))
+          .rowCount,
+      ).toBe(2);
     });
     it("keeps signed test-mode rejections out of persistence and logs", async () => {
       const logs = [
