@@ -164,6 +164,46 @@ describe("global HTTP protections", () => {
     },
   );
 
+  it.each(
+    [
+      "constructor",
+      "__defineGetter__",
+      "__defineSetter__",
+      "hasOwnProperty",
+      "__lookupGetter__",
+      "__lookupSetter__",
+      "isPrototypeOf",
+      "propertyIsEnumerable",
+      "toString",
+      "valueOf",
+      "toLocaleString",
+    ].flatMap((field) => [
+      { field, depth: "top-level" },
+      { field, depth: "nested" },
+    ]),
+  )(
+    "rejects the unknown Object.prototype function $field in $depth input",
+    async ({ field, depth }) => {
+      const body =
+        depth === "top-level"
+          ? { ...input, [field]: "private-value" }
+          : {
+              ...input,
+              client: {
+                version: "1.3.0",
+                platform: "darwin",
+                [field]: "private-value",
+              },
+            };
+      const response = await request(app.getHttpServer())
+        .post("/v1/licenses/activate")
+        .send(body);
+      expect(domainCalls).toBe(0);
+      expect(response.status).toBe(400);
+      assertError(response);
+    },
+  );
+
   it("redacts parser errors and rejects oversized JSON before domain work", async () => {
     assertError(
       await request(app.getHttpServer())

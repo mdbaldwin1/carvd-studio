@@ -12,14 +12,15 @@ class StrictValidationPipe extends ValidationPipe {
     metadata: ArgumentMetadata,
   ): Promise<unknown> {
     if (metadata.type === "body") {
-      // Nest/class-transformer silently strip these keys before whitelist checks.
-      // Reject them explicitly so unknown request fields never reach domain work.
+      // Nest/class-transformer can silently drop Object.prototype members before
+      // whitelist validation. Check the prototype's own names rather than a
+      // blacklist, and inspect every depth before transformation can discard them.
       const pending = [value];
       while (pending.length > 0) {
         const current = pending.pop();
         if (typeof current !== "object" || current === null) continue;
         for (const [key, entry] of Object.entries(current)) {
-          if (key === "__proto__" || key === "constructor")
+          if (Object.hasOwn(Object.prototype, key))
             throw new BadRequestException();
           if (typeof entry === "object" && entry !== null) pending.push(entry);
         }
