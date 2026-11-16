@@ -16,7 +16,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "legacy:export": "tsx scripts/export-lemonsqueezy.ts",
-    "legacy:import": "tsx scripts/import-legacy-licenses.ts"
+    "legacy:import": "tsx scripts/import-legacy-licenses.ts",
+    "test:legacy": "vitest run src/commerce/legacy-import.service.spec.ts scripts/export-lemonsqueezy.test.ts scripts/import-legacy-licenses.test.ts"
   },
   "engines": {
     "node": ">=22"

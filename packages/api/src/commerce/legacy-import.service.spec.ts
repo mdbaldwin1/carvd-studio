@@ -1,0 +1,204 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  LegacyImportService,
+  validateLegacyManifest,
+  ManifestValidationError,
+} from "./legacy-import.service";
+import { integrationContext } from "../../test/integration/database-helper";
+
+const fixture = () =>
+  JSON.parse(
+    readFileSync(
+      resolve(__dirname, "../../test/fixtures/legacy-manifest.v1.json"),
+      "utf8",
+    ),
+  );
+
+describe("normalized legacy manifest", () => {
+  it("preserves case and non-ASCII bytes while trimming only ASCII edges", () => {
+    const source = fixture();
+    source.licenses[0].key = "\t AbC\u00a0 \n";
+    source.licenses.push({
+      ...source.licenses[0],
+      id: "502",
+      key: "abc\u00a0",
+    });
+    expect(
+      validateLegacyManifest(source).licenses.map((row) => row.key),
+    ).toEqual(["AbC\u00a0", "abc\u00a0"]);
+    expect(source.licenses[0].key).toBe("\t AbC\u00a0 \n");
+  });
+  it.each(["disabled", "revoked"])(
+    "preserves the %s license status",
+    (status) => {
+      const source = fixture();
+      source.licenses[0].status = status;
+      expect(validateLegacyManifest(source).licenses[0]!.status).toBe(status);
+    },
+  );
+  it.each([
+    [
+      "missing customer",
+      (m: ReturnType<typeof fixture>) => {
+        m.orders[0].customerId = "404";
+      },
+      "missing_association",
+    ],
+    [
+      "missing order",
+      (m: ReturnType<typeof fixture>) => {
+        m.licenses[0].orderId = "404";
+      },
+      "missing_association",
+    ],
+    [
+      "missing license",
+      (m: ReturnType<typeof fixture>) => {
+        m.instances[0].licenseId = "404";
+      },
+      "missing_association",
+    ],
+    [
+      "invalid date",
+      (m: ReturnType<typeof fixture>) => {
+        m.licenses[0].createdAt = "2026-02-30T00:00:00Z";
+      },
+      "invalid_date",
+    ],
+    [
+      "date without timezone",
+      (m: ReturnType<typeof fixture>) => {
+        m.orders[0].purchasedAt = "2026-01-01";
+      },
+      "invalid_date",
+    ],
+    [
+      "duplicate id",
+      (m: ReturnType<typeof fixture>) => {
+        m.customers.push(m.customers[0]);
+      },
+      "duplicate_id",
+    ],
+    [
+      "trim collision",
+      (m: ReturnType<typeof fixture>) => {
+        m.licenses.push({
+          ...m.licenses[0],
+          id: "502",
+          key: "  SYNTHETIC-Case-Key\t",
+        });
+      },
+      "key_collision",
+    ],
+    [
+      "unknown mapping",
+      (m: ReturnType<typeof fixture>) => {
+        m.orders[0].variantId = "404";
+      },
+      "unknown_mapping",
+    ],
+    [
+      "invalid product code",
+      (m: ReturnType<typeof fixture>) => {
+        m.mappings[0].productCode = "other";
+      },
+      "unknown_mapping",
+    ],
+    [
+      "zero limit",
+      (m: ReturnType<typeof fixture>) => {
+        m.licenses[0].activationLimit = 0;
+      },
+      "invalid_manifest",
+    ],
+    [
+      "unknown field",
+      (m: ReturnType<typeof fixture>) => {
+        m.secret = "do-not-log";
+      },
+      "invalid_manifest",
+    ],
+    [
+      "null row",
+      (m: ReturnType<typeof fixture>) => {
+        m.customers[0] = null;
+      },
+      "invalid_manifest",
+    ],
+  ])("rejects %s with safe diagnostics", (_name, mutate, code) => {
+    const source = fixture();
+    mutate(source);
+    try {
+      validateLegacyManifest(source);
+      throw new Error("accepted");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ManifestValidationError);
+      expect((error as ManifestValidationError).conflicts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code })]),
+      );
+      const diagnostic = JSON.stringify(error);
+      expect(diagnostic).not.toContain("SYNTHETIC-Case-Key");
+      expect(diagnostic).not.toContain("synthetic@example.invalid");
+      expect(diagnostic).not.toContain("synthetic-provider-instance");
+    }
+  });
+  it.each([null, [], {}, { version: 2 }])(
+    "rejects malformed top-level input",
+    (input) => {
+      expect(() => validateLegacyManifest(input)).toThrow(
+        ManifestValidationError,
+      );
+    },
+  );
+});
+
+describe.skipIf(!process.env.TEST_DATABASE_URL)(
+  "legacy reconciliation with real persistence",
+  () => {
+    it("dry-runs without writes, applies twice without duplicates, and returns counts only", async () => {
+      const context = await integrationContext();
+      try {
+        await context.reset();
+        const service = new LegacyImportService(context.commerce);
+        const dry = await service.import(fixture(), "dry-run", true);
+        expect(dry.inserted).toEqual({
+          customers: 1,
+          purchases: 1,
+          entitlements: 1,
+          licenses: 1,
+          activations: 1,
+        });
+        const first = await service.import(fixture(), "apply", true);
+        expect(first.inserted).toEqual(dry.inserted);
+        const second = await service.import(fixture(), "apply", true);
+        expect(second.inserted).toEqual({
+          customers: 0,
+          purchases: 0,
+          entitlements: 0,
+          licenses: 0,
+          activations: 0,
+        });
+        expect(second.skipped).toEqual(first.inserted);
+        expect(second).not.toHaveProperty("checkedKeyHashes");
+        expect(JSON.stringify(second)).not.toMatch(
+          /SYNTHETIC|example.invalid|synthetic-provider-instance/,
+        );
+        const collision = fixture();
+        collision.licenses[0].key = "SYNTHETIC-Changed-Key";
+        const rejected = await service.import(collision, "apply", true);
+        expect(rejected.ok).toBe(false);
+        expect(rejected.conflicts).toEqual([
+          { code: "key_collision", recordId: "501" },
+        ]);
+        expect(rejected.inserted.licenses).toBe(0);
+        await expect(service.import(fixture(), "apply", false)).rejects.toThrow(
+          "legacy_mode_mismatch",
+        );
+      } finally {
+        await context.close();
+      }
+    });
+  },
+);
