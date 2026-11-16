@@ -59,6 +59,8 @@ export interface CommerceLicenseSnapshot {
     status: "active" | "disabled" | "revoked";
     activationLimit: number;
     createdAt: string;
+    // Omitted/null only for legacy manifests that predate provider version capture.
+    sourceUpdatedAt?: string | null;
   }[];
   instances: {
     id: string;

@@ -254,6 +254,7 @@ export class LemonSqueezyBridgeService {
             status,
             activationLimit: current.activation_limit,
             createdAt: date(current.created_at),
+            sourceUpdatedAt: date(current.updated_at),
           },
         ],
         instances: [],

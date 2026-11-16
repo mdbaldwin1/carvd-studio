@@ -13,6 +13,7 @@ import {
   vi,
 } from "vitest";
 import { createApp } from "../main";
+import { CommerceRepository } from "../database/commerce.repository";
 import { integrationContext } from "../../test/integration/database-helper";
 import {
   licenseResource,
@@ -173,6 +174,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       ).toBe(1);
       const updated = payload("license_key_updated");
       updated.data.attributes.disabled = 1;
+      updated.data.attributes.updated_at = "2026-02-01T00:00:00Z";
       providerResources["/v1/license-keys/501"] = { data: updated.data };
       await deliver(updated).expect(200);
       expect(
@@ -281,6 +283,65 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         (await context.db.execute(sql`select id from provider_events`))
           .rowCount,
       ).toBe(2);
+    });
+    it("keeps the newer disable when an older hydrated request persists last", async () => {
+      const repository = app.get(CommerceRepository);
+      const apply = repository.applyProviderEvent.bind(repository);
+      let release!: () => void;
+      let hydrated!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        hydrated = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const barrier = vi
+        .spyOn(repository, "applyProviderEvent")
+        .mockImplementation(async (event) => {
+          if (event.eventType === "license_key_created") {
+            hydrated();
+            await gate;
+          }
+          return apply(event);
+        });
+      const olderRequest = deliver(payload()).then((response) => response);
+      try {
+        try {
+          await Promise.race([
+            ready,
+            olderRequest.then(() => {
+              throw new Error(
+                "Older request completed before hydration barrier",
+              );
+            }),
+          ]);
+          const newer = payload("license_key_updated");
+          Object.assign(newer.data.attributes, {
+            status: "disabled",
+            disabled: 1,
+            updated_at: "2026-02-01T00:00:00.000002Z",
+          });
+          providerResources["/v1/license-keys/501"] = { data: newer.data };
+          await deliver(newer).expect(200);
+        } finally {
+          release();
+        }
+        expect((await olderRequest).status).toBe(200);
+        expect(
+          (await context.db.execute(sql`select status from licenses`)).rows,
+        ).toEqual([{ status: "disabled" }]);
+        expect(
+          (
+            await context.db.execute(
+              sql`select id from provider_events where processed_at is not null`,
+            )
+          ).rowCount,
+        ).toBe(2);
+      } finally {
+        release();
+        barrier.mockRestore();
+        await olderRequest.catch(() => undefined);
+      }
     });
     it("rejects a current provider identity mismatch before committing an event", async () => {
       providerResources["/v1/license-keys/501"] = {

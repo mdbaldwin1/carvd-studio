@@ -17,6 +17,19 @@ const fixture = () =>
   );
 
 describe("normalized legacy manifest", () => {
+  it("accepts optional provider update timestamps without losing microseconds", () => {
+    const source = fixture();
+    source.licenses[0].sourceUpdatedAt = "2026-02-01T00:00:00.123456Z";
+    expect(validateLegacyManifest(source).licenses[0]).toMatchObject({
+      sourceUpdatedAt: "2026-02-01T00:00:00.123456Z",
+    });
+    source.licenses[0].sourceUpdatedAt = "2026-02-30T00:00:00Z";
+    expect(() => validateLegacyManifest(source)).toThrow(
+      ManifestValidationError,
+    );
+    delete source.licenses[0].sourceUpdatedAt;
+    expect(validateLegacyManifest(source).licenses).toHaveLength(1);
+  });
   it("preserves case and non-ASCII bytes while trimming only ASCII edges", () => {
     const source = fixture();
     source.licenses[0].key = "\t AbC\u00a0 \n";

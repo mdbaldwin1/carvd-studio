@@ -51,6 +51,7 @@ CREATE TABLE "licenses" (
 	"status" "license_status" NOT NULL,
 	"source" "commerce_provider" NOT NULL,
 	"source_license_id" text,
+	"source_updated_at" timestamp(6) with time zone,
 	"migration_replacement_used_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,

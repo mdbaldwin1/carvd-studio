@@ -192,6 +192,7 @@ export async function exportLemonSqueezyManifest(
         status,
         activationLimit: a.activation_limit as number,
         createdAt: string(a.created_at),
+        sourceUpdatedAt: string(a.updated_at),
       });
       const owned = instances.filter(
         (row) => id(row.attributes.license_key_id) === key.id,

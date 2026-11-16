@@ -279,6 +279,7 @@ describe("Lemon Squeezy signatures and translation", () => {
             key: "CURRENT-SYNTHETIC-KEY",
             activationLimit: 1,
             status: "disabled",
+            sourceUpdatedAt: "2026-02-01T00:00:00Z",
           },
         ],
       },

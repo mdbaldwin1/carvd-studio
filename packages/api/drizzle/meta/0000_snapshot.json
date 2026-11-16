@@ -357,6 +357,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "source_updated_at": {
+          "name": "source_updated_at",
+          "type": "timestamp(6) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "migration_replacement_used_at": {
           "name": "migration_replacement_used_at",
           "type": "timestamp with time zone",

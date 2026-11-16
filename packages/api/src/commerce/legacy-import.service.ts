@@ -92,8 +92,13 @@ export function validateLegacyManifest(
     if (!Array.isArray(rows)) fail("invalid_manifest");
     const seen = new Set<string>();
     for (const row of rows as unknown[]) {
-      if (!object(row) || !fields(row, shape[name])) fail("invalid_manifest");
+      if (!object(row)) fail("invalid_manifest");
       const entry = row as Record<string, unknown>;
+      const names =
+        name === "licenses" && Object.hasOwn(entry, "sourceUpdatedAt")
+          ? [...shape[name], "sourceUpdatedAt"]
+          : shape[name];
+      if (!fields(entry, names)) fail("invalid_manifest");
       const id =
         name === "mappings"
           ? JSON.stringify([entry.productId, entry.variantId])
@@ -149,6 +154,8 @@ export function validateLegacyManifest(
     )
       fail("invalid_manifest", row.id);
     date(row.createdAt, row.id);
+    if (row.sourceUpdatedAt !== undefined && row.sourceUpdatedAt !== null)
+      date(row.sourceUpdatedAt, row.id);
     try {
       row.key = normalizeLicenseKey(row.key);
     } catch {

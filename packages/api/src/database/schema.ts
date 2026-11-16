@@ -128,6 +128,12 @@ export const licenses = pgTable(
     status: licenseStatus("status").notNull(),
     source: provider("source").notNull(),
     sourceLicenseId: text("source_license_id"),
+    // Keep the provider's microseconds; JavaScript Date cannot represent them.
+    sourceUpdatedAt: timestamp("source_updated_at", {
+      withTimezone: true,
+      mode: "string",
+      precision: 6,
+    }),
     migrationReplacementUsedAt: time("migration_replacement_used_at"),
     createdAt: time("created_at").notNull().defaultNow(),
     updatedAt: time("updated_at").notNull().defaultNow(),

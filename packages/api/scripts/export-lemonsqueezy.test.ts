@@ -20,6 +20,17 @@ function client(pages = sourcePages()) {
   };
 }
 describe("Lemon Squeezy extraction", () => {
+  it("exports the authoritative license update version at provider precision", async () => {
+    const pages = sourcePages();
+    (
+      pages["/v1/license-keys"] as {
+        data: { attributes: { updated_at: string } }[];
+      }
+    ).data[0]!.attributes.updated_at = "2026-02-01T00:00:00.123456Z";
+    expect(
+      (await exportLemonSqueezyManifest(client(pages))).licenses[0],
+    ).toMatchObject({ sourceUpdatedAt: "2026-02-01T00:00:00.123456Z" });
+  });
   it.each([true, false])(
     "inherits mode %s for the documented order-item shape without test_mode",
     async (testMode) => {

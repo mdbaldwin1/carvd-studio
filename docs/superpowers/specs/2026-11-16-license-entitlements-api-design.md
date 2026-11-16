@@ -159,6 +159,7 @@ Future codes may include `cloud_sync`, `mobile_access`, and `web_app`, but the i
 - `status`: `active`, `disabled`, or `revoked`
 - `source`
 - `source_license_id` nullable
+- `source_updated_at` nullable, authoritative provider timestamp at microsecond precision; compared transactionally to reject stale or contradictory equal-version reconciliation
 - `migration_replacement_used_at` nullable, permanently records consumption of the one-time migration allowance
 - `created_at`, `updated_at`
 

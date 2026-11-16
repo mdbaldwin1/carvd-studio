@@ -153,6 +153,8 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
     )
       add("invalid_manifest", row.id);
     date(row.createdAt, row.id);
+    if (row.sourceUpdatedAt !== undefined && row.sourceUpdatedAt !== null)
+      date(row.sourceUpdatedAt, row.id);
     try {
       const normalized = normalizeLicenseKey(row.key);
       if (keyOwners.has(normalized)) add("key_collision", row.id);
@@ -212,6 +214,67 @@ export class CommerceRepository {
       idFor(manifest.provider, kind, id);
     // Match activation's lock order: license before entitlement. Read once for all-or-nothing reconciliation.
     const existingLicenses = await tx.select().from(licenses).for("update");
+    // Both callers hold the commerce advisory lock. Compare provider timestamps
+    // in PostgreSQL so microseconds survive and overlapping hydration cannot
+    // overwrite a version that committed while this request was in flight.
+    const versions = manifest.licenses.map((row) => ({
+      id: row.id,
+      sourceUpdatedAt: row.sourceUpdatedAt ?? null,
+    }));
+    const stale = versions.length
+      ? await tx.execute<{ source_license_id: string }>(sql`
+      select l.source_license_id from licenses l
+      join jsonb_to_recordset(${JSON.stringify(versions)}::jsonb)
+        as incoming(id text, "sourceUpdatedAt" text)
+        on l.source_license_id = incoming.id
+      where l.source = ${manifest.provider}
+        and l.source_updated_at is not null
+        and (incoming."sourceUpdatedAt" is null
+          or incoming."sourceUpdatedAt"::timestamptz <= l.source_updated_at)
+    `)
+      : { rows: [] };
+    const staleIds = new Set(stale.rows.map((row) => row.source_license_id));
+    const staleOrders = new Set(
+      manifest.licenses
+        .filter((row) => staleIds.has(row.id))
+        .map((row) => row.orderId),
+    );
+    if (staleOrders.size) {
+      // Equal versions are no-ops, including contradictory states. Skip the
+      // associated snapshot as a unit so a stale grant/order/instance cannot
+      // undo a newer decision. The enclosing provider event may still commit.
+      const orders = manifest.orders.filter((row) => !staleOrders.has(row.id));
+      const skippedCustomers = new Set(
+        manifest.orders
+          .filter((row) => staleOrders.has(row.id))
+          .map((row) => row.customerId),
+      );
+      const activeCustomers = new Set(orders.map((row) => row.customerId));
+      const customerRows = manifest.customers.filter(
+        (row) => !skippedCustomers.has(row.id) || activeCustomers.has(row.id),
+      );
+      const licenseRows = manifest.licenses.filter(
+        (row) => !staleOrders.has(row.orderId),
+      );
+      const activeLicenses = new Set(licenseRows.map((row) => row.id));
+      const instances = manifest.instances.filter((row) =>
+        activeLicenses.has(row.licenseId),
+      );
+      report.skipped.customers +=
+        manifest.customers.length - customerRows.length;
+      report.skipped.purchases += manifest.orders.length - orders.length;
+      report.skipped.entitlements += manifest.orders.length - orders.length;
+      report.skipped.licenses += manifest.licenses.length - licenseRows.length;
+      report.skipped.activations +=
+        manifest.instances.length - instances.length;
+      manifest = {
+        ...manifest,
+        customers: customerRows,
+        orders,
+        licenses: licenseRows,
+        instances,
+      };
+    }
     const existingCustomers = await tx.select().from(customers);
     const existingPurchases = await tx.select().from(purchases);
     const existingGrants = await tx.select().from(entitlements);
@@ -304,6 +367,7 @@ export class CommerceRepository {
         status: purchase.status === "paid" ? row.status : ("revoked" as const),
         source: manifest.provider,
         sourceLicenseId: row.id,
+        sourceUpdatedAt: row.sourceUpdatedAt ?? null,
         createdAt: new Date(row.createdAt),
       };
     });
@@ -352,7 +416,7 @@ export class CommerceRepository {
             existing.id === row.id && existing.carvdActivatedAt !== null,
         ),
     );
-    report.skipped.activations =
+    report.skipped.activations +=
       activationRows.length - providerOwnedActivations.length;
     const writes = new Set<string>();
     const count = (
@@ -456,6 +520,7 @@ export class CommerceRepository {
             status: row.status,
             activationLimit: row.activationLimit,
             createdAt: row.createdAt,
+            sourceUpdatedAt: row.sourceUpdatedAt,
             updatedAt: new Date(),
           },
         });

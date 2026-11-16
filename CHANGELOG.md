@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Preserve current license restrictions when provider events arrive out of order, and retain perpetual purchase access after partial refunds.
+- Preserve current license restrictions when provider events arrive out of order or overlap, and retain perpetual purchase access after partial refunds.
 - Keep long fractional dimensions fully visible in the fixed-width Properties panel fields.
 - Keep Escape dismissal available immediately when the lighting popup opens or rerenders.
 
