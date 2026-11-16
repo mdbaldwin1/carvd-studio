@@ -20,6 +20,36 @@ function client(pages = sourcePages()) {
   };
 }
 describe("Lemon Squeezy extraction", () => {
+  it.each([true, false])(
+    "inherits mode %s for the documented order-item shape without test_mode",
+    async (testMode) => {
+      const pages = sourcePages();
+      for (const path of ["/v1/orders/401", "/v1/customers/101"]) {
+        (
+          pages[path] as { data: { attributes: Record<string, unknown> } }
+        ).data.attributes.test_mode = testMode;
+      }
+      const source = client(pages);
+      source.testMode = testMode;
+      const result = await exportLemonSqueezyManifest(source);
+      expect(result.testMode).toBe(testMode);
+      expect(result.licenses.map((row) => row.id)).toEqual(["501", "502"]);
+    },
+  );
+  it.each([true, false])(
+    "accepts only a matching optional order-item mode %s",
+    async (supplied) => {
+      const pages = sourcePages();
+      (
+        pages["/v1/order-items/601"] as {
+          data: { attributes: Record<string, unknown> };
+        }
+      ).data.attributes.test_mode = supplied;
+      const result = exportLemonSqueezyManifest(client(pages));
+      if (supplied) expect((await result).licenses).toHaveLength(2);
+      else await expect(result).rejects.toThrow("lemonsqueezy_source_invalid");
+    },
+  );
   it("paginates keys and instances, follows authoritative relations, preserves keys and legacy UUID", async () => {
     const source = client();
     const result = await exportLemonSqueezyManifest(source);

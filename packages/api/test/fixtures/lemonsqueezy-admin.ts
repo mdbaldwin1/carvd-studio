@@ -45,9 +45,9 @@ export const orderItemResource = () => ({
     product_name: "Carvd Studio",
     variant_name: "Perpetual",
     price: 9900,
+    quantity: 1,
     created_at: at,
     updated_at: at,
-    test_mode: true,
   },
 });
 export const orderResource = () => ({
@@ -89,7 +89,11 @@ export const orderResource = () => ({
     tax_formatted: "$0.00",
     total_formatted: "$99.00",
     refunded_amount_formatted: "$0.00",
-    first_order_item: { id: 601, ...orderItemResource().attributes },
+    first_order_item: {
+      id: 601,
+      ...orderItemResource().attributes,
+      test_mode: true,
+    },
     urls: { receipt: "https://example.invalid/synthetic-receipt" },
     created_at: at,
     updated_at: at,

@@ -191,7 +191,8 @@ export async function exportLemonSqueezyManifest(
       const customer = await related("customers", oa.customer_id),
         ca = customer.attributes;
       mode(oa);
-      mode(ia);
+      // Standalone order items inherit mode from their validated parent order.
+      mode(ia, false);
       mode(ca);
       if (
         id(a.customer_id) !== customer.id ||
