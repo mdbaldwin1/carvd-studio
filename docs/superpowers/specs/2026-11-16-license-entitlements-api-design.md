@@ -8,6 +8,7 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 
 - Import every existing Lemon Squeezy license without changing the customer-facing key.
 - Move license activation, validation, and deactivation to a Carvd-owned API.
+- Cut production licensing over immediately after import reconciliation and release verification, without a prolonged dual-runtime period.
 - Keep perpetual desktop access usable offline and resilient to API outages.
 - Use scale-to-zero infrastructure with minimal operational overhead.
 - Leave a documented commerce-ingestion boundary for a later Stripe Managed Payments cutover without inventing its unavailable migration/event contract.
@@ -19,7 +20,7 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 - Cloud project sync, user accounts, mobile apps, or a web editor.
 - Realtime collaboration, conflict resolution, or project file storage.
 - Subscription checkout UI or a customer billing portal.
-- Stripe checkout cutover, production Stripe webhook handling, and transactional license-key delivery. Those form a follow-up project after the December 2, 2026 migration tooling exposes the authoritative contract.
+- Stripe checkout cutover, production Stripe webhook handling, and Stripe-based transactional license-key delivery. Those form a follow-up project after the December 2, 2026 migration tooling exposes the authoritative contract.
 - A general-purpose administration application. Initial administration may use audited scripts and database tooling.
 - Microservices, queues, Redis, or always-on compute.
 
@@ -63,7 +64,7 @@ This would reduce initial implementation work but replace one critical licensing
 
 The first release is a modular monolith with three internal domains:
 
-1. **Commerce ingestion** imports legacy Lemon Squeezy records behind an interface that a later Stripe webhook adapter can implement.
+1. **Commerce ingestion** imports legacy Lemon Squeezy records and temporarily synchronizes new Lemon Squeezy license events behind an interface that a later Stripe webhook adapter can implement.
 2. **Entitlements** translates imported purchases and manual grants into product-access records; later commerce adapters can add refunds and subscriptions.
 3. **Licensing** activates devices against a qualifying entitlement and issues signed offline certificates.
 
@@ -72,7 +73,8 @@ These modules share one API deployment and one Postgres database. They are code 
 ```text
 Lemon Squeezy export/API -----> legacy importer -----+
                                                     |
-Future Stripe adapter ------------------------------+--> purchases/subscriptions
+Temporary Lemon Squeezy webhook -------------------+--> purchases/licenses
+Future Stripe adapter ------------------------------+
                                                             |
                                                             v
                                                        entitlements
@@ -162,7 +164,18 @@ Future codes may include `cloud_sync`, `mobile_access`, and `web_app`, but the i
 - `deactivated_at` nullable
 - unique active activation per `(license_id, device_id_hash)`
 
-Future subscription and webhook tables are added by the follow-up commerce project when their actual provider contracts are known; the initial schema does not create unused infrastructure.
+### `provider_events`
+
+- `id`
+- `provider`
+- `event_fingerprint`
+- `event_type`
+- `resource_id`
+- `payload_sha256`
+- `received_at`, `processed_at` nullable
+- unique constraint on `(provider, event_fingerprint)`
+
+This table deduplicates temporary Lemon Squeezy webhook retries without retaining raw payment or license payloads. Future subscription tables are added by the follow-up commerce project when their actual contracts are known.
 
 ## License Keys and Lookup
 
@@ -210,6 +223,12 @@ Supports migration diagnostics and explicit online refresh. It must not be requi
 
 Accepts the license key plus installation UUID, marks the matching activation inactive idempotently, and frees an activation slot.
 
+### `POST /v1/webhooks/lemonsqueezy`
+
+Provides a temporary bridge while the public checkout still creates licenses in Lemon Squeezy. It verifies `X-Signature` against the unmodified raw request body before parsing. It accepts `license_key_created`, `license_key_updated`, and `order_refunded`; upserts the related customer, purchase, entitlement, and license records; disables or revokes access when the authoritative Lemon Squeezy record requires it; and returns success without side effects for unsupported event types. Processing is idempotent by provider resource id plus a deterministic fingerprint of event name, resource update time, and payload hash.
+
+Lemon Squeezy remains responsible for delivering keys from purchases made through its checkout during this bridge period. The bridge is removed after the separately designed Stripe checkout and key-delivery cutover.
+
 ### Future commerce adapter
 
 The first project defines an internal idempotent commerce-event interface and tests it with imported Lemon Squeezy purchases, but exposes no production Stripe webhook. A follow-up design will define Stripe event authentication, purchase/refund translation, new-key issuance, and customer delivery after the Managed Payments migration tooling and fulfillment options are available. No Stripe event names or delivery channel are invented in this project.
@@ -225,9 +244,11 @@ Before cutover:
 1. Preserve an encrypted archival export of the Lemon Squeezy source data.
 2. Run the import in a non-production environment and validate representative keys.
 3. Run the production import and reconcile counts.
-4. Dual-read or shadow-validate selected test licenses during a controlled parallel period without exposing keys in telemetry.
-5. Ship the desktop update and monitor activation outcomes.
-6. Begin the separately designed Stripe checkout and delivery project only after the new licensing path is verified.
+4. Configure and verify the temporary signed Lemon Squeezy webhook bridge so purchases made after the import are synchronized.
+5. Shadow-validate representative test licenses without exposing keys in telemetry.
+6. Release the desktop update and immediately make the Carvd API authoritative for production activation, validation, and deactivation.
+7. Monitor the immediate cutover and retain a narrowly scoped rollback route only while Lemon Squeezy remains operational.
+8. Begin the separately designed Stripe checkout and delivery project after the new licensing path is stable.
 
 ## Desktop Changes
 
@@ -245,6 +266,7 @@ The upgrade must never replace a valid perpetual license with trial/free mode so
 ## Security and Abuse Controls
 
 - Make import and activation processing idempotent.
+- Verify temporary Lemon Squeezy webhook signatures against the raw request body and deduplicate retries.
 - Enforce activation limits inside a database transaction or equivalent atomic operation.
 - Hash license lookup values and device identifiers with separate peppers.
 - Keep signing keys, database credentials, and peppers in Vercel environment configuration.
@@ -258,21 +280,21 @@ The upgrade must never replace a valid perpetual license with trial/free mode so
 
 The API is stateless and safe for concurrent Vercel Function execution. Database access uses a serverless-compatible driver. Health checks verify process readiness without exposing database or secret details. Structured logs include request ids and internal record ids, never secrets.
 
-The API should have alerts for sustained 5xx responses, failed imports, invalid-certificate activity above a normal background threshold, and activation-limit conflicts. A short operator runbook covers key rotation, import replay, manual entitlement correction, migration rollback, and database restore.
+The API should have alerts for sustained 5xx responses, failed imports, failed Lemon Squeezy bridge events, invalid-certificate activity above a normal background threshold, and activation-limit conflicts. A short operator runbook covers key rotation, import replay, webhook replay, manual entitlement correction, immediate-cutover rollback, and database restore.
 
 ## Testing
 
 - Unit tests for key normalization/HMAC, certificate signing and verification, entitlement decisions, and response redaction.
-- Database integration tests for idempotent imports, concurrent activation limits, deactivation, disabled licenses, and revoked entitlements.
+- Database integration tests for idempotent imports, duplicate Lemon Squeezy bridge events, concurrent activation limits, deactivation, disabled licenses, refunds, and revoked entitlements.
 - Contract tests shared with the desktop for activate/validate/deactivate response shapes and stable error codes.
 - Desktop tests for first migration, offline launch, invalid signature, wrong-device certificate, legacy instance migration, API outage, deactivation, and copy changes.
 - End-to-end migration test from a normalized legacy manifest through entitlement creation, activation, local certificate validation, and offline relaunch.
 
 ## Rollout and Rollback
 
-Deploy the API and database before changing production desktop traffic. Use environment-specific base URLs and test keys for preview validation. Release the desktop migration while Lemon Squeezy remains available and observe successful migrations. Checkout, new-key delivery, and the production Stripe commerce adapter proceed as a separately approved follow-up project.
+Deploy the API and database before changing production desktop traffic. Use environment-specific base URLs and test keys for preview validation. Import and reconcile production records, enable the temporary Lemon Squeezy webhook bridge, perform the smoke test, then release the desktop migration and make the Carvd API authoritative immediately. There is no planned prolonged parallel-runtime period. Checkout, new-key delivery, and the production Stripe commerce adapter proceed as a separately approved follow-up project.
 
-Rollback means routing new desktop activations back to the previous endpoint only while Lemon Squeezy is operational; already issued Carvd certificates continue to validate locally. Database migrations must be additive during the migration window. The Lemon Squeezy export remains the recovery source until reconciliation and backups are verified.
+Rollback means routing new desktop activations back to the previous endpoint only while Lemon Squeezy is operational; already issued Carvd certificates continue to validate locally. Rollback is an emergency option, not a parallel operating mode. Database migrations must be additive during the migration window. The Lemon Squeezy export remains the recovery source until reconciliation and backups are verified.
 
 ## Future Extension Points
 
@@ -284,6 +306,7 @@ Future cloud products add authenticated accounts and additional entitlements wit
 - A migrated customer can relaunch the desktop offline using a locally verified Carvd certificate.
 - Activation limits remain correct under concurrent requests.
 - Repeated legacy imports do not create duplicate purchases, entitlements, licenses, or activations.
+- A Lemon Squeezy purchase made after the initial import is synchronized into the Carvd database before its key is used against the Carvd API.
 - The API can remain idle without an always-on compute charge.
 - The desktop has no runtime dependency on Lemon Squeezy after cutover.
 - The schema can represent a future subscription entitlement without altering existing perpetual-license records.
