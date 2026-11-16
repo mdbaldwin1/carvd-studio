@@ -27,7 +27,9 @@ const input = {
   deviceName: "Workbench",
 };
 const identity = { licenseKey: input.licenseKey, installationId };
-const subject = createHmac("sha256", "synthetic-device-pepper")
+const subject =
+  "8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0";
+const databaseHash = createHmac("sha256", "synthetic-device-pepper")
   .update(installationId)
   .digest("hex");
 
@@ -118,7 +120,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           key_hmac: createHmac("sha256", "synthetic-key-pepper")
             .update("Test-Key")
             .digest("hex"),
-          device_id_hash: subject,
+          device_id_hash: databaseHash,
         },
       ]);
       for (let attempt = 0; attempt < 2; attempt++)

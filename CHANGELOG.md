@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Move desktop activation to Carvd's licensing service and keep perpetual access offline with signed certificates; existing paid installations retain access during migration outages.
 - Updated the one-time price for new Carvd Studio licenses to $99.99; existing licenses keep their access and free updates.
 
 ### Added

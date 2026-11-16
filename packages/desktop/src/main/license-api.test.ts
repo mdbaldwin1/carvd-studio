@@ -1,0 +1,164 @@
+import { app } from 'electron';
+import log from 'electron-log';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense } from './license-api';
+
+const key = 'PRIVATE-KEY-FOR-TRANSPORT';
+const installationId = '991e3058-70f6-4d37-81af-50ba9bff07cc';
+const activated = { licenseId: 'license-id', activationId: 'activation-id', certificate: 'compact.signed.certificate' };
+const fetchMock = vi.fn<typeof fetch>();
+function response(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+describe('provider-neutral Carvd licensing transport', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    vi.clearAllMocks();
+    vi.stubEnv('MAIN_VITE_LICENSE_API_URL', '');
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  it('activates against the stable production URL with the exact migration payload', async () => {
+    fetchMock.mockResolvedValue(response(activated));
+    expect(await activateRemoteLicense(key, installationId, 'legacy-instance')).toEqual(activated);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.carvdstudio.com/v1/licenses/activate',
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'error',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          licenseKey: key,
+          installationId,
+          deviceName: `Carvd Studio (${process.platform})`,
+          legacyInstanceId: 'legacy-instance',
+          client: { version: '1.0.0', platform: process.platform }
+        })
+      })
+    );
+  });
+
+  it('uses the HTTPS preview override and omits absent migration evidence', async () => {
+    vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://preview.example.test/v1/');
+    fetchMock.mockResolvedValue(response(activated));
+    await activateRemoteLicense(key, installationId);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://preview.example.test/v1/licenses/activate');
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).not.toHaveProperty('legacyInstanceId');
+  });
+
+  it('ignores overrides in a packaged production app', async () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+    vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://untrusted.example.test/v1');
+    fetchMock.mockResolvedValue(response(activated));
+    await activateRemoteLicense(key, installationId);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://api.carvdstudio.com/v1/licenses/activate');
+  });
+
+  it.each(['http://localhost:3000/v1', 'file:///private/config', 'https://user:password@preview.test/v1', 'not-a-url'])(
+    'rejects unsafe overrides before transmitting the UUID: %s',
+    async (url) => {
+      vi.stubEnv('MAIN_VITE_LICENSE_API_URL', url);
+      await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+        code: 'invalid_configuration',
+        unavailable: true
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('validates with only key and installation identity', async () => {
+    fetchMock.mockResolvedValue(
+      response({ valid: true, licenseId: 'license-id', activationId: 'activation-id', entitlements: ['desktop_v1'] })
+    );
+    expect(await validateRemoteLicense(key, installationId)).toMatchObject({ valid: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/licenses\/validate$/),
+      expect.objectContaining({ body: JSON.stringify({ licenseKey: key, installationId }) })
+    );
+  });
+
+  it('deactivates idempotently with the exact identity payload', async () => {
+    fetchMock.mockResolvedValue(response({ deactivated: true }));
+    expect(await deactivateRemoteLicense(key, installationId)).toEqual({ deactivated: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/licenses\/deactivate$/),
+      expect.objectContaining({ body: JSON.stringify({ licenseKey: key, installationId }) })
+    );
+  });
+
+  it.each([
+    {},
+    { ...activated, certificate: 5 },
+    { ...activated, certificate: '' },
+    null,
+    { ...activated, licenseKey: key }
+  ])('rejects malformed or unexpected activation response %j', async (body) => {
+    fetchMock.mockResolvedValue(response(body));
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('rejects a validation response lacking desktop entitlement and a false deactivation', async () => {
+    fetchMock.mockResolvedValueOnce(
+      response({ valid: true, licenseId: 'license-id', activationId: 'activation-id', entitlements: ['cloud_sync'] })
+    );
+    await expect(validateRemoteLicense(key, installationId)).rejects.toMatchObject({ code: 'invalid_response' });
+    fetchMock.mockResolvedValueOnce(response({ deactivated: false }));
+    await expect(deactivateRemoteLicense(key, installationId)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('maps authoritative API errors without returning server-provided sensitive messages', async () => {
+    fetchMock.mockResolvedValue(
+      response(
+        { error: { code: 'invalid_license', message: `${key} ${installationId}` }, requestId: 'request-id' },
+        404
+      )
+    );
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+      code: 'invalid_license',
+      unavailable: false,
+      message: 'License key was not recognized.'
+    });
+    expect(JSON.stringify([log.info, log.error, log.warn].map((method) => vi.mocked(method).mock.calls))).not.toContain(
+      key
+    );
+  });
+
+  it.each([408, 429, 500, 503])('classifies HTTP %i as unavailable, never an invalid key', async (status) => {
+    fetchMock.mockResolvedValue(response({ error: { code: 'internal_error', message: key } }, status));
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+      code: 'service_unavailable',
+      unavailable: true
+    });
+  });
+
+  it('does not expose raw network exceptions containing request secrets', async () => {
+    fetchMock.mockRejectedValue(new Error(`${key} ${installationId}`));
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
+      code: 'network_error',
+      unavailable: true,
+      message: 'Unable to reach the licensing service. Please try again when connected.'
+    });
+    expect([log.info, log.warn, log.error].flatMap((method) => vi.mocked(method).mock.calls)).toEqual([]);
+  });
+
+  it('aborts a stalled request after 15 seconds', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(new globalThis.DOMException('aborted', 'AbortError')));
+        })
+    );
+    const result = activateRemoteLicense(key, installationId).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(await result).toMatchObject({ code: 'timeout', unavailable: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense, LicenseApiError } from './license-api';
 import {
   verifyLicense,
   activateLicenseKey,
@@ -8,344 +10,263 @@ import {
   needsRevalidation,
   formatLicenseKeyForDisplay
 } from './license';
-import {
-  validateLicense,
-  activateLicense,
-  deactivateLicense,
-  type LemonSqueezyLicenseValidationResponse
-} from './lemonsqueezy-api';
 
-// Mock the lemonsqueezy-api module
-vi.mock('./lemonsqueezy-api', () => ({
-  validateLicense: vi.fn(),
-  activateLicense: vi.fn(),
-  deactivateLicense: vi.fn()
+const state = vi.hoisted(() => ({ persisted: new Map<string, unknown>(), trust: {} as Record<string, string> }));
+vi.mock('electron-store', () => ({
+  default: class {
+    get(key: string) {
+      return globalThis.structuredClone(state.persisted.get(key));
+    }
+    set(key: string | Record<string, unknown>, value?: unknown) {
+      for (const [name, item] of typeof key === 'string' ? [[key, value]] : Object.entries(key))
+        state.persisted.set(name as string, globalThis.structuredClone(item));
+    }
+    delete(key: string) {
+      state.persisted.delete(key);
+    }
+  }
 }));
-
-// Helper to create a valid LS response
-function createValidResponse(overrides = {}): LemonSqueezyLicenseValidationResponse {
-  return {
-    valid: true,
-    license_key: {
-      id: 1,
-      status: 'active',
-      key: 'TEST-LICENSE-KEY-123',
-      activation_limit: 5,
-      activation_usage: 1,
-      created_at: '2026-01-01T00:00:00Z',
-      expires_at: null
-    },
-    instance: {
-      id: 'inst-1',
-      name: 'Test Machine',
-      created_at: '2026-01-01T00:00:00Z'
-    },
-    meta: {
-      store_id: 1,
-      order_id: 100,
-      order_item_id: 200,
-      product_id: 1,
-      product_name: 'Carvd Studio',
-      variant_id: 1,
-      variant_name: 'Carvd Studio',
-      customer_id: 1,
-      customer_name: 'Test User',
-      customer_email: 'test@example.com'
-    },
-    ...overrides
-  };
+vi.mock('./license-public-keys', () => ({ LICENSE_PUBLIC_KEYS: state.trust }));
+vi.mock('./license-api', async (actual) => ({
+  ...(await actual<typeof import('./license-api')>()),
+  activateRemoteLicense: vi.fn(),
+  validateRemoteLicense: vi.fn(),
+  deactivateRemoteLicense: vi.fn()
+}));
+const pair = generateKeyPairSync('ed25519');
+state.trust.fixture = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString();
+const id = '991e3058-70f6-4d37-81af-50ba9bff07cc';
+const legacyData = {
+  email: 'customer@example.test',
+  customerName: 'Customer',
+  orderId: 42,
+  productName: 'Carvd Studio',
+  variantName: 'Carvd Studio',
+  status: 'active',
+  activationLimit: 2,
+  activationUsage: 1,
+  expiresAt: null,
+  validatedAt: Date.parse('2020-01-01T00:00:00.000Z')
+};
+function certificate(subject = '8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0') {
+  const input = [
+    { alg: 'EdDSA', typ: 'carvd-license', kid: 'fixture' },
+    {
+      version: 1,
+      licenseId: 'license-id',
+      deviceSubject: subject,
+      entitlements: ['desktop_v1'],
+      productScope: 'carvd-studio:1.x',
+      issuedAt: '2026-01-01T00:00:00.000Z'
+    }
+  ]
+    .map((value) => Buffer.from(JSON.stringify(value)).toString('base64url'))
+    .join('.');
+  return `${input}.${sign(null, Buffer.from(input), pair.privateKey).toString('base64url')}`;
+}
+function seedLegacy() {
+  state.persisted.set('license_key', 'PAID-KEY');
+  state.persisted.set('license_data', legacyData);
+  state.persisted.set('license_instance_id', 'legacy-instance');
+  state.persisted.set('license_validated_at', legacyData.validatedAt);
 }
 
-describe('license', () => {
-  beforeEach(async () => {
+describe('certificate-first license lifecycle', () => {
+  beforeEach(() => {
+    state.persisted.clear();
     vi.clearAllMocks();
-    // Deactivate any stored license to reset store state between tests.
-    // license.ts has its own Store instance, so we need to clear it via the API.
-    vi.mocked(deactivateLicense).mockResolvedValue({ success: true });
-    await deactivateLicenseKey();
+    vi.stubEnv('NODE_ENV', 'production');
+    state.persisted.set('license_installation_id', id);
+    vi.mocked(activateRemoteLicense).mockResolvedValue({
+      licenseId: 'license-id',
+      activationId: 'activation-id',
+      certificate: certificate()
+    });
+    vi.mocked(deactivateRemoteLicense).mockResolvedValue({ deactivated: true });
+    vi.mocked(validateRemoteLicense).mockResolvedValue({
+      valid: true,
+      licenseId: 'license-id',
+      activationId: 'activation-id',
+      entitlements: ['desktop_v1']
+    });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('migrates the stored key and legacy instance, persists a verified certificate, and removes legacy fallback', async () => {
+    seedLegacy();
+    const result = await verifyLicense('PAID-KEY');
+    expect(result.valid).toBe(true);
+    expect(activateRemoteLicense).toHaveBeenCalledWith('PAID-KEY', id, 'legacy-instance');
+    expect(state.persisted.get('license_certificate')).toBe(certificate());
+    expect(state.persisted.get('license_activation_id')).toBe('activation-id');
+    expect(state.persisted.get('license_certificate_issued')).toBe(true);
+    expect(state.persisted.has('license_instance_id')).toBe(false);
+    expect(state.persisted.has('license_migration_cache')).toBe(false);
+    expect(state.persisted.has('license_validated_at')).toBe(false);
+  });
+
+  it('launches locally indefinitely with a valid certificate, regardless of cached timestamps', async () => {
+    await activateLicenseKey('PAID-KEY');
     vi.clearAllMocks();
+    state.persisted.set('license_validated_at', 1);
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, data: { expiresAt: null } });
+    expect(activateRemoteLicense).not.toHaveBeenCalled();
+    expect(validateRemoteLicense).not.toHaveBeenCalled();
+    expect(needsRevalidation()).toBe(false);
   });
 
-  describe('formatLicenseKeyForDisplay', () => {
-    it('returns short keys unchanged', () => {
-      expect(formatLicenseKeyForDisplay('SHORT-KEY')).toBe('SHORT-KEY');
-    });
-
-    it('returns 16-char keys unchanged', () => {
-      expect(formatLicenseKeyForDisplay('1234567890123456')).toBe('1234567890123456');
-    });
-
-    it('truncates long keys with ellipsis', () => {
-      const key = 'ABCD1234-EFGH5678-IJKL9012-MNOP3456';
-      const formatted = formatLicenseKeyForDisplay(key);
-      // First 8 chars + ... + last 8 chars
-      expect(formatted).toBe('ABCD1234...MNOP3456');
-      expect(formatted.length).toBeLessThan(key.length);
-    });
+  it('honors pre-upgrade paid cache older than seven days when migration is unreachable', async () => {
+    seedLegacy();
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true, data: legacyData });
+    expect(state.persisted.get('license_migration_pending')).toBe(true);
+    expect(getStoredLicenseKey()).toBe('PAID-KEY');
+    expect(getStoredLicenseData()).toEqual(legacyData);
+    expect(state.persisted.get('license_instance_id')).toBe('legacy-instance');
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true });
   });
 
-  describe('verifyLicense', () => {
-    it('accepts dev test key in development mode', async () => {
-      const originalEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'development';
-
-      const result = await verifyLicense('DEV-TEST-LICENSE-KEY');
-
-      expect(result.valid).toBe(true);
-      expect(result.data).toBeDefined();
-      expect(result.data!.email).toBe('developer@test.local');
-      expect(result.data!.status).toBe('active');
-
-      process.env.NODE_ENV = originalEnv;
-    });
-
-    it('validates online and caches result', async () => {
-      const response = createValidResponse();
-      vi.mocked(validateLicense).mockResolvedValue(response);
-
-      const result = await verifyLicense('REAL-KEY', true);
-
-      expect(result.valid).toBe(true);
-      expect(result.data).toBeDefined();
-      expect(result.data!.email).toBe('test@example.com');
-      expect(result.data!.customerName).toBe('Test User');
-      expect(result.data!.status).toBe('active');
-      expect(validateLicense).toHaveBeenCalledWith('REAL-KEY', undefined);
-    });
-
-    it('uses cached data for recent validation', async () => {
-      // First verify to cache
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      vi.mocked(validateLicense).mockClear();
-
-      // Second verify should use cache (within 7 days)
-      const result = await verifyLicense('REAL-KEY');
-
-      expect(result.valid).toBe(true);
-      expect(validateLicense).not.toHaveBeenCalled();
-    });
-
-    it('returns error for invalid license', async () => {
-      vi.mocked(validateLicense).mockResolvedValue({
-        valid: false,
-        error: 'Invalid license key'
-      });
-
-      const result = await verifyLicense('BAD-KEY', true);
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toBe('Invalid license key');
-    });
-
-    it('returns requiresActivation when instance is missing', async () => {
-      const response = createValidResponse({ instance: undefined });
-      vi.mocked(validateLicense).mockResolvedValue(response);
-
-      const result = await verifyLicense('UNACTIVATED-KEY', true);
-
-      expect(result.valid).toBe(false);
-      expect(result.requiresActivation).toBe(true);
-    });
-
-    it('returns error for inactive license', async () => {
-      const response = createValidResponse();
-      response.license_key!.status = 'inactive';
-      vi.mocked(validateLicense).mockResolvedValue(response);
-
-      const result = await verifyLicense('INACTIVE-KEY', true);
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toBe('License is inactive');
-    });
-
-    it('returns error for expired license', async () => {
-      const response = createValidResponse();
-      response.license_key!.expires_at = '2020-01-01T00:00:00Z'; // In the past
-      vi.mocked(validateLicense).mockResolvedValue(response);
-
-      const result = await verifyLicense('EXPIRED-KEY', true);
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toBe('License has expired');
-    });
-
-    it('falls back to cache on network error', async () => {
-      // First verify to cache
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      // Network error on second attempt
-      vi.mocked(validateLicense).mockRejectedValue(new Error('Network error'));
-
-      const result = await verifyLicense('REAL-KEY', true);
-
-      expect(result.valid).toBe(true);
-      expect(result.data).toBeDefined();
-    });
-
-    it('returns error on network error with no cache', async () => {
-      vi.mocked(validateLicense).mockRejectedValue(new Error('Network error'));
-
-      const result = await verifyLicense('UNKNOWN-KEY', true);
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toContain('Network error');
-    });
+  it('never grants a new key access or consumes another activation through migration fallback', async () => {
+    seedLegacy();
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await activateLicenseKey('NEW-KEY')).toMatchObject({ valid: false });
+    expect(getStoredLicenseKey()).toBe('PAID-KEY');
+    expect(state.persisted.has('license_migration_pending')).toBe(false);
   });
 
-  describe('activateLicenseKey', () => {
-    it('activates and verifies license', async () => {
-      vi.mocked(activateLicense).mockResolvedValue({
-        activated: true,
-        license_key: { id: 1, status: 'active', key: 'KEY', activation_limit: 5, activation_usage: 1 },
-        instance: { id: 'inst', name: 'Test' }
-      });
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-
-      const result = await activateLicenseKey('KEY');
-
-      expect(result.valid).toBe(true);
-      expect(activateLicense).toHaveBeenCalledWith('KEY');
-    });
-
-    it('returns error when activation fails', async () => {
-      vi.mocked(activateLicense).mockResolvedValue({
-        activated: false,
-        error: 'Activation limit reached'
-      });
-
-      const result = await activateLicenseKey('KEY');
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toBe('Activation limit reached');
-    });
-
-    it('handles activation network error', async () => {
-      vi.mocked(activateLicense).mockRejectedValue(new Error('Timeout'));
-
-      const result = await activateLicenseKey('KEY');
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toContain('Timeout');
-    });
-
-    it('uses dev bypass for dev test key', async () => {
-      const originalEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'development';
-
-      const result = await activateLicenseKey('DEV-TEST-LICENSE-KEY');
-
-      expect(result.valid).toBe(true);
-      expect(activateLicense).not.toHaveBeenCalled();
-
-      process.env.NODE_ENV = originalEnv;
-    });
+  it('verifies a newly entered key without consuming an activation slot', async () => {
+    vi.mocked(validateRemoteLicense).mockRejectedValue(new LicenseApiError('activation_not_found'));
+    expect(await verifyLicense('NEW-KEY')).toMatchObject({ valid: false, requiresActivation: true });
+    expect(validateRemoteLicense).toHaveBeenCalledWith('NEW-KEY', id);
+    expect(activateRemoteLicense).not.toHaveBeenCalled();
+    expect(getStoredLicenseKey()).toBeNull();
   });
 
-  describe('deactivateLicenseKey', () => {
-    it('deactivates and clears cache', async () => {
-      // First store a license
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      vi.mocked(deactivateLicense).mockResolvedValue({ success: true });
-
-      const result = await deactivateLicenseKey();
-
-      expect(result.success).toBe(true);
-      expect(deactivateLicense).toHaveBeenCalledWith('REAL-KEY', 'inst-1');
-      expect(getStoredLicenseKey()).toBeNull();
-    });
-
-    it('returns error when no key stored', async () => {
-      const result = await deactivateLicenseKey();
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('No license key found');
-    });
-
-    it('clears cache even on API failure', async () => {
-      // Store a license
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      vi.mocked(deactivateLicense).mockResolvedValue({ success: false, error: 'API error' });
-
-      const result = await deactivateLicenseKey();
-
-      // Should still succeed locally
-      expect(result.success).toBe(true);
-      expect(getStoredLicenseKey()).toBeNull();
-    });
-
-    it('clears cache on network error', async () => {
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      vi.mocked(deactivateLicense).mockRejectedValue(new Error('Network error'));
-
-      const result = await deactivateLicenseKey();
-
-      expect(result.success).toBe(true);
-      expect(getStoredLicenseKey()).toBeNull();
-    });
-
-    it('handles dev key deactivation locally', async () => {
-      const originalEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'development';
-
-      // Store dev key
-      await verifyLicense('DEV-TEST-LICENSE-KEY');
-
-      const result = await deactivateLicenseKey();
-
-      expect(result.success).toBe(true);
-      expect(deactivateLicense).not.toHaveBeenCalled(); // No API call for dev key
-
-      process.env.NODE_ENV = originalEnv;
-    });
+  it('does not grant legacy access from incomplete, inactive or expired cached data', async () => {
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    for (const data of [
+      {},
+      { ...legacyData, status: 'disabled' },
+      { ...legacyData, expiresAt: '2020-01-01T00:00:00Z' }
+    ]) {
+      state.persisted.clear();
+      seedLegacy();
+      state.persisted.set('license_data', data);
+      expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: false });
+    }
   });
 
-  describe('getStoredLicenseKey', () => {
-    it('returns null when no key stored', () => {
-      expect(getStoredLicenseKey()).toBeNull();
-    });
-
-    it('returns stored key after verification', async () => {
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      expect(getStoredLicenseKey()).toBe('REAL-KEY');
-    });
+  it('honors an authoritative invalid-key result rather than the legacy cache', async () => {
+    seedLegacy();
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: false, error: 'License key was not recognized.' });
+    // Network failures must not resurrect a cache rejected by an authoritative response.
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: false });
   });
 
-  describe('getStoredLicenseData', () => {
-    it('returns null when no data stored', () => {
-      expect(getStoredLicenseData()).toBeNull();
-    });
-
-    it('returns stored data after verification', async () => {
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('REAL-KEY', true);
-
-      const data = getStoredLicenseData();
-      expect(data).toBeDefined();
-      expect(data!.email).toBe('test@example.com');
-    });
+  it('preserves its certificate across an explicit online refresh outage', async () => {
+    await activateLicenseKey('PAID-KEY');
+    const stored = state.persisted.get('license_certificate');
+    vi.mocked(validateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('PAID-KEY', true)).toMatchObject({ valid: true });
+    expect(state.persisted.get('license_certificate')).toBe(stored);
   });
 
-  describe('needsRevalidation', () => {
-    it('returns true when no validation timestamp', () => {
-      expect(needsRevalidation()).toBe(true);
-    });
+  it('cannot fall back to unsigned legacy data after a certificate has been issued', async () => {
+    seedLegacy();
+    await verifyLicense('PAID-KEY');
+    state.persisted.set('license_certificate', 'tampered');
+    state.persisted.set('license_data', legacyData);
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: false });
+    expect(getStoredLicenseData()).toBeNull();
+    expect(state.persisted.get('license_certificate')).toBe('tampered');
+  });
 
-    it('returns false for recent validation', async () => {
-      vi.mocked(validateLicense).mockResolvedValue(createValidResponse());
-      await verifyLicense('KEY', true);
-
-      expect(needsRevalidation()).toBe(false);
+  it('rejects a freshly returned wrong-device certificate without replacing a paid cache', async () => {
+    seedLegacy();
+    vi.mocked(activateRemoteLicense).mockResolvedValue({
+      licenseId: 'license-id',
+      activationId: 'other',
+      certificate: certificate('eeae11f2c7ae3bf25b494facfb28e76c5045dbf1807ca90f13d99dc871a8fe22')
     });
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: false });
+    expect(state.persisted.has('license_certificate')).toBe(false);
+    expect(state.persisted.get('license_data')).toEqual(legacyData);
+  });
+
+  it('keeps a valid existing certificate when activating another key fails', async () => {
+    await activateLicenseKey('PAID-KEY');
+    const stored = state.persisted.get('license_certificate');
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await activateLicenseKey('NEW-KEY')).toMatchObject({ valid: false });
+    expect(state.persisted.get('license_certificate')).toBe(stored);
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true });
+  });
+
+  it('clears certificate and legacy state only after successful idempotent remote deactivation', async () => {
+    await activateLicenseKey('PAID-KEY');
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(deactivateRemoteLicense).toHaveBeenCalledWith('PAID-KEY', id);
+    expect(getStoredLicenseKey()).toBeNull();
+    expect(getStoredLicenseData()).toBeNull();
+    expect(state.persisted.has('license_certificate')).toBe(false);
+    expect(state.persisted.get('license_installation_id')).toBe(id);
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+  });
+
+  it('retains paid access and retry identity if deactivation cannot reach the API', async () => {
+    await activateLicenseKey('PAID-KEY');
+    vi.mocked(deactivateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await deactivateLicenseKey()).toMatchObject({ success: false });
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true });
+    expect(getStoredLicenseKey()).toBe('PAID-KEY');
+  });
+
+  it('waits for in-flight activation before freeing its slot and clearing local state', async () => {
+    let complete!: (value: { licenseId: string; activationId: string; certificate: string }) => void;
+    vi.mocked(activateRemoteLicense).mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      })
+    );
+    const activation = activateLicenseKey('NEW-KEY');
+    const deactivation = deactivateLicenseKey();
+    expect(deactivateRemoteLicense).not.toHaveBeenCalled();
+    complete({ licenseId: 'license-id', activationId: 'activation-id', certificate: certificate() });
+    await activation;
+    expect(await deactivation).toEqual({ success: true });
+    expect(deactivateRemoteLicense).toHaveBeenCalledWith('NEW-KEY', id);
+    expect(getStoredLicenseKey()).toBeNull();
+  });
+
+  it('allows the test key only in development and deactivates it locally', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(await activateLicenseKey('DEV-TEST-LICENSE-KEY')).toMatchObject({
+      valid: true,
+      data: { email: 'developer@test.local' }
+    });
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(activateRemoteLicense).not.toHaveBeenCalled();
+    expect(deactivateRemoteLicense).not.toHaveBeenCalled();
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
+    expect(await verifyLicense('DEV-TEST-LICENSE-KEY')).toMatchObject({ valid: false });
+  });
+
+  it('never treats a development test-key cache as a paid migration cache in production', async () => {
+    seedLegacy();
+    state.persisted.set('license_key', 'DEV-TEST-LICENSE-KEY');
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('DEV-TEST-LICENSE-KEY')).toMatchObject({ valid: false });
+  });
+
+  it('requires migration when no locally verifiable certificate exists', () => {
+    expect(needsRevalidation()).toBe(true);
+  });
+  it('masks long license keys for display', () => {
+    expect(formatLicenseKeyForDisplay('SHORT')).toBe('SHORT');
+    expect(formatLicenseKeyForDisplay('ABCD1234-EFGH5678-IJKL9012-MNOP3456')).toBe('ABCD1234...MNOP3456');
   });
 });

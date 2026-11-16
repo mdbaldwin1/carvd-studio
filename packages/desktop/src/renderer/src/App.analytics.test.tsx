@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   newProject: vi.fn(),
   setLicenseMode: vi.fn(),
   getAnalyticsConsent: vi.fn().mockResolvedValue('unknown'),
-  getHasCompletedWelcome: vi.fn().mockResolvedValue(false)
+  getHasCompletedWelcome: vi.fn().mockResolvedValue(false),
+  refreshLicenseStatus: vi.fn(),
+  showToast: vi.fn()
 }));
 
 vi.mock('./hooks/useKeyboardShortcuts', () => ({ useKeyboardShortcuts: () => undefined }));
@@ -85,7 +87,7 @@ vi.mock('./hooks/useLicenseStatus', () => ({
     shouldShowBanner: false,
     shouldShowExpiredModal: false,
     acknowledgeExpired: vi.fn(),
-    refresh: vi.fn(),
+    refresh: mocks.refreshLicenseStatus,
     isLoading: false
   })
 }));
@@ -138,17 +140,24 @@ vi.mock('./store/projectStore', () => {
   return { useProjectStore };
 });
 vi.mock('./store/uiStore', () => ({
-  useUIStore: (selector: (value: Record<string, unknown>) => unknown) =>
-    selector({
-      pendingDeletePartIds: null,
-      pendingDeleteGroupIds: null,
-      cancelDeleteParts: vi.fn(),
-      cancelDeleteGroups: vi.fn(),
-      openCutListModal: vi.fn(),
-      cutListModalOpen: false,
-      saveAssemblyModalOpen: false
-    })
+  useUIStore: Object.assign(
+    (selector: (value: Record<string, unknown>) => unknown) =>
+      selector({
+        pendingDeletePartIds: null,
+        pendingDeleteGroupIds: null,
+        cancelDeleteParts: vi.fn(),
+        cancelDeleteGroups: vi.fn(),
+        openCutListModal: vi.fn(),
+        cutListModalOpen: false,
+        saveAssemblyModalOpen: false
+      }),
+    { getState: () => ({ showToast: mocks.showToast }) }
+  )
 }));
+vi.mock('./components/settings/AppSettingsModal', async () => {
+  const { LicenseSection } = await import('./components/settings/LicenseSection');
+  return { AppSettingsModal: (props: React.ComponentProps<typeof LicenseSection>) => <LicenseSection {...props} /> };
+});
 vi.mock('./store/licenseStore', () => ({ useLicenseStore: () => mocks.setLicenseMode }));
 vi.mock('./store/assemblyEditingStore', () => ({ useAssemblyEditingStore: { setState: vi.fn() } }));
 vi.mock('./components/assembly/AssemblyEditingExitDialog', () => ({ AssemblyEditingExitDialog: () => null }));
@@ -300,5 +309,29 @@ describe('App analytics consent sequencing', () => {
     expect(mocks.loadProject).toHaveBeenCalledTimes(1);
     expect(analytics.capture).toHaveBeenCalledTimes(1);
     expect(analytics.capture).toHaveBeenCalledWith('project_created', { source: 'template', units: 'imperial' });
+  });
+
+  it('keeps displayed license access when remote deactivation fails and shows the retry error', async () => {
+    mocks.getHasCompletedWelcome.mockResolvedValue(true);
+    mocks.getAnalyticsConsent.mockResolvedValue('granted');
+    window.confirm = vi.fn().mockReturnValue(true);
+    window.electronAPI.getLicenseData = vi
+      .fn()
+      .mockResolvedValue({ email: 'active@example.test', orderId: 42, validatedAt: Date.now() });
+    window.electronAPI.deactivateLicense = vi
+      .fn()
+      .mockResolvedValue({ success: false, error: 'Unable to reach the licensing service.' });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'start template tutorial' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'complete or skip welcome tutorial' }));
+    fireEvent.click(await screen.findByTitle('App Settings'));
+    expect(await screen.findByText('active@example.test')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate License' }));
+    await waitFor(() => expect(window.electronAPI.deactivateLicense).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.showToast).toHaveBeenCalledWith('Unable to reach the licensing service.', 'error')
+    );
+    expect(screen.getByText('active@example.test')).toBeInTheDocument();
+    expect(mocks.refreshLicenseStatus).not.toHaveBeenCalled();
   });
 });

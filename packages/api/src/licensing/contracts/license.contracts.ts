@@ -60,6 +60,8 @@ export interface LicenseCertificateHeader {
 export interface LicenseCertificatePayload {
   version: 1;
   licenseId: string;
+  // Lowercase hex SHA-256("carvd-installation-v1\0" + lowercase installation UUID).
+  // Public offline binding only; never the private database device HMAC.
   deviceSubject: string;
   entitlements: string[];
   productScope: "carvd-studio:1.x";

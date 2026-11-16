@@ -134,7 +134,7 @@ export function LicenseActivationModal({ isOpen, onActivate, onClose }: LicenseA
                       License Key
                     </label>
                     <HelpTooltip
-                      text="You should have received your license key via email after purchase from Lemon Squeezy."
+                      text="Find your license key in your purchase email or receipt. Contact support if you need help locating it."
                       docsSection="faq"
                     />
                   </div>

@@ -27,6 +27,21 @@ describe('LicenseSection', () => {
       licenseActivatedAt: '2025-01-15T10:00:00Z'
     };
 
+    it('shows signed-certificate access and deactivation without customer or order details', () => {
+      render(
+        <LicenseSection
+          licenseMode="licensed"
+          licenseData={{ licenseEmail: null, licenseOrderId: null, licenseActivatedAt: '2026-01-01T00:00:00.000Z' }}
+          onDeactivateLicense={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      expect(screen.getByText('License Active')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Deactivate License' })).toBeInTheDocument();
+      expect(screen.queryByText('Email:')).not.toBeInTheDocument();
+      expect(screen.queryByText('Order ID:')).not.toBeInTheDocument();
+    });
+
     it('shows active license info', () => {
       render(<LicenseSection licenseMode="licensed" licenseData={licenseData} onClose={vi.fn()} />);
       expect(screen.getByText('License Active')).toBeInTheDocument();

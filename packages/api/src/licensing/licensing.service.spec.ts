@@ -88,14 +88,16 @@ describe("licensing service boundary", () => {
 
   it("hashes the key and installation with separate peppers and signs a perpetual device certificate", async () => {
     const result = await service.activate(input);
-    const subject = createHmac("sha256", "synthetic-device-pepper")
+    const databaseHash = createHmac("sha256", "synthetic-device-pepper")
       .update(installationId)
       .digest("hex");
+    const subject =
+      "8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0";
     expect(repository.activateInstallation).toHaveBeenCalledWith({
       keyHmac: createHmac("sha256", "synthetic-key-pepper")
         .update("Test-Key")
         .digest("hex"),
-      deviceIdHash: subject,
+      deviceIdHash: databaseHash,
       deviceName: "Workbench",
       at,
     });
@@ -119,7 +121,38 @@ describe("licensing service boundary", () => {
       issuedAt: at.toISOString(),
     });
     expect(JSON.stringify(result)).not.toContain(license.customerId);
+    expect(result.certificate).not.toContain(databaseHash);
+    expect(subject).not.toBe(databaseHash);
   });
+
+  it.each([
+    [
+      "991E3058-70F6-4D37-81AF-50BA9BFF07CC",
+      "8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0",
+    ],
+    [
+      "271376e6-f9fe-43b5-89fd-29a9579d777c",
+      "eeae11f2c7ae3bf25b494facfb28e76c5045dbf1807ca90f13d99dc871a8fe22",
+    ],
+  ])(
+    "signs the public installation-binding vector for %s",
+    async (id, expected) => {
+      const result = await service.activate({ ...input, installationId: id });
+      const payload = verifyTestCertificate(
+        result.certificate,
+        { "test-key": keys.publicKey },
+        expected,
+      );
+      expect(payload.deviceSubject).toBe(expected);
+      const mutation = repository.activateInstallation.mock.calls[0]![0];
+      expect(mutation.deviceIdHash).not.toBe(payload.deviceSubject);
+      expect(mutation.deviceIdHash).toBe(
+        createHmac("sha256", "synthetic-device-pepper")
+          .update(id.toLowerCase())
+          .digest("hex"),
+      );
+    },
+  );
 
   it("forwards migration evidence to the atomic repository without disclosing replacement internals", async () => {
     repository.activateInstallation.mockResolvedValue({

@@ -202,6 +202,15 @@ Logs may include a license UUID and last four characters but never the full key,
 
 The desktop generates and persists a random installation UUID. It must not derive the device identifier from a filesystem path or send a hardware fingerprint. The API stores only a keyed hash of the installation UUID.
 
+Task 6 contract ruling: database `device_id_hash` remains server-only `HMAC-SHA-256(DEVICE_ID_HMAC_PEPPER, lowercase installation UUID)`. The signed certificate's `deviceSubject` is instead lowercase hex `SHA-256("carvd-installation-v1\0" + lowercase installation UUID)`, where `\0` is one NUL byte and UTF-8 encodes the input. Both API and desktop can recompute this domain-separated public binding without exposing the pepper or database HMAC. Installation UUIDs are random v4 UUIDs (122 random bits), not low-entropy user identifiers. A certificate copied to an installation with a different UUID fails local verification. Copying the entire installation profile, including the random identity, remains outside this software-only binding's guarantees.
+
+Independent literal compatibility vectors, exercised by both API and desktop tests:
+
+| Canonical installation UUID            | Certificate deviceSubject                                          |
+| -------------------------------------- | ------------------------------------------------------------------ |
+| `991e3058-70f6-4d37-81af-50ba9bff07cc` | `8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0` |
+| `271376e6-f9fe-43b5-89fd-29a9579d777c` | `eeae11f2c7ae3bf25b494facfb28e76c5045dbf1807ca90f13d99dc871a8fe22` |
+
 Existing installations currently store a Lemon Squeezy instance ID. During the migration window, the activation request may include that legacy ID. If the license is valid and the activation limit permits it, the API registers the current installation and records the legacy ID for audit. Imported Lemon Squeezy activations count against the limit when available. If no imported instance matches, the license is already at its imported limit, and it has no Carvd activations yet, the API may grant exactly one recorded migration replacement activation. This one-time allowance favors a legitimate existing customer over perfect preservation of a possibly stale provider count and is never available again for that license.
 
 ## Signed Offline Certificate
@@ -210,7 +219,7 @@ Successful activation returns a signed, device-bound certificate containing:
 
 - certificate format version
 - license UUID
-- installation UUID hash or stable device subject
+- public domain-separated installation binding in `deviceSubject`, as defined above (never the database HMAC)
 - granted entitlement codes
 - product/version scope, initially `carvd-studio:1.x`
 - issued-at timestamp

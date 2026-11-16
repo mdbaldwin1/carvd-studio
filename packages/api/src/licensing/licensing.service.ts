@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { Configuration } from "../config/configuration";
 import { isEntitlementActive } from "../database/contracts";
 import { LicenseRepository } from "../database/license.repository";
@@ -52,7 +52,12 @@ export class LicensingService {
       certificate: this.certificates.signCertificate({
         version: 1,
         licenseId: result.licenseId,
-        deviceSubject: identity.deviceIdHash,
+        deviceSubject: createHash("sha256")
+          .update(
+            `carvd-installation-v1\0${request.installationId.toLowerCase()}`,
+            "utf8",
+          )
+          .digest("hex"),
         entitlements: result.entitlements,
         productScope: "carvd-studio:1.x",
         issuedAt: identity.at.toISOString(),

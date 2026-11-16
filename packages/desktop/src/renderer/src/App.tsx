@@ -282,7 +282,7 @@ function App() {
         if (data) {
           setLicenseData({
             licenseEmail: data.email || null,
-            licenseOrderId: data.orderId?.toString() || null,
+            licenseOrderId: data.orderId ? data.orderId.toString() : null,
             licenseActivatedAt: data.validatedAt ? new Date(data.validatedAt).toISOString() : null
           });
         } else {
@@ -541,7 +541,7 @@ function App() {
         if (data) {
           setLicenseData({
             licenseEmail: data.email || null,
-            licenseOrderId: data.orderId?.toString() || null,
+            licenseOrderId: data.orderId ? data.orderId.toString() : null,
             licenseActivatedAt: data.validatedAt ? new Date(data.validatedAt).toISOString() : null
           });
         }
@@ -561,7 +561,13 @@ function App() {
 
   const handleLicenseDeactivate = async () => {
     try {
-      await window.electronAPI.deactivateLicense();
+      const result = await window.electronAPI.deactivateLicense();
+      if (!result.success) {
+        useUIStore
+          .getState()
+          .showToast(result.error || 'Unable to deactivate this license. Please try again.', 'error');
+        return;
+      }
       setLicenseData({
         licenseEmail: null,
         licenseOrderId: null,
