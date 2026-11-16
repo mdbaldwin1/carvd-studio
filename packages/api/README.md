@@ -1,0 +1,80 @@
+# Carvd licensing API
+
+This private workspace is a NestJS modular monolith (default Express adapter), deployed independently from the marketing site. Health, licensing, entitlements, commerce, database, and security share one application and one zero-config Vercel Node.js Function. `src/main.ts` is the detected entrypoint; do not add per-route Functions, rewrites, or a custom build adapter. [NestJS deployment reference](https://vercel.com/docs/frameworks/backend/nestjs).
+
+## Local development
+
+Use the repository Node version (`.nvmrc`, Node 22+) and `npm ci` at the repository root. Supply server variables through an untracked environment loader or password manager; the scripts do not automatically load `.env` files. With a dedicated development Neon branch configured:
+
+```sh
+npm run dev --workspace=@carvd/api
+curl --fail http://localhost:3000/v1/health
+npm run build --workspace=@carvd/api
+npm run start --workspace=@carvd/api
+```
+
+Run dev and start separately. `PORT` optionally selects the local listener. Plain HTTP is only the local Nest listener; desktop transport always requires HTTPS. Health proves process readiness, not database/signing readiness. Exercise activation to verify those dependencies.
+
+| Environment name                 | Consumer / purpose                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                   | API/importer/migrator: dedicated Neon Postgres connection                                 |
+| `LICENSE_KEY_HMAC_PEPPER`        | API/importer: stable key and normalized customer-email HMAC                               |
+| `DEVICE_ID_HMAC_PEPPER`          | API/importer: separate stable installation/legacy-instance HMAC                           |
+| `LICENSE_SIGNING_KEY_ID`         | API: active public trust-set key ID                                                       |
+| `LICENSE_SIGNING_PRIVATE_KEY`    | API: Ed25519 PKCS8 PEM, literal newlines                                                  |
+| `LEMONSQUEEZY_WEBHOOK_SECRET`    | API: exact raw-body bridge signature verification                                         |
+| `LEMON_SQUEEZY_API_KEY`          | API bridge/export: read-only provider Admin API access                                    |
+| `LEMON_SQUEEZY_PRODUCT_MAPPINGS` | API bridge/export: explicit JSON product/variant mapping array                            |
+| `LEGACY_TEST_MODE`               | API bridge/import/export: explicit `true` or `false`; production bridge rejects test mode |
+| `TEST_DATABASE_URL`              | Tests only: disposable `127.0.0.1` database whose name ends `_test`                       |
+| `NODE_ENV`, `PORT`               | Runtime mode and optional local port                                                      |
+| `MAIN_VITE_LICENSE_API_URL`      | Unpackaged desktop build override only; HTTPS required                                    |
+| `LICENSE_API_WEBHOOK_URL`        | Website: HTTPS destination ending `/v1/webhooks/lemonsqueezy`                             |
+| `LEMON_SQUEEZY_WEBHOOK_SECRET`   | Website: must match API's differently spelled webhook-secret variable                     |
+
+Mapping schema is `[{"productId":"provider-product-id","variantId":"provider-variant-id","productCode":"carvd-studio","planCode":"desktop-v1-perpetual"}]`; replace identifiers with reviewed provider IDs. No credential or production value belongs in this README.
+
+## Schema and legacy migration
+
+Commit generated SQL migrations. Against a selected remote development/preview database (never a test suite target):
+
+```sh
+npm run db:migrate --workspace=@carvd/api -- --database "$DATABASE_URL"
+```
+
+The migrator uses Neon's WebSocket/TLS connection. A vanilla loopback PostgreSQL server needs the test WebSocket helper; passing its URL directly to this command does not install a proxy. `TEST_DATABASE_URL` additionally makes the migration argument parser require a disposable loopback `_test` target; unset it for reviewed remote migrations.
+
+The exporter emits a sensitive normalized v1 JSON manifest to stdout. The importer consumes exactly one bounded JSON document and emits only redacted counts/conflicts. npm banners corrupt the pipeline, so use `--silent` on both sides, with shell pipeline failure detection:
+
+```sh
+set -o pipefail
+npm --silent run legacy:export --workspace=@carvd/api | npm --silent run legacy:import --workspace=@carvd/api -- --dry-run
+npm --silent run legacy:import --workspace=@carvd/api -- --dry-run < "$CARVD_MANIFEST_PATH"
+npm --silent run legacy:import --workspace=@carvd/api -- --apply < "$CARVD_MANIFEST_PATH"
+```
+
+`CARVD_MANIFEST_PATH` is an operator shell variable pointing to an encrypted-at-rest, access-restricted untracked manifest. Review dry-run/reconciliation before apply. Imports are transactional and replayable; retain the same peppers and exact key case. The CLI is not a public administration endpoint. See the [cutover runbook](../../docs/runbooks/license-api-cutover.md) for production ordering, backups, limitations, and recovery.
+
+## Tests and disposable database policy
+
+```sh
+npm run lint --workspace=@carvd/api
+npm run typecheck --workspace=@carvd/api
+npm test --workspace=@carvd/api -- --run
+npm run test:integration --workspace=@carvd/api
+npm run test:e2e --workspace=@carvd/desktop -- tests/e2e/license-trial-lifecycle.spec.ts tests/e2e/data-license-matrix.spec.ts --workers=1
+```
+
+`npm run test:license --workspace=@carvd/desktop` is the focused licensing/data-flow shortcut using the same fixture.
+
+API integration suites require `TEST_DATABASE_URL`; without it they skip and do not establish database coverage. They truncate tables. The helper rejects every remote host and every non-`_test` database. Never point tests at Neon, customer data, or an existing local database. Create a new loopback cluster, apply the committed SQL with `psql -v ON_ERROR_STOP=1 -f`, run tests, then stop/remove that exact cluster. Run API unit/integration suites serially when they share a cluster.
+
+The desktop E2E command automates its own isolated cluster, ephemeral Ed25519 signing pair, short-lived HTTPS server certificate and CA, normalized synthetic manifest dry-run/apply/replay, and real Nest service. Prerequisites on PATH: PostgreSQL tools (`initdb`, `pg_ctl`, `createdb`, `psql`) and OpenSSL 3. `NODE_EXTRA_CA_CERTS` trusts only the generated CA for launched test processes. No global trust store is modified. Synthetic outages destroy the local socket; production HTTPS and redirect restrictions are unchanged. Teardown stops the fixture and database and removes their temporary directory. Test profiles deny analytics consent. Do not run licensing specs directly with Playwright: they require the runner.
+
+The explicit `CARVD_LICENSE_E2E_BUILD` flag selects the test-only public trust alias; `CARVD_E2E_LICENSE_PUBLIC_KEY` and `CARVD_E2E_LICENSE_URL` are ignored by ordinary builds. The E2E build validates an Ed25519 public key and loopback HTTPS URL. These names and `CARVD_E2E_TLS_KEY`/`CARVD_E2E_TLS_CERT` are harness internals, never production settings. Signing material remains in the fixture child process environment. Production packaging uses an ordinary rebuild; `npm run verify:production-analytics-boundary --workspace=@carvd/desktop` checks both analytics and licensing test markers are absent.
+
+## Security and operations
+
+Requests use strict DTOs, a 16 KiB body limit, request IDs, `Cache-Control: no-store`, redacted stable errors, and no redirects. Webhooks authenticate exact raw bytes before parsing; see [bridge contract](src/commerce/README.md). Never enable request-body capture in hosting logs, tracing, analytics, or error tooling. No key, certificate, private key, pepper, customer email, installation UUID, manifest, or raw webhook body belongs in telemetry, command arguments, logs, or tracked artifacts. Secret variables belong only on the server, never under `VITE_` or in the desktop bundle.
+
+Task 8 must provision the independent Vercel project with Root Directory `packages/api`, attach separate Neon preview/production branches through Marketplace, configure environment scopes, verify one detected Nest Function, and connect `api.carvdstudio.com`. No production resource is provisioned by this code. The desktop production public trust set is intentionally empty until Task 8 and blocks release until populated with the matching public key and key ID. Private signing keys are never shipped. There is no implemented `generate-signing-key.ts`; use the exact OpenSSL workflow in the runbook.

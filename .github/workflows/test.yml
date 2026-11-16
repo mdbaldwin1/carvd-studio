@@ -26,10 +26,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
-
       - name: Run unit tests
         run: npm run test:unit --workspace=@carvd/desktop
         env:
@@ -80,12 +76,31 @@ jobs:
           echo "::warning::Proceeding without explicit install-deps after retries; tests will validate runtime readiness"
         working-directory: packages/desktop
 
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
+      - name: Check isolated licensing test trust
+        run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Build desktop app
-        run: npm run build:desktop
+      - name: Install local licensing fixture tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql openssl
+          pg_config --bindir >> "$GITHUB_PATH"
+
+      - name: Install local licensing fixture tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@17 openssl@3
+          brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+          brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+
+      - name: Locate local licensing fixture tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $postgres = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $postgres) { throw 'Hosted runner PostgreSQL installation missing' }
+          Join-Path $postgres.FullName 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\Git\usr\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Run E2E tests (Linux)
         if: runner.os == 'Linux'
@@ -125,10 +140,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
 
       - name: Build desktop app
         run: npm run build --workspace=@carvd/desktop

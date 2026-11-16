@@ -9,7 +9,10 @@ const forbidden = [
   'CARVD_E2E_ANALYTICS_MODE',
   'analyticsTestTransport',
   'registerAnalyticsTestControl',
-  'recordedEvents'
+  'recordedEvents',
+  'carvd-e2e-ephemeral',
+  '__CARVD_E2E_LICENSE_PUBLIC_KEY__',
+  'CARVD_E2E_LICENSE_URL'
 ];
 
 function filesUnder(directory) {
@@ -27,8 +30,8 @@ const violations = outputRoots.flatMap((root) =>
 );
 
 if (violations.length > 0) {
-  console.error(`Production analytics boundary failed:\n${violations.join('\n')}`);
+  console.error(`Production test-control boundary failed:\n${violations.join('\n')}`);
   process.exitCode = 1;
 } else {
-  console.log('Production build excludes analytics E2E controls.');
+  console.log('Production build excludes analytics and licensing E2E controls.');
 }

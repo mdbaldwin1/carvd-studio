@@ -9,13 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Move desktop activation to Carvd's licensing service and keep perpetual access offline with signed certificates; existing paid installations retain access during migration outages.
+- Move licensing from Lemon Squeezy to Carvd while preserving existing keys and perpetual offline access, including paid access during migration outages.
 - Updated the one-time price for new Carvd Studio licenses to $99.99; existing licenses keep their access and free updates.
 
 ### Added
 
-- Synchronize new Lemon Squeezy licenses, license changes, and refunds with Carvd's licensing service while preserving purchase analytics.
-- Added repeatable legacy license migration tooling with dry-run reconciliation and redacted reports.
 - Free Heron oak-and-walnut cabinet design study with an editable Carvd project, cut-list report, real app views and a joinery walkthrough; replaces the desktop shelf showcase.
 - Visual tutorials for matching joints and printable cut lists on the website.
 
@@ -25,8 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Preserve existing paid desktop access when the licensing service returns a malformed error response during migration or refresh.
-- Preserve current license restrictions when provider events arrive out of order or overlap, and retain perpetual purchase access after partial refunds.
 - Keep long fractional dimensions fully visible in the fixed-width Properties panel fields.
 - Keep Escape dismissal available immediately when the lighting popup opens or rerenders.
 

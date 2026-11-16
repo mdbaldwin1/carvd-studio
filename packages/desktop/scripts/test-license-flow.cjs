@@ -1,218 +1,177 @@
 #!/usr/bin/env node
-
-/**
- * Test License Flow Locally
- *
- * This script allows you to test the license validation flow
- * without needing a real Lemon Squeezy purchase.
- *
- * Run: node scripts/test-license-flow.cjs
- */
-
-const http = require('http');
-const url = require('url');
-
-console.log('🧪 Local License Testing Server\n');
-console.log('This creates a mock Lemon Squeezy API server for testing.\n');
-
-// Mock license data
-const MOCK_LICENSES = {
-  'TEST-LICENSE-KEY-123': {
-    valid: true,
-    activated: false,
-    license_key: {
-      id: 1,
-      status: 'active',
-      key: 'TEST-LICENSE-KEY-123',
-      activation_limit: 3,
-      activation_usage: 0,
-      created_at: new Date().toISOString(),
-      expires_at: null
-    },
-    meta: {
-      store_id: 1,
-      order_id: 12345,
-      order_item_id: 1,
-      product_id: 1,
-      product_name: 'Carvd Studio',
-      variant_id: 1, // Lemon Squeezy always returns a variant_id, even without variants
-      variant_name: 'Carvd Studio', // Same as product name when no variants
-      customer_id: 1,
-      customer_name: 'Test Customer',
-      customer_email: 'test@example.com'
-    }
-  }
-};
-
-// Create mock server
-const server = http.createServer((req, res) => {
-  const parsedUrl = url.parse(req.url, true);
-  const path = parsedUrl.pathname;
-
-  // Enable CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
-  res.setHeader('Content-Type', 'application/json');
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(200);
-    res.end();
-    return;
-  }
-
-  // Collect request body
-  let body = '';
-  req.on('data', chunk => {
-    body += chunk.toString();
+// Disposable HTTPS + real Nest/Postgres migration qualification. No live services.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn, spawnSync } = require('node:child_process');
+const { generateKeyPairSync } = require('node:crypto');
+const { once } = require('node:events');
+const { pathToFileURL } = require('node:url');
+const desktop = path.resolve(__dirname, '..');
+const root = path.resolve(desktop, '../..');
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-license-e2e-'));
+let service;
+let databaseStarted = false;
+let activeTests;
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.once(signal, () => {
+    activeTests?.kill('SIGTERM');
+    service?.kill('SIGTERM');
   });
-
-  req.on('end', () => {
-    let requestData = {};
-    try {
-      requestData = body ? JSON.parse(body) : {};
-    } catch (e) {
-      console.error('Error parsing request:', e);
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { cwd: desktop, stdio: 'inherit', ...options });
+  if (result.status !== 0) throw new Error(`Local fixture step failed: ${command}`);
+}
+function quiet(command, args) {
+  run(command, args, { stdio: 'pipe' });
+}
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+async function main() {
+  const data = path.join(directory, 'postgres');
+  const caKey = path.join(directory, 'ca-key.pem');
+  const ca = path.join(directory, 'ca.pem');
+  const tlsKey = path.join(directory, 'tls-key.pem');
+  const csr = path.join(directory, 'tls.csr');
+  const cert = path.join(directory, 'tls.pem');
+  quiet('openssl', [
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-keyout',
+    caKey,
+    '-out',
+    ca,
+    '-days',
+    '2',
+    '-subj',
+    '/CN=Carvd disposable E2E CA'
+  ]);
+  quiet('openssl', [
+    'req',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-keyout',
+    tlsKey,
+    '-out',
+    csr,
+    '-subj',
+    '/CN=127.0.0.1',
+    '-addext',
+    'subjectAltName=IP:127.0.0.1'
+  ]);
+  quiet('openssl', [
+    'x509',
+    '-req',
+    '-in',
+    csr,
+    '-CA',
+    ca,
+    '-CAkey',
+    caKey,
+    '-CAcreateserial',
+    '-out',
+    cert,
+    '-days',
+    '2',
+    '-copy_extensions',
+    'copy'
+  ]);
+  const username = os.userInfo().username;
+  quiet('initdb', ['-D', data, '-A', 'trust', '-U', username, '--no-locale', '--encoding=UTF8']);
+  const port = await freePort();
+  quiet('pg_ctl', [
+    '-D',
+    data,
+    '-l',
+    path.join(directory, 'postgres.log'),
+    '-o',
+    `-h 127.0.0.1 -p ${port}${process.platform === 'win32' ? '' : ` -k "${directory}"`}`,
+    '-w',
+    'start'
+  ]);
+  databaseStarted = true;
+  const databaseUrl = `postgresql://${encodeURIComponent(os.userInfo().username)}@127.0.0.1:${port}/carvd_license_e2e_test?sslmode=disable`;
+  quiet('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', username, 'carvd_license_e2e_test']);
+  // Execute committed schema unchanged; the production migrator uses remote Neon TLS.
+  for (const migration of fs
+    .readdirSync(path.join(root, 'packages/api/drizzle'))
+    .filter((name) => name.endsWith('.sql'))
+    .sort())
+    quiet('psql', [databaseUrl, '-v', 'ON_ERROR_STOP=1', '-f', path.join(root, 'packages/api/drizzle', migration)]);
+  const pair = generateKeyPairSync('ed25519');
+  const env = {
+    ...process.env,
+    NODE_ENV: 'test',
+    DATABASE_URL: databaseUrl,
+    TEST_DATABASE_URL: databaseUrl,
+    LICENSE_KEY_HMAC_PEPPER: 'synthetic-e2e-key-pepper',
+    DEVICE_ID_HMAC_PEPPER: 'synthetic-e2e-device-pepper',
+    LICENSE_SIGNING_KEY_ID: 'carvd-e2e-ephemeral',
+    LICENSE_SIGNING_PRIVATE_KEY: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    CARVD_E2E_TLS_KEY: tlsKey,
+    CARVD_E2E_TLS_CERT: cert,
+    NODE_EXTRA_CA_CERTS: ca,
+    TSX_TSCONFIG_PATH: path.join(root, 'packages/api/tsconfig.json')
+  };
+  service = spawn(
+    process.execPath,
+    [
+      '--import',
+      pathToFileURL(require.resolve('tsx')).href,
+      path.join(root, 'packages/api/test/e2e/license-service.ts')
+    ],
+    { cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }
+  );
+  const ready = await Promise.race([
+    once(service, 'message').then(([message]) => message),
+    once(service, 'exit').then(() => {
+      throw new Error('Local license fixture exited before readiness');
+    }),
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Local license fixture readiness timeout')), 30000).unref();
+    })
+  ]);
+  const testEnv = {
+    ...process.env,
+    NODE_EXTRA_CA_CERTS: ca,
+    CARVD_E2E_LICENSE_URL: ready.url,
+    CARVD_LICENSE_E2E_BUILD: '1',
+    CARVD_E2E_LICENSE_PUBLIC_KEY: pair.publicKey.export({ type: 'spki', format: 'pem' }),
+    MAIN_VITE_ANALYTICS_E2E: '1',
+    PRELOAD_VITE_ANALYTICS_E2E: '1'
+  };
+  run(process.execPath, ['--test', path.join(__dirname, 'license-e2e-build.node-test.cjs')]);
+  const npmCli = process.env.npm_execpath;
+  if (!npmCli) throw new Error('Start this runner with npm run test:e2e or npm run test:license');
+  run(process.execPath, [npmCli, 'run', 'build'], { env: testEnv });
+  activeTests = spawn(
+    process.execPath,
+    [path.join(path.dirname(npmCli), 'npx-cli.js'), 'playwright', 'test', ...process.argv.slice(2)],
+    { cwd: desktop, env: testEnv, stdio: 'inherit' }
+  );
+  const [code] = await once(activeTests, 'exit');
+  process.exitCode = code ?? 1;
+}
+main()
+  .catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (service && service.exitCode === null && service.signalCode === null) {
+      service.kill('SIGTERM');
+      await once(service, 'exit');
     }
-
-    console.log(`\n📨 ${req.method} ${path}`);
-    console.log('Request:', requestData);
-
-    // Handle license validation
-    if (path === '/v1/licenses/validate' && req.method === 'POST') {
-      const { license_key, instance_id } = requestData;
-
-      const license = MOCK_LICENSES[license_key];
-
-      if (!license) {
-        console.log('❌ Invalid license key');
-        res.writeHead(404);
-        res.end(JSON.stringify({
-          error: 'License key not found'
-        }));
-        return;
-      }
-
-      console.log('✅ License validated');
-
-      const response = {
-        valid: true,
-        license_key: license.license_key,
-        meta: license.meta,
-        instance: license.activated ? {
-          id: instance_id,
-          name: 'Test Instance',
-          created_at: new Date().toISOString()
-        } : null
-      };
-
-      res.writeHead(200);
-      res.end(JSON.stringify(response));
-      return;
-    }
-
-    // Handle license activation
-    if (path === '/v1/licenses/activate' && req.method === 'POST') {
-      const { license_key, instance_name } = requestData;
-
-      const license = MOCK_LICENSES[license_key];
-
-      if (!license) {
-        console.log('❌ Invalid license key');
-        res.writeHead(404);
-        res.end(JSON.stringify({
-          error: 'License key not found'
-        }));
-        return;
-      }
-
-      if (license.license_key.activation_usage >= license.license_key.activation_limit) {
-        console.log('❌ Activation limit reached');
-        res.writeHead(422);
-        res.end(JSON.stringify({
-          error: 'Activation limit reached'
-        }));
-        return;
-      }
-
-      // Activate the license
-      license.activated = true;
-      license.license_key.activation_usage++;
-
-      console.log('✅ License activated');
-
-      const response = {
-        activated: true,
-        license_key: {
-          id: license.license_key.id,
-          status: license.license_key.status,
-          key: license.license_key.key,
-          activation_limit: license.license_key.activation_limit,
-          activation_usage: license.license_key.activation_usage
-        },
-        instance: {
-          id: 'test-instance-id',
-          name: instance_name
-        }
-      };
-
-      res.writeHead(200);
-      res.end(JSON.stringify(response));
-      return;
-    }
-
-    // Handle license deactivation
-    if (path === '/v1/licenses/deactivate' && req.method === 'POST') {
-      const { license_key } = requestData;
-
-      const license = MOCK_LICENSES[license_key];
-
-      if (!license) {
-        console.log('❌ Invalid license key');
-        res.writeHead(404);
-        res.end(JSON.stringify({
-          error: 'License key not found'
-        }));
-        return;
-      }
-
-      // Deactivate the license
-      license.activated = false;
-      license.license_key.activation_usage = Math.max(0, license.license_key.activation_usage - 1);
-
-      console.log('✅ License deactivated');
-
-      const response = {
-        deactivated: true,
-        license_key: {
-          activation_usage: license.license_key.activation_usage
-        }
-      };
-
-      res.writeHead(200);
-      res.end(JSON.stringify(response));
-      return;
-    }
-
-    // 404 for unknown paths
-    res.writeHead(404);
-    res.end(JSON.stringify({ error: 'Not found' }));
+    if (databaseStarted) quiet('pg_ctl', ['-D', path.join(directory, 'postgres'), '-w', 'stop', '-m', 'fast']);
+    fs.rmSync(directory, { recursive: true });
   });
-});
-
-const PORT = 3001;
-
-server.listen(PORT, () => {
-  console.log(`✅ Mock Lemon Squeezy API running on http://localhost:${PORT}\n`);
-  console.log('📋 Test Instructions:\n');
-  console.log('1. Update packages/desktop/src/main/lemonsqueezy-api.ts:');
-  console.log('   Change LEMONSQUEEZY_API_URL to: http://localhost:3001/v1');
-  console.log('   (Include /v1 to match the real Lemon Squeezy API base URL)\n');
-  console.log('2. Run your app in dev mode:');
-  console.log('   npm run dev --workspace=@carvd/desktop\n');
-  console.log('3. Use this test license key:');
-  console.log('   TEST-LICENSE-KEY-123\n');
-  console.log('4. Test activation/deactivation in the app\n');
-  console.log('5. Watch this terminal for API requests\n');
-  console.log('Press Ctrl+C to stop the server\n');
-});
