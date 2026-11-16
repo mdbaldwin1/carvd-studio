@@ -1,5 +1,11 @@
 import { Injectable } from "@nestjs/common";
 
+export type DeploymentEnvironment =
+  | "production"
+  | "preview"
+  | "development"
+  | "test";
+
 export class ConfigurationError extends Error {
   constructor(readonly variable: string) {
     super(`Missing required server configuration: ${variable}`);
@@ -16,6 +22,26 @@ function required(variable: string): string {
 
 @Injectable()
 export class Configuration {
+  get deploymentEnvironment(): DeploymentEnvironment {
+    const explicit = process.env.CARVD_DEPLOYMENT_ENV;
+    const vercel = process.env.VERCEL_ENV;
+    if (
+      explicit !== undefined &&
+      !["production", "preview", "development", "test"].includes(explicit)
+    )
+      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+    if (
+      vercel !== undefined &&
+      !["production", "preview", "development"].includes(vercel)
+    )
+      throw new ConfigurationError("VERCEL_ENV");
+    if (explicit !== undefined && vercel !== undefined && explicit !== vercel)
+      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+    const deployment = explicit ?? vercel;
+    if (deployment === undefined)
+      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+    return deployment as DeploymentEnvironment;
+  }
   get databaseUrl(): string {
     return required("DATABASE_URL");
   }

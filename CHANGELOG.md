@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep full refunds authoritative during overlapping license updates, synchronize sibling licenses independently, and support isolated preview licensing rehearsals.
 - Keep long fractional dimensions fully visible in the fixed-width Properties panel fields.
 - Keep Escape dismissal available immediately when the lighting popup opens or rerenders.
 

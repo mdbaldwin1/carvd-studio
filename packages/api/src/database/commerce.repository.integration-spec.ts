@@ -20,6 +20,176 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it.each(["new", "updated"])(
+      "reconciles a %s sibling when another license on the order is unchanged",
+      async (kind) => {
+        const source = manifest();
+        source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";
+        const sibling = {
+          ...source.licenses[0]!,
+          id: "license-2",
+          key: "Second-Key",
+        };
+        if (kind === "updated") source.licenses.push(sibling);
+        await context.commerce.applyLegacyManifest(source, "apply");
+        if (kind === "new") source.licenses.push(sibling);
+        Object.assign(source.licenses[1]!, {
+          sourceUpdatedAt: "2026-02-01T00:00:00Z",
+          status: kind === "updated" ? "disabled" : "active",
+        });
+        const report = await context.commerce.applyLegacyManifest(
+          source,
+          "apply",
+        );
+        expect(report).toMatchObject({
+          ok: true,
+          skipped: { licenses: 1 },
+          [kind === "new" ? "inserted" : "updated"]: { licenses: 1 },
+        });
+        expect(
+          (
+            await context.db.execute(
+              sql`select source_license_id, status from licenses order by source_license_id`,
+            )
+          ).rows,
+        ).toEqual([
+          { source_license_id: "license-1", status: "active" },
+          {
+            source_license_id: "license-2",
+            status: kind === "updated" ? "disabled" : "active",
+          },
+        ]);
+        expect(
+          (await context.db.execute(sql`select status from purchases`)).rows,
+        ).toEqual([{ status: "paid" }]);
+        expect(
+          (await context.db.execute(sql`select status from entitlements`)).rows,
+        ).toEqual([{ status: "active" }]);
+      },
+    );
+    it("keeps a full refund terminal while adding a fresh sibling from a paid snapshot", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.commerce.applyProviderEvent({
+        provider: "lemonsqueezy",
+        eventFingerprint: "terminal-refund",
+        eventType: "order_refunded",
+        resourceId: "order-1",
+        payloadSha256: "a".repeat(64),
+        receivedAt: new Date(),
+        mutation: {
+          type: "refund",
+          providerOrderId: "order-1",
+          at: new Date("2026-03-01T00:00:00Z"),
+        },
+      });
+      source.licenses.push({
+        ...source.licenses[0]!,
+        id: "license-2",
+        key: "Second-Key",
+        sourceUpdatedAt: "2026-02-01T00:00:00Z",
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (
+          await context.db.execute(
+            sql`select source_license_id, status from licenses order by source_license_id`,
+          )
+        ).rows,
+      ).toEqual([
+        { source_license_id: "license-1", status: "revoked" },
+        { source_license_id: "license-2", status: "revoked" },
+      ]);
+      expect(
+        (
+          await context.db.execute(
+            sql`select status, to_char(refunded_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as refunded_at from purchases`,
+          )
+        ).rows,
+      ).toEqual([{ status: "refunded", refunded_at: "2026-03-01T00:00:00Z" }]);
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows,
+      ).toEqual([{ status: "revoked" }]);
+      await expect(
+        context.licenses.activateInstallation({
+          keyHmac: licenseKeyHmac("Second-Key", "synthetic-key-pepper"),
+          deviceIdHash: "c".repeat(64),
+          deviceName: "Fresh Device",
+          at: new Date(),
+        }),
+      ).rejects.toMatchObject({ code: "license_revoked" });
+    });
+    it("does not resurrect a fully refunded purchase from a newer paid license version", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      const pending = globalThis.structuredClone(source);
+      pending.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
+      await context.commerce.applyProviderEvent({
+        provider: "lemonsqueezy",
+        eventFingerprint: "terminal-refund",
+        eventType: "order_refunded",
+        resourceId: "order-1",
+        payloadSha256: "a".repeat(64),
+        receivedAt: new Date(),
+        mutation: {
+          type: "refund",
+          providerOrderId: "order-1",
+          at: new Date("2026-03-01T00:00:00Z"),
+        },
+      });
+      await context.commerce.applyLegacyManifest(pending, "apply");
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "revoked" }]);
+      expect(
+        (
+          await context.db.execute(
+            sql`select status, to_char(refunded_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as refunded_at from purchases`,
+          )
+        ).rows,
+      ).toEqual([{ status: "refunded", refunded_at: "2026-03-01T00:00:00Z" }]);
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows,
+      ).toEqual([{ status: "revoked" }]);
+    });
+    it("does not re-grant restricted shared access when adding a fresh sibling", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.db.execute(
+        sql`update entitlements set status = 'suspended', starts_at = '2026-02-01T00:00:00Z', ends_at = '2026-12-01T00:00:00Z'`,
+      );
+      const before = await context.db.execute(
+        sql`select status, starts_at, ends_at from entitlements`,
+      );
+      source.licenses.push({
+        ...source.licenses[0]!,
+        id: "license-2",
+        key: "Second-Key",
+        sourceUpdatedAt: "2026-02-01T00:00:00Z",
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (
+          await context.db.execute(
+            sql`select status, starts_at, ends_at from entitlements`,
+          )
+        ).rows,
+      ).toEqual(before.rows);
+      expect(
+        (await context.db.execute(sql`select id from licenses`)).rowCount,
+      ).toBe(2);
+      await expect(
+        context.licenses.activateInstallation({
+          keyHmac: licenseKeyHmac("Second-Key", "synthetic-key-pepper"),
+          deviceIdHash: "d".repeat(64),
+          deviceName: "Fresh Device",
+          at: new Date(),
+        }),
+      ).rejects.toMatchObject({ code: "entitlement_inactive" });
+    });
     it("skips an older provider snapshot atomically while committing its event marker", async () => {
       const newer = manifest();
       Object.assign(newer.licenses[0]!, {

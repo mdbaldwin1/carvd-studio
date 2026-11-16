@@ -4,6 +4,44 @@ import { Configuration, ConfigurationError } from "./configuration";
 afterEach(() => vi.unstubAllEnvs());
 
 describe("lazy server configuration", () => {
+  it.each(["production", "preview", "development", "test"])(
+    "accepts explicit %s deployment independently of runtime optimization",
+    (deployment) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", deployment);
+      vi.stubEnv("VERCEL_ENV", undefined);
+      expect(new Configuration().deploymentEnvironment).toBe(deployment);
+    },
+  );
+  it.each(["production", "preview", "development"])(
+    "uses validated Vercel %s deployment when no explicit boundary is set",
+    (deployment) => {
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", undefined);
+      vi.stubEnv("VERCEL_ENV", deployment);
+      expect(new Configuration().deploymentEnvironment).toBe(deployment);
+    },
+  );
+  it.each([
+    [undefined, undefined],
+    ["private-invalid", undefined],
+    ["", undefined],
+    [undefined, "private-invalid"],
+    ["preview", "production"],
+    ["production", "preview"],
+  ])(
+    "rejects missing/invalid/conflicting commerce boundaries without reflecting values",
+    (explicit, vercel) => {
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", explicit);
+      vi.stubEnv("VERCEL_ENV", vercel);
+      vi.stubEnv("NODE_ENV", "production");
+      expect(() => new Configuration().deploymentEnvironment).toThrow(
+        ConfigurationError,
+      );
+      expect(() => new Configuration().deploymentEnvironment).not.toThrow(
+        "private-invalid",
+      );
+    },
+  );
   const variables = [
     ["databaseUrl", "DATABASE_URL"],
     ["licenseKeyHmacPepper", "LICENSE_KEY_HMAC_PEPPER"],

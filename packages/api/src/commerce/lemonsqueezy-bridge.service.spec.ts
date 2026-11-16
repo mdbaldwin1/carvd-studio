@@ -37,6 +37,8 @@ describe("Lemon Squeezy signatures and translation", () => {
   });
   let resources: Record<string, unknown>;
   beforeEach(() => {
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+    vi.stubEnv("VERCEL_ENV", undefined);
     vi.stubEnv("LEMONSQUEEZY_WEBHOOK_SECRET", "synthetic-webhook-secret");
     vi.stubEnv("LEMON_SQUEEZY_API_KEY", "synthetic-api-key");
     vi.stubEnv("LEGACY_TEST_MODE", "true");
@@ -202,12 +204,14 @@ describe("Lemon Squeezy signatures and translation", () => {
     ).rejects.toThrow();
   });
   it("refuses test events in production even with test configuration", async () => {
-    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "production");
     await expect(bridge.translate({}, webhook())).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
   it("accepts live production objects and inherits mode only where the provider omits it", async () => {
     vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "production");
     vi.stubEnv("LEGACY_TEST_MODE", "false");
     const value = webhook();
     value.meta.test_mode = false;
@@ -251,6 +255,29 @@ describe("Lemon Squeezy signatures and translation", () => {
       Object.assign(value.data.attributes, { order_id });
       await expect(bridge.translate({}, value)).rejects.toThrow();
     }
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it("accepts test-mode preview under production runtime and rejects live mismatch", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "preview");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    expect(await bridge.translate({}, webhook())).toMatchObject({
+      mutation: { type: "upsert" },
+    });
+    const live = webhook();
+    live.meta.test_mode = false;
+    await expect(bridge.translate({}, live)).rejects.toThrow();
+  });
+  it("keeps unsupported events as no-config no-ops with invalid deployment settings", async () => {
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "private-invalid");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("LEGACY_TEST_MODE", "");
+    expect(
+      await bridge.translate(
+        {},
+        { meta: { event_name: "subscription_created" } },
+      ),
+    ).toBeNull();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
   it("uses current provider key, limit and status while fingerprinting the delivered event", async () => {

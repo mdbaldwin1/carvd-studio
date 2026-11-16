@@ -37,6 +37,8 @@ describe("Lemon Squeezy HTTP protections", () => {
     await app.init();
   });
   beforeEach(() => {
+    vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+    vi.stubEnv("VERCEL_ENV", undefined);
     vi.stubEnv("LEMONSQUEEZY_WEBHOOK_SECRET", secret);
   });
   afterEach(() => vi.unstubAllEnvs());
@@ -123,6 +125,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       vi.stubEnv("LEMONSQUEEZY_WEBHOOK_SECRET", secret);
       vi.stubEnv("LEMON_SQUEEZY_API_KEY", "synthetic-api-key");
       vi.stubEnv("LEGACY_TEST_MODE", "true");
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+      vi.stubEnv("VERCEL_ENV", undefined);
       vi.stubEnv("LEMON_SQUEEZY_PRODUCT_MAPPINGS", JSON.stringify(mappings));
       vi.stubGlobal(
         "fetch",
@@ -343,6 +347,144 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         await olderRequest.catch(() => undefined);
       }
     });
+    it("keeps a full refund authoritative over an overlapping newer paid snapshot and denies fresh activation", async () => {
+      await deliver(payload()).expect(200);
+      const updated = payload("license_key_updated");
+      updated.data.attributes.updated_at = "2026-02-01T00:00:00Z";
+      providerResources["/v1/license-keys/501"] = { data: updated.data };
+      const repository = app.get(CommerceRepository);
+      const apply = repository.applyProviderEvent.bind(repository);
+      let release!: () => void, hydrated!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const ready = new Promise<void>((resolve) => {
+        hydrated = resolve;
+      });
+      const barrier = vi
+        .spyOn(repository, "applyProviderEvent")
+        .mockImplementation(async (event) => {
+          if (event.eventType === "license_key_updated") {
+            hydrated();
+            await gate;
+          }
+          return apply(event);
+        });
+      const pending = deliver(updated).then((response) => response);
+      try {
+        try {
+          await Promise.race([
+            ready,
+            pending.then(() => {
+              throw new Error(
+                "Paid request completed before hydration barrier",
+              );
+            }),
+          ]);
+          const refund = {
+            meta: { event_name: "order_refunded", test_mode: true },
+            data: {
+              ...orderResource(),
+              attributes: {
+                ...orderResource().attributes,
+                status: "refunded",
+                refunded: true,
+                refunded_at: "2026-03-01T00:00:00Z",
+                updated_at: "2026-03-01T00:00:00Z",
+              },
+            },
+          };
+          await deliver(refund).expect(200);
+        } finally {
+          release();
+        }
+        expect((await pending).status).toBe(200);
+        expect(
+          (await context.db.execute(sql`select status from purchases`)).rows,
+        ).toEqual([{ status: "refunded" }]);
+        expect(
+          (await context.db.execute(sql`select status from entitlements`)).rows,
+        ).toEqual([{ status: "revoked" }]);
+        expect(
+          (await context.db.execute(sql`select status from licenses`)).rows,
+        ).toEqual([{ status: "revoked" }]);
+        const response = await request(app.getHttpServer())
+          .post("/v1/licenses/activate")
+          .send({
+            licenseKey: "SYNTHETIC-Case-Key",
+            installationId: "991e3058-70f6-4d37-81af-50ba9bff07cc",
+            deviceName: "Fresh Device",
+          })
+          .expect(403);
+        expect(response.body.error.code).toBe("license_revoked");
+        expect(
+          (
+            await context.db.execute(
+              sql`select id from provider_events where processed_at is not null`,
+            )
+          ).rowCount,
+        ).toBe(3);
+      } finally {
+        release();
+        barrier.mockRestore();
+        await pending.catch(() => undefined);
+      }
+    });
+    it("rehearses preview test-mode delivery with production runtime optimization", async () => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", "preview");
+      vi.stubEnv("VERCEL_ENV", "preview");
+      try {
+        await deliver(payload()).expect(200);
+        const live = payload("license_key_updated");
+        live.meta.test_mode = false;
+        await deliver(live).expect(400);
+        expect(
+          (await context.db.execute(sql`select id from provider_events`))
+            .rowCount,
+        ).toBe(1);
+      } finally {
+        vi.stubEnv("NODE_ENV", "test");
+        vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+        vi.stubEnv("VERCEL_ENV", undefined);
+      }
+    });
+    it("rejects test mode at the production deployment boundary regardless of runtime mode", async () => {
+      vi.stubEnv("CARVD_DEPLOYMENT_ENV", "production");
+      try {
+        await deliver(payload()).expect(400);
+        expect(
+          (await context.db.execute(sql`select id from provider_events`))
+            .rowCount,
+        ).toBe(0);
+      } finally {
+        vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+      }
+    });
+    it.each([
+      [undefined, undefined],
+      ["private-invalid", undefined],
+      ["preview", "production"],
+    ])(
+      "fails supported webhooks closed for missing/invalid/conflicting deployment boundaries",
+      async (explicit, vercel) => {
+        vi.stubEnv("CARVD_DEPLOYMENT_ENV", explicit);
+        vi.stubEnv("VERCEL_ENV", vercel);
+        try {
+          const response = await deliver(payload()).expect(503);
+          expect(JSON.stringify(response.body)).not.toMatch(
+            /private-invalid|CARVD_DEPLOYMENT_ENV|VERCEL_ENV/,
+          );
+          expect(
+            (await context.db.execute(sql`select id from provider_events`))
+              .rowCount,
+          ).toBe(0);
+        } finally {
+          vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
+          vi.stubEnv("VERCEL_ENV", undefined);
+        }
+      },
+    );
     it("rejects a current provider identity mismatch before committing an event", async () => {
       providerResources["/v1/license-keys/501"] = {
         data: licenseResource("999"),

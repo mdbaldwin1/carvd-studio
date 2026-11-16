@@ -70,8 +70,14 @@ export class LemonSqueezyBridgeService {
     if (mode !== "true" && mode !== "false")
       throw new ServiceUnavailableException();
     const testMode = mode === "true";
+    let deployment: string;
+    try {
+      deployment = this.configuration.deploymentEnvironment;
+    } catch {
+      throw new ServiceUnavailableException();
+    }
     if (
-      (process.env.NODE_ENV === "production" && testMode) ||
+      (deployment === "production" && testMode) ||
       meta.test_mode !== testMode
     )
       invalid();

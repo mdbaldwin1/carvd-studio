@@ -234,15 +234,20 @@ export class CommerceRepository {
     `)
       : { rows: [] };
     const staleIds = new Set(stale.rows.map((row) => row.source_license_id));
-    const staleOrders = new Set(
+    const freshOrders = new Set(
       manifest.licenses
-        .filter((row) => staleIds.has(row.id))
+        .filter((row) => !staleIds.has(row.id))
         .map((row) => row.orderId),
     );
-    if (staleOrders.size) {
-      // Equal versions are no-ops, including contradictory states. Skip the
-      // associated snapshot as a unit so a stale grant/order/instance cannot
-      // undo a newer decision. The enclosing provider event may still commit.
+    const staleOrders = new Set(
+      manifest.licenses
+        .filter((row) => !freshOrders.has(row.orderId))
+        .map((row) => row.orderId),
+    );
+    if (staleIds.size) {
+      // Version decisions belong to each license, not its siblings. Shared
+      // snapshots are eligible when at least one license is fresh; persisted
+      // purchase/grant state below independently protects access decisions.
       const orders = manifest.orders.filter((row) => !staleOrders.has(row.id));
       const skippedCustomers = new Set(
         manifest.orders
@@ -254,7 +259,7 @@ export class CommerceRepository {
         (row) => !skippedCustomers.has(row.id) || activeCustomers.has(row.id),
       );
       const licenseRows = manifest.licenses.filter(
-        (row) => !staleOrders.has(row.orderId),
+        (row) => !staleIds.has(row.id),
       );
       const activeLicenses = new Set(licenseRows.map((row) => row.id));
       const instances = manifest.instances.filter((row) =>
@@ -294,37 +299,52 @@ export class CommerceRepository {
         .digest("hex"),
       displayName: row.displayName,
     }));
-    const purchaseRows = manifest.orders.map((row) => ({
-      id:
-        existingPurchases.find(
-          (p) =>
-            p.provider === manifest.provider && p.providerOrderId === row.id,
-        )?.id ?? sourceId("purchase", row.id),
-      customerId: sourceId("customer", row.customerId),
-      planId,
-      provider: manifest.provider,
-      providerOrderId: row.id,
-      status: row.status,
-      purchasedAt: new Date(row.purchasedAt),
-      refundedAt: row.refundedAt === null ? null : new Date(row.refundedAt),
-    }));
-    const grantRows = purchaseRows.map((row) => ({
-      id:
-        existingGrants.find(
-          (grant) =>
-            grant.sourceType === "purchase" &&
-            grant.sourceId === row.id &&
-            grant.code === "desktop_v1",
-        )?.id ?? sourceId("entitlement", row.providerOrderId),
-      customerId: row.customerId,
-      code: "desktop_v1",
-      sourceType: "purchase" as const,
-      sourceId: row.id,
-      status:
-        row.status === "paid" ? ("active" as const) : ("revoked" as const),
-      startsAt: row.purchasedAt,
-      endsAt: null,
-    }));
+    const purchaseRows = manifest.orders.map((row) => {
+      const existing = existingPurchases.find(
+        (p) => p.provider === manifest.provider && p.providerOrderId === row.id,
+      );
+      // The same commerce lock covers refunds and upserts. A full refund is
+      // terminal: license versions cannot authorize an order to become paid
+      // again. An explicit order transition would need its own future contract.
+      return {
+        id: existing?.id ?? sourceId("purchase", row.id),
+        customerId: sourceId("customer", row.customerId),
+        planId,
+        provider: manifest.provider,
+        providerOrderId: row.id,
+        status:
+          existing?.status === "refunded" ? ("refunded" as const) : row.status,
+        purchasedAt: existing?.purchasedAt ?? new Date(row.purchasedAt),
+        refundedAt:
+          existing?.status === "refunded"
+            ? existing.refundedAt
+            : row.refundedAt === null
+              ? null
+              : new Date(row.refundedAt),
+      };
+    });
+    const grantRows = purchaseRows.map((row) => {
+      const existing = existingGrants.find(
+        (grant) =>
+          grant.sourceType === "purchase" &&
+          grant.sourceId === row.id &&
+          grant.code === "desktop_v1",
+      );
+      return {
+        id: existing?.id ?? sourceId("entitlement", row.providerOrderId),
+        customerId: row.customerId,
+        code: "desktop_v1",
+        sourceType: "purchase" as const,
+        sourceId: row.id,
+        // A sibling's license update never re-grants withdrawn shared access.
+        status:
+          row.status === "paid"
+            ? (existing?.status ?? ("active" as const))
+            : ("revoked" as const),
+        startsAt: existing ? existing.startsAt : row.purchasedAt,
+        endsAt: existing?.endsAt ?? null,
+      };
+    });
     const licenseRows = manifest.licenses.map((row) => {
       const purchase = purchaseRows.find(
         (p) => p.providerOrderId === row.orderId,
