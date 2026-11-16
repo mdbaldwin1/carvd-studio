@@ -14,33 +14,136 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-license-e2e-'));
 let service;
 let databaseStarted = false;
 let activeTests;
+let cancelledSignal;
+let terminationFailed = false;
+let resolveCancellation;
+const cancellation = new Promise((resolve) => {
+  resolveCancellation = resolve;
+});
+const children = new Set();
 for (const signal of ['SIGINT', 'SIGTERM'])
   process.once(signal, () => {
-    activeTests?.kill('SIGTERM');
-    service?.kill('SIGTERM');
+    cancelledSignal ??= signal;
+    process.exitCode = cancelledSignal === 'SIGINT' ? 130 : 143;
+    resolveCancellation();
+    for (const record of children) {
+      record.stopping = true;
+      try {
+        record.child.kill('SIGTERM');
+      } catch {
+        terminationFailed = true;
+      }
+    }
   });
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { cwd: desktop, stdio: 'inherit', ...options });
-  if (result.status !== 0) throw new Error(`Local fixture step failed: ${command}`);
+function checkCancellation() {
+  if (cancelledSignal) throw new Error(`Local license fixture cancelled by ${cancelledSignal}`);
+}
+async function waitForWork(promise) {
+  checkCancellation();
+  const result = await Promise.race([promise, cancellation]);
+  checkCancellation();
+  return result;
+}
+function startChild(command, args, options) {
+  checkCancellation();
+  const child = spawn(command, args, options);
+  const record = { child };
+  record.completion = new Promise((resolve) => {
+    const finish = (result) => {
+      children.delete(record);
+      resolve(result);
+    };
+    child.once('exit', (code) => finish({ code }));
+    child.once('error', () => {
+      if (record.stopping) terminationFailed = true;
+      finish({ error: true });
+    });
+  });
+  children.add(record);
+  checkCancellation();
+  return record;
+}
+async function run(command, args, options = {}) {
+  const record = startChild(command, args, { cwd: desktop, stdio: 'inherit', ...options });
+  const result = await waitForWork(record.completion);
+  if (result.error || result.code !== 0) throw new Error(`Local fixture step failed: ${command}`);
 }
 function quiet(command, args) {
-  run(command, args, { stdio: 'pipe' });
+  return run(command, args, { stdio: 'ignore' });
+}
+async function stopChild(record) {
+  if (!children.has(record)) return;
+  record.stopping = true;
+  record.child.kill('SIGTERM');
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), 5000);
+  });
+  try {
+    const result = await Promise.race([record.completion, timeout]);
+    if (result === 'timeout') {
+      record.child.kill('SIGKILL');
+      throw new Error('Child did not stop within cleanup deadline');
+    }
+    if (result.error) throw new Error('Child termination failed');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function cleanup() {
+  const failures = [];
+  for (const record of [...children]) {
+    try {
+      await stopChild(record);
+    } catch {
+      failures.push('child termination');
+    }
+  }
+  if (terminationFailed && !failures.includes('child termination')) failures.push('child termination');
+  try {
+    if (databaseStarted) {
+      const result = spawnSync(
+        'pg_ctl',
+        ['-D', path.join(directory, 'postgres'), '-w', '-t', '10', 'stop', '-m', 'fast'],
+        {
+          cwd: desktop,
+          stdio: 'pipe',
+          timeout: 15000
+        }
+      );
+      if (result.status !== 0) throw new Error('Database stop failed');
+    }
+  } catch {
+    failures.push('database stop');
+  }
+  try {
+    fs.rmSync(directory, { recursive: true, force: true });
+  } catch {
+    failures.push('temporary material removal');
+  }
+  if (failures.length) {
+    console.error(`Local fixture cleanup failed: ${failures.join(', ')}.`);
+    process.exitCode = process.exitCode || 1;
+  }
 }
 async function freePort() {
+  checkCancellation();
   const server = net.createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
+  checkCancellation();
   return port;
 }
 async function main() {
+  checkCancellation();
   const data = path.join(directory, 'postgres');
   const caKey = path.join(directory, 'ca-key.pem');
   const ca = path.join(directory, 'ca.pem');
   const tlsKey = path.join(directory, 'tls-key.pem');
   const csr = path.join(directory, 'tls.csr');
   const cert = path.join(directory, 'tls.pem');
-  quiet('openssl', [
+  await quiet('openssl', [
     'req',
     '-x509',
     '-newkey',
@@ -55,7 +158,7 @@ async function main() {
     '-subj',
     '/CN=Carvd disposable E2E CA'
   ]);
-  quiet('openssl', [
+  await quiet('openssl', [
     'req',
     '-newkey',
     'rsa:2048',
@@ -69,7 +172,7 @@ async function main() {
     '-addext',
     'subjectAltName=IP:127.0.0.1'
   ]);
-  quiet('openssl', [
+  await quiet('openssl', [
     'x509',
     '-req',
     '-in',
@@ -87,9 +190,12 @@ async function main() {
     'copy'
   ]);
   const username = os.userInfo().username;
-  quiet('initdb', ['-D', data, '-A', 'trust', '-U', username, '--no-locale', '--encoding=UTF8']);
-  const port = await freePort();
-  quiet('pg_ctl', [
+  await quiet('initdb', ['-D', data, '-A', 'trust', '-U', username, '--no-locale', '--encoding=UTF8']);
+  const port = await waitForWork(freePort());
+  checkCancellation();
+  // A cancelled/failed pg_ctl start may already have launched the daemon.
+  databaseStarted = true;
+  await quiet('pg_ctl', [
     '-D',
     data,
     '-l',
@@ -99,15 +205,21 @@ async function main() {
     '-w',
     'start'
   ]);
-  databaseStarted = true;
   const databaseUrl = `postgresql://${encodeURIComponent(os.userInfo().username)}@127.0.0.1:${port}/carvd_license_e2e_test?sslmode=disable`;
-  quiet('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', username, 'carvd_license_e2e_test']);
+  await quiet('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', username, 'carvd_license_e2e_test']);
   // Execute committed schema unchanged; the production migrator uses remote Neon TLS.
   for (const migration of fs
     .readdirSync(path.join(root, 'packages/api/drizzle'))
     .filter((name) => name.endsWith('.sql'))
     .sort())
-    quiet('psql', [databaseUrl, '-v', 'ON_ERROR_STOP=1', '-f', path.join(root, 'packages/api/drizzle', migration)]);
+    await quiet('psql', [
+      databaseUrl,
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-f',
+      path.join(root, 'packages/api/drizzle', migration)
+    ]);
+  checkCancellation();
   const pair = generateKeyPairSync('ed25519');
   const env = {
     ...process.env,
@@ -123,7 +235,7 @@ async function main() {
     NODE_EXTRA_CA_CERTS: ca,
     TSX_TSCONFIG_PATH: path.join(root, 'packages/api/tsconfig.json')
   };
-  service = spawn(
+  service = startChild(
     process.execPath,
     [
       '--import',
@@ -132,15 +244,24 @@ async function main() {
     ],
     { cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }
   );
-  const ready = await Promise.race([
-    once(service, 'message').then(([message]) => message),
-    once(service, 'exit').then(() => {
-      throw new Error('Local license fixture exited before readiness');
-    }),
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Local license fixture readiness timeout')), 30000).unref();
-    })
-  ]);
+  let readinessTimer;
+  let ready;
+  try {
+    ready = await waitForWork(
+      Promise.race([
+        once(service.child, 'message').then(([message]) => message),
+        service.completion.then(() => {
+          throw new Error('Local license fixture exited before readiness');
+        }),
+        new Promise((_, reject) => {
+          readinessTimer = setTimeout(() => reject(new Error('Local license fixture readiness timeout')), 30000);
+          readinessTimer.unref();
+        })
+      ])
+    );
+  } finally {
+    clearTimeout(readinessTimer);
+  }
   const testEnv = {
     ...process.env,
     NODE_EXTRA_CA_CERTS: ca,
@@ -150,28 +271,25 @@ async function main() {
     MAIN_VITE_ANALYTICS_E2E: '1',
     PRELOAD_VITE_ANALYTICS_E2E: '1'
   };
-  run(process.execPath, ['--test', path.join(__dirname, 'license-e2e-build.node-test.cjs')]);
+  await run(process.execPath, [
+    '--test',
+    path.join(__dirname, 'license-e2e-build.node-test.cjs'),
+    path.join(__dirname, 'license-runner.node-test.cjs')
+  ]);
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error('Start this runner with npm run test:e2e or npm run test:license');
-  run(process.execPath, [npmCli, 'run', 'build'], { env: testEnv });
-  activeTests = spawn(
+  await run(process.execPath, [npmCli, 'run', 'build'], { env: testEnv });
+  activeTests = startChild(
     process.execPath,
     [path.join(path.dirname(npmCli), 'npx-cli.js'), 'playwright', 'test', ...process.argv.slice(2)],
     { cwd: desktop, env: testEnv, stdio: 'inherit' }
   );
-  const [code] = await once(activeTests, 'exit');
-  process.exitCode = code ?? 1;
+  const result = await waitForWork(activeTests.completion);
+  process.exitCode = result.error ? 1 : (result.code ?? 1);
 }
 main()
   .catch((error) => {
     console.error(error.message);
-    process.exitCode = 1;
+    if (!cancelledSignal) process.exitCode = 1;
   })
-  .finally(async () => {
-    if (service && service.exitCode === null && service.signalCode === null) {
-      service.kill('SIGTERM');
-      await once(service, 'exit');
-    }
-    if (databaseStarted) quiet('pg_ctl', ['-D', path.join(directory, 'postgres'), '-w', 'stop', '-m', 'fast']);
-    fs.rmSync(directory, { recursive: true });
-  });
+  .finally(cleanup);
