@@ -231,4 +231,87 @@ describe("Lemon Squeezy webhook", () => {
 
     expect(response.status).toBe(502);
   });
+
+  it.each(["license_key_created", "license_key_updated", "order_refunded"])(
+    "forwards %s with exact authenticated bytes and only required headers",
+    async (event_name) => {
+      vi.stubEnv(
+        "LICENSE_API_WEBHOOK_URL",
+        "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+      );
+      vi.stubEnv("POSTHOG_PROJECT_KEY", "");
+      const raw = JSON.stringify({
+        meta: { event_name, test_mode: true },
+        data: { id: "501" },
+      });
+      const result = await handler(signedRequest(raw));
+      expect(result.status).toBe(204);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(
+        "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Signature": sign(raw),
+          },
+          body: new Uint8Array(Buffer.from(raw)),
+          redirect: "error",
+          signal: expect.any(AbortSignal),
+        },
+      );
+    },
+  );
+  it("keeps purchase analytics independent of bridge configuration or failure", async () => {
+    vi.stubEnv("LICENSE_API_WEBHOOK_URL", "not-a-url");
+    expect((await handler(signedRequest())).status).toBe(204);
+    expect(fetch).toHaveBeenCalledWith(
+      "https://us.i.posthog.com/capture/",
+      expect.any(Object),
+    );
+  });
+  it("returns retryable failure when a relevant bridge event cannot be forwarded", async () => {
+    const raw = JSON.stringify({ meta: { event_name: "license_key_created" } });
+    expect((await handler(signedRequest(raw))).status).toBe(503);
+    vi.stubEnv(
+      "LICENSE_API_WEBHOOK_URL",
+      "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+    );
+    vi.mocked(fetch).mockRejectedValueOnce(
+      new Error("synthetic-private-error"),
+    );
+    expect((await handler(signedRequest(raw))).status).toBe(502);
+  });
+  it.each([
+    "http://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+    "https://user:secret@api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+    "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy?secret=private",
+  ])(
+    "rejects unsafe forwarding configuration without disclosure",
+    async (url) => {
+      vi.stubEnv("LICENSE_API_WEBHOOK_URL", url);
+      const raw = JSON.stringify({
+        meta: { event_name: "license_key_updated" },
+      });
+      expect((await handler(signedRequest(raw))).status).toBe(503);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+  it("forwards exact UTF-8 bytes from the Node request stream", async () => {
+    vi.stubEnv(
+      "LICENSE_API_WEBHOOK_URL",
+      "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+    );
+    const raw =
+      '{ "meta": {"event_name":"license_key_created"}, "data":{"name":"Élise"} }';
+    expect((await handler(signedNodeRequest(raw))).status).toBe(204);
+    expect(
+      Buffer.from(vi.mocked(fetch).mock.calls[0][1]?.body as Uint8Array),
+    ).toEqual(Buffer.from(raw));
+  });
+  it("rejects oversized webhook streams before verification or delivery", async () => {
+    const raw = "x".repeat(16 * 1024 + 1);
+    expect((await handler(signedNodeRequest(raw))).status).toBe(413);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

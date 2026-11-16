@@ -34,4 +34,7 @@ export class Configuration {
   get lemonSqueezyWebhookSecret(): string {
     return required("LEMONSQUEEZY_WEBHOOK_SECRET");
   }
+  get lemonSqueezyApiKey(): string {
+    return required("LEMON_SQUEEZY_API_KEY");
+  }
 }

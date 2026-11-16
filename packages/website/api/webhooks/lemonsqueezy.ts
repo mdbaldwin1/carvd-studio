@@ -22,7 +22,7 @@ type NodeWebhookResponse = {
   end(body?: Buffer): void;
 };
 
-function getConfig(): WebhookConfig | null {
+function getAnalyticsConfig(): WebhookConfig | null {
   const webhookSecret = process.env.LEMON_SQUEEZY_WEBHOOK_SECRET?.trim();
   const posthogProjectKey = process.env.POSTHOG_PROJECT_KEY?.trim();
   const posthogHost = process.env.POSTHOG_HOST?.trim();
@@ -42,7 +42,7 @@ function deterministicUuid(value: string): string {
 }
 
 function hasValidSignature(
-  rawBody: string,
+  rawBody: Buffer,
   suppliedSignature: string | null,
   secret: string,
 ): boolean {
@@ -63,18 +63,23 @@ function getHeader(request: WebhookRequest, name: string): string | null {
   return Array.isArray(value) ? (value[0] ?? null) : (value ?? null);
 }
 
-async function readRawBody(request: WebhookRequest): Promise<string> {
-  if ("text" in request && typeof request.text === "function") {
-    return request.text();
+async function readRawBody(request: WebhookRequest): Promise<Buffer> {
+  if ("arrayBuffer" in request && typeof request.arrayBuffer === "function") {
+    const body = Buffer.from(await request.arrayBuffer());
+    if (body.length > 16 * 1024) throw new RangeError("Webhook body too large");
+    return body;
   }
 
   const chunks: Buffer[] = [];
+  let size = 0;
   for await (const chunk of request as NodeWebhookRequest) {
     if (typeof chunk === "string") chunks.push(Buffer.from(chunk));
     else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
     else throw new TypeError("Unsupported webhook request body chunk");
+    size += chunks[chunks.length - 1].length;
+    if (size > 16 * 1024) throw new RangeError("Webhook body too large");
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 function isOrderCreated(payload: unknown): payload is {
@@ -110,21 +115,27 @@ function isOrderCreated(payload: unknown): payload is {
   );
 }
 
-/** Lemon Squeezy must subscribe only to order_created for this endpoint. */
+/** order_created only feeds purchase analytics; licensing events are forwarded
+ * independently to the Carvd API, which authenticates the original bytes again. */
 async function handleWebhook(request: WebhookRequest): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   }
 
-  const config = getConfig();
-  if (!config) return new Response(null, { status: 503 });
+  const webhookSecret = process.env.LEMON_SQUEEZY_WEBHOOK_SECRET?.trim();
+  if (!webhookSecret) return new Response(null, { status: 503 });
 
-  const rawBody = await readRawBody(request);
+  let rawBody: Buffer;
+  try {
+    rawBody = await readRawBody(request);
+  } catch {
+    return new Response(null, { status: 413 });
+  }
   if (
     !hasValidSignature(
       rawBody,
       getHeader(request, "X-Signature"),
-      config.webhookSecret,
+      webhookSecret,
     )
   ) {
     return new Response(null, { status: 401 });
@@ -132,7 +143,7 @@ async function handleWebhook(request: WebhookRequest): Promise<Response> {
 
   let payload: unknown;
   try {
-    payload = JSON.parse(rawBody);
+    payload = JSON.parse(rawBody.toString("utf8"));
   } catch {
     return new Response(null, { status: 400 });
   }
@@ -146,8 +157,47 @@ async function handleWebhook(request: WebhookRequest): Promise<Response> {
     return new Response(null, { status: 400 });
   }
   const eventName = (meta as { event_name: string }).event_name;
+  if (
+    ["license_key_created", "license_key_updated", "order_refunded"].includes(
+      eventName,
+    )
+  ) {
+    let url: URL;
+    try {
+      url = new URL(process.env.LICENSE_API_WEBHOOK_URL ?? "");
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        url.pathname !== "/v1/webhooks/lemonsqueezy"
+      )
+        return new Response(null, { status: 503 });
+    } catch {
+      return new Response(null, { status: 503 });
+    }
+    try {
+      const response = await fetch(url.href, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Signature": getHeader(request, "X-Signature")!,
+        },
+        body: new Uint8Array(rawBody),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return new Response(null, { status: 502 });
+    } catch {
+      return new Response(null, { status: 502 });
+    }
+    return new Response(null, { status: 204 });
+  }
   if (eventName !== "order_created") return new Response(null, { status: 204 });
   if (!isOrderCreated(payload)) return new Response(null, { status: 400 });
+  const config = getAnalyticsConfig();
+  if (!config) return new Response(null, { status: 503 });
 
   const event = {
     event: "purchase_completed",

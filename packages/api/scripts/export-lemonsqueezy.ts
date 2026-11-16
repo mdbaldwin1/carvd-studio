@@ -1,63 +1,16 @@
-import { setTimeout as delay } from "node:timers/promises";
+import {
+  HttpLemonSqueezyAdminClient,
+  sourceUrl,
+  type LemonSqueezyAdminClient,
+} from "../src/commerce/lemonsqueezy-admin.client";
+export {
+  HttpLemonSqueezyAdminClient,
+  type LemonSqueezyAdminClient,
+} from "../src/commerce/lemonsqueezy-admin.client";
 import {
   validateLegacyManifest,
   type LegacyLicenseManifestV1,
 } from "../src/commerce/legacy-import.service";
-export interface LemonSqueezyAdminClient {
-  mappings: LegacyLicenseManifestV1["mappings"];
-  testMode: boolean;
-  get(path: string): Promise<unknown>;
-}
-export class HttpLemonSqueezyAdminClient implements LemonSqueezyAdminClient {
-  constructor(
-    private key: string,
-    public mappings: LegacyLicenseManifestV1["mappings"],
-    public testMode: boolean,
-    private fetcher: typeof globalThis.fetch = globalThis.fetch,
-    private pause: (ms: number) => Promise<void> = delay,
-  ) {}
-  async get(path: string): Promise<unknown> {
-    const url = sourceUrl(path);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      let response: Awaited<ReturnType<typeof globalThis.fetch>>;
-      try {
-        response = await this.fetcher(url, {
-          method: "GET",
-          headers: {
-            Accept: "application/vnd.api+json",
-            Authorization: `Bearer ${this.key}`,
-          },
-          redirect: "error",
-          signal: globalThis.AbortSignal.timeout(30_000),
-        });
-      } catch (error) {
-        if (
-          attempt < 2 &&
-          (error instanceof TypeError ||
-            (error instanceof Error && error.name === "TimeoutError"))
-        ) {
-          await this.pause(250 * 2 ** attempt);
-          continue;
-        }
-        throw new Error("lemonsqueezy_request_failed");
-      }
-      if (response.ok) {
-        try {
-          return await response.json();
-        } catch {
-          throw new Error("lemonsqueezy_source_invalid");
-        }
-      }
-      await response.body?.cancel();
-      if (attempt < 2 && [429, 500, 502, 503, 504].includes(response.status)) {
-        await this.pause(250 * 2 ** attempt);
-        continue;
-      }
-      throw new Error("lemonsqueezy_request_failed");
-    }
-    throw new Error("lemonsqueezy_request_failed");
-  }
-}
 const invalid = (): never => {
   throw new Error("lemonsqueezy_source_invalid");
 };
@@ -76,20 +29,6 @@ const id = (value: unknown): string => {
     return String(value);
   return invalid();
 };
-function sourceUrl(path: string): URL {
-  const url = new URL(path, "https://api.lemonsqueezy.com");
-  if (
-    url.origin !== "https://api.lemonsqueezy.com" ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    !/^\/v1\/(?:license-keys|license-key-instances|orders|order-items|customers)(?:\/[1-9]\d*)?$/.test(
-      url.pathname,
-    )
-  )
-    invalid();
-  return url;
-}
 interface Resource {
   id: string;
   attributes: Record<string, unknown>;

@@ -6,6 +6,7 @@ import {
 } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { NextFunction, Request, Response } from "express";
+import type { IncomingMessage } from "node:http";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
 import { requestIdMiddleware } from "./common/middleware/request-id.middleware";
@@ -20,6 +21,8 @@ export async function createApp(): Promise<NestExpressApplication> {
   });
   app.setGlobalPrefix("v1");
   app.use(requestIdMiddleware);
+  const isWebhook = (req: IncomingMessage) =>
+    /^\/v1\/webhooks\/lemonsqueezy\/?$/i.test((req as Request).path);
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (req.path !== "/v1" && !req.path.startsWith("/v1/"))
       return next(new NotFoundException());
@@ -28,10 +31,30 @@ export async function createApp(): Promise<NestExpressApplication> {
         return next(new PayloadTooLargeException());
       if (!req.is("application/json"))
         return next(new UnsupportedMediaTypeException());
+      if (isWebhook(req)) {
+        const charsets = (req.headers["content-type"] ?? "").matchAll(
+          /;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s]*))/gi,
+        );
+        for (const [, quoted, plain] of charsets)
+          if ((quoted ?? plain)?.toLowerCase() !== "utf-8")
+            return next(new UnsupportedMediaTypeException());
+      }
     }
     next();
   });
-  app.useBodyParser("json", { limit: 16 * 1024, inflate: false });
+  // Official webhook objects fit the same conservative limit. Keep their bytes
+  // unparsed until the controller authenticates them; ordinary DTOs retain JSON parsing.
+  app.useBodyParser("raw", {
+    type: isWebhook,
+    limit: 16 * 1024,
+    inflate: false,
+  });
+  app.useBodyParser("json", {
+    type: (req: IncomingMessage) =>
+      !isWebhook(req) && Boolean((req as Request).is("application/json")),
+    limit: 16 * 1024,
+    inflate: false,
+  });
   app.useGlobalPipes(strictValidationPipe());
   app.useGlobalFilters(new ApiExceptionFilter());
   app.useGlobalInterceptors(new ApiResponseInterceptor());
