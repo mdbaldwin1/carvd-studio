@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build, deploy, and immediately cut Carvd Studio production licensing over to a Vercel Functions entitlement API while preserving every existing Lemon Squeezy key and offline perpetual access.
+**Goal:** Build, deploy, and immediately cut Carvd Studio production licensing over to a NestJS entitlement API running as one zero-config Vercel Function while preserving every existing Lemon Squeezy key and offline perpetual access.
 
-**Architecture:** Add an independently deployed `packages/api` TypeScript workspace backed by Neon Postgres. The API imports and temporarily synchronizes Lemon Squeezy licenses, atomically manages device activations, and issues Ed25519-signed device certificates that the Electron main process validates locally. The desktop migrates existing cached licenses on first post-upgrade use and never requires periodic online validation after receiving a Carvd certificate.
+**Architecture:** Add an independently deployed `packages/api` NestJS modular monolith using the default Express adapter, packaged by Vercel's zero-configuration framework detection as one scale-to-zero Function, and backed by Drizzle plus Neon Postgres. Explicit health, licensing, entitlements, commerce, database, and security modules import and temporarily synchronize Lemon Squeezy licenses, atomically manage device activations, and issue Ed25519-signed device certificates that the Electron main process validates locally. The desktop migrates existing cached licenses on first post-upgrade use and never requires periodic online validation after receiving a Carvd certificate.
 
-**Tech Stack:** TypeScript, Vercel Node.js Functions, Neon Postgres, Drizzle ORM/Drizzle Kit, Node `crypto` Ed25519 and HMAC-SHA-256, Vitest, Electron Store.
+**Tech Stack:** TypeScript, NestJS with the default Express adapter, one zero-config Vercel Node.js Function, Neon Postgres, Drizzle ORM/Drizzle Kit, Node `crypto` Ed25519 and HMAC-SHA-256, Vitest, Supertest, Electron Store.
 
 **Spec:** `docs/superpowers/specs/2026-11-16-license-entitlements-api-design.md`
 
@@ -16,7 +16,9 @@
 - Add a `[Unreleased]` changelog entry for the customer-visible licensing migration.
 - Existing Lemon Squeezy license key bytes remain case-sensitive; only surrounding ASCII whitespace is trimmed.
 - Never persist or log a plaintext license key, signing private key, HMAC pepper, customer email, or installation UUID.
-- The API uses the default Vercel Node.js Functions runtime and deploys independently from `packages/website` at `api.carvdstudio.com`.
+- The NestJS API uses the default Express adapter and default Vercel Node.js Functions runtime, deploys as one zero-config Function independently from `packages/website`, and is exposed at `api.carvdstudio.com`.
+- `AppModule` composes health, licensing, entitlements, commerce, database, and security modules; do not create per-route Vercel Function entrypoints.
+- Bootstrap owns the global `/v1` prefix, strict DTO validation, stable error envelope, request ids, `Cache-Control: no-store`, conservative body limits, and raw-body capture for signed webhooks.
 - The production cutover follows successful import reconciliation and smoke testing immediately; no prolonged dual-runtime period is planned.
 - The existing Lemon Squeezy checkout remains live temporarily, so `license_key_created`, `license_key_updated`, and `order_refunded` webhooks must synchronize post-import changes before desktop cutover.
 - Stripe checkout, Stripe webhook handling, cloud sync, user accounts, mobile, and web-app behavior are out of scope.
@@ -39,23 +41,19 @@
 - `packages/api/package.json` — workspace scripts and runtime dependencies.
 - `packages/api/tsconfig.json` — strict Node TypeScript configuration.
 - `packages/api/vitest.config.ts` — unit/integration test configuration.
-- `packages/api/vercel.json` — independent Functions project configuration.
+- `packages/api/src/main.ts` — zero-config Vercel/Nest bootstrap using the default Express adapter and raw-body capture.
+- `packages/api/src/app.module.ts` — modular-monolith composition root.
 - `packages/api/drizzle.config.ts` — migration configuration.
-- `packages/api/src/config.ts` — validated, lazily read server configuration.
-- `packages/api/src/contracts/license.ts` — request, response, error-code, and certificate payload contracts.
-- `packages/api/src/crypto/license-key.ts` — key normalization and HMAC lookup.
-- `packages/api/src/crypto/certificate.ts` — Ed25519 certificate signing/verification primitives.
-- `packages/api/src/db/client.ts` — lazy serverless Postgres/Drizzle initialization.
-- `packages/api/src/db/schema.ts` — relational schema.
-- `packages/api/src/db/license-repository.ts` — transactional licensing persistence.
-- `packages/api/src/db/import-repository.ts` — idempotent import and bridge upserts.
-- `packages/api/src/http/request.ts` — JSON/body-size/content-type validation and error responses.
-- `packages/api/src/services/license-service.ts` — activate, validate, and deactivate use cases.
-- `packages/api/src/services/legacy-import.ts` — normalized manifest validation and reconciliation.
-- `packages/api/src/services/lemonsqueezy-bridge.ts` — signed webhook translation.
-- `packages/api/api/v1/health.ts` — non-secret readiness endpoint.
-- `packages/api/api/v1/licenses/{activate,validate,deactivate}.ts` — public license Functions.
-- `packages/api/api/v1/webhooks/lemonsqueezy.ts` — temporary bridge Function.
+- `packages/api/src/config/configuration.ts` — validated, lazily read server configuration.
+- `packages/api/src/common/filters/api-exception.filter.ts` — stable redacted error envelope.
+- `packages/api/src/common/middleware/request-id.middleware.ts` — bounded incoming/generated request ids.
+- `packages/api/src/common/interceptors/api-response.interceptor.ts` — request-id propagation and no-store responses.
+- `packages/api/src/health/health.module.ts` and `health.controller.ts` — non-secret readiness route.
+- `packages/api/src/licensing/` — DTO/contracts, controller, service, and licensing repositories.
+- `packages/api/src/entitlements/` — entitlement decisions and source-to-grant translation.
+- `packages/api/src/commerce/` — legacy import and the temporary signed Lemon Squeezy bridge.
+- `packages/api/src/database/` — global Drizzle/Neon module, schema, and transactional repository providers.
+- `packages/api/src/security/` — license/device HMACs, Ed25519 certificates, redaction, and signing configuration.
 - `packages/api/scripts/export-lemonsqueezy.ts` — paginated Lemon Squeezy API extraction to stdout.
 - `packages/api/scripts/import-legacy-licenses.ts` — streamed manifest dry-run/apply command.
 - `packages/api/scripts/generate-signing-key.ts` — Ed25519 provisioning helper.
@@ -78,30 +76,39 @@
 
 ---
 
-### Task 1: Scaffold the API Workspace and Cryptographic Contracts
+### Task 1: Scaffold the NestJS Modular Monolith and Security Contracts
 
 **Files:**
 
 - Create: `packages/api/package.json`
 - Create: `packages/api/tsconfig.json`
 - Create: `packages/api/vitest.config.ts`
-- Create: `packages/api/vercel.json`
-- Create: `packages/api/src/config.ts`
-- Create: `packages/api/src/contracts/license.ts`
-- Create: `packages/api/src/crypto/license-key.ts`
-- Create: `packages/api/src/crypto/certificate.ts`
-- Test: `packages/api/src/config.test.ts`
-- Test: `packages/api/src/crypto/license-key.test.ts`
-- Test: `packages/api/src/crypto/certificate.test.ts`
+- Create: `packages/api/src/main.ts`
+- Create: `packages/api/src/app.module.ts`
+- Create: `packages/api/src/config/configuration.ts`
+- Create: `packages/api/src/health/health.module.ts`
+- Create: `packages/api/src/health/health.controller.ts`
+- Create: `packages/api/src/licensing/licensing.module.ts`
+- Create: `packages/api/src/entitlements/entitlements.module.ts`
+- Create: `packages/api/src/commerce/commerce.module.ts`
+- Create: `packages/api/src/database/database.module.ts`
+- Create: `packages/api/src/security/security.module.ts`
+- Create: `packages/api/src/security/license-key.service.ts`
+- Create: `packages/api/src/security/certificate.service.ts`
+- Create: `packages/api/src/licensing/contracts/license.contracts.ts`
+- Test: `packages/api/src/config/configuration.spec.ts`
+- Test: `packages/api/src/security/license-key.service.spec.ts`
+- Test: `packages/api/src/security/certificate.service.spec.ts`
+- Test: `packages/api/test/app-bootstrap.e2e-spec.ts`
 - Modify: `package-lock.json`
 
 **Interfaces:**
 
 - Produces: `normalizeLicenseKey(key: string): string`
 - Produces: `licenseKeyHmac(key: string, pepper: string): string`
-- Produces: `signCertificate(payload: LicenseCertificatePayload, privateKeyPem: string): string`
-- Produces: `verifyCertificate(certificate: string, publicKeys: Record<string, string>, expectedSubject: string): LicenseCertificatePayload`
+- Produces: injectable `LicenseKeyService` and `CertificateService` providers with `signCertificate(payload: LicenseCertificatePayload): string` and test-only verification helpers.
 - Produces: stable `LicenseApiErrorCode`, activation request/response, validation response, deactivation response, and versioned certificate types.
+- Produces: `createApp(): Promise<INestApplication>` with the global `v1` prefix, default Express adapter, and raw-body capture enabled.
 
 - [ ] **Step 1: Provision the development Vercel project and Neon test database**
 
@@ -109,7 +116,7 @@ Use Vercel Marketplace discovery, install the selected Neon integration, link it
 
 - [ ] **Step 2: Add the minimal workspace/test scaffolding**
 
-Create `package.json`, strict TypeScript/Vitest/Vercel configuration, empty source directories, and workspace scripts for lint, typecheck, unit tests, integration tests, migrations, and legacy import/export. Run `npm install` so the workspace is addressable before the first red test.
+Create `package.json`, strict TypeScript/Vitest/Nest configuration, module directories, and workspace scripts for lint, typecheck, unit tests, Nest/Supertest application tests, database integration tests, migrations, and legacy import/export. Add `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express`, `reflect-metadata`, `rxjs`, `supertest`, `@neondatabase/serverless`, `drizzle-orm`, `drizzle-kit`, and `vitest`. Rely on Vercel's zero-configuration NestJS detection; do not add per-route Function files or custom build/routing configuration. Run `npm install` so the workspace is addressable before the first red test.
 
 - [ ] **Step 3: Write failing configuration and key-normalization tests**
 
@@ -117,67 +124,80 @@ Assert that required server variables fail with named configuration errors, lazy
 
 - [ ] **Step 4: Run the focused tests and verify failure**
 
-Run: `npm test --workspace=@carvd/api -- --run src/config.test.ts src/crypto/license-key.test.ts`
+Run: `npm test --workspace=@carvd/api -- --run src/config/configuration.spec.ts src/security/license-key.service.spec.ts`
 
-Expected: FAIL because the API workspace and functions do not exist.
+Expected: FAIL because the API workspace and providers do not exist.
 
 - [ ] **Step 5: Implement minimal configuration and key helpers**
 
-Use strict ESM TypeScript. Add `@neondatabase/serverless`, `drizzle-orm`, `drizzle-kit`, and `vitest`; do not add a web framework. Configuration exposes lazy getters for `DATABASE_URL`, separate license/device HMAC peppers, active signing key id/private key, and Lemon Squeezy webhook secret.
+Use strict TypeScript and Nest dependency injection. `AppModule` imports `HealthModule`, `LicensingModule`, `EntitlementsModule`, `CommerceModule`, `DatabaseModule`, and `SecurityModule`; modules that are completed in later tasks may start as empty shells with explicit exports. Configuration exposes lazy getters for `DATABASE_URL`, separate license/device HMAC peppers, active signing key id/private key, and Lemon Squeezy webhook secret.
 
 - [ ] **Step 6: Write failing certificate tests**
 
 Cover Ed25519 round-trip, payload version, `kid`, altered payload, altered signature, unknown `kid`, wrong device subject, and malformed compact encoding. Assert failures expose only stable error codes.
 
-- [ ] **Step 7: Implement compact signed certificates with Node `crypto`**
+- [ ] **Step 7: Implement injectable compact signed certificates with Node `crypto`**
 
 Use `base64url(header).base64url(payload).base64url(signature)` with an explicit `alg: EdDSA`, `typ: carvd-license`, certificate version `1`, and no private key material outside the signing call.
 
-- [ ] **Step 8: Run API lint, typecheck, and focused tests**
+- [ ] **Step 8: Write the failing Nest bootstrap smoke test**
+
+Use `createApp()` with Supertest and assert that `/v1/health` responds, `/health` is `404`, all six modules compile in one application, and raw-body capture is enabled for the later commerce controller without logging body bytes. Task 4 adds and tests request ids, `Cache-Control: no-store`, validation, errors, and body limits globally.
+
+- [ ] **Step 9: Implement the minimal Nest bootstrap and module shells**
+
+Bootstrap the default Express adapter with `{ rawBody: true }`, set the `v1` global prefix, and compose the six named modules. Add only the minimal health controller needed for the smoke test; Task 4 owns the complete global HTTP protections.
+
+- [ ] **Step 10: Run API lint, typecheck, and focused tests**
 
 Run: `npm run lint --workspace=@carvd/api && npm run typecheck --workspace=@carvd/api && npm test --workspace=@carvd/api -- --run`
 
 Expected: all checks PASS.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 11: Commit**
 
 ```bash
 git add packages/api package-lock.json
 git commit -m "feat: scaffold license api contracts"
 ```
 
-### Task 2: Add the Postgres Schema and Transactional Repositories
+### Task 2: Implement the Database and Entitlements Modules
 
 **Files:**
 
 - Create: `packages/api/drizzle.config.ts`
-- Create: `packages/api/src/db/client.ts`
-- Create: `packages/api/src/db/schema.ts`
-- Create: `packages/api/src/db/license-repository.ts`
-- Create: `packages/api/src/db/import-repository.ts`
-- Create: `packages/api/src/db/license-repository.integration.test.ts`
-- Create: `packages/api/src/db/import-repository.integration.test.ts`
+- Modify: `packages/api/src/database/database.module.ts`
+- Create: `packages/api/src/database/database.provider.ts`
+- Create: `packages/api/src/database/schema.ts`
+- Create: `packages/api/src/database/license.repository.ts`
+- Create: `packages/api/src/database/commerce.repository.ts`
+- Create: `packages/api/src/database/license.repository.integration-spec.ts`
+- Create: `packages/api/src/database/commerce.repository.integration-spec.ts`
+- Modify: `packages/api/src/entitlements/entitlements.module.ts`
+- Create: `packages/api/src/entitlements/entitlements.service.ts`
+- Test: `packages/api/src/entitlements/entitlements.service.spec.ts`
 - Create: `packages/api/drizzle/0000_license_entitlements.sql`
 
 **Interfaces:**
 
 - Consumes: normalized/HMAC keys and contract types from Task 1.
-- Produces: `getDb(): LicenseDatabase`
+- Produces: global `DatabaseModule` and injected `DRIZZLE_DATABASE` provider backed by Neon.
+- Produces: `EntitlementsService.hasActiveEntitlement(customerId: string, code: "desktop_v1", at: Date): Promise<boolean>`.
 - Produces: `findLicenseForValidation(keyHmac: string): Promise<LicenseRecord | null>`
 - Produces: `activateInstallation(input: ActivationMutation): Promise<ActivationMutationResult>`
 - Produces: `deactivateInstallation(input: DeactivationMutation): Promise<boolean>`
 - Produces: `applyLegacyManifest(manifest: LegacyLicenseManifest, mode: "dry-run" | "apply"): Promise<ImportReport>`
 - Produces: `applyProviderEvent(event: ProviderLicenseEvent): Promise<ProviderEventResult>`
 
-- [ ] **Step 1: Write failing schema and repository integration tests**
+- [ ] **Step 1: Write failing schema, repository, and entitlement-provider tests**
 
-Against `TEST_DATABASE_URL`, cover all tables/constraints from the design, idempotent purchase/license upsert, case-distinct key HMACs, trim collision rollback, disabled/revoked lookup, active-device idempotency, deactivation, and the one-time migration replacement flag.
+Against `TEST_DATABASE_URL`, cover all tables/constraints from the design, Nest provider injection, idempotent purchase/license upsert, case-distinct key HMACs, trim collision rollback, disabled/revoked lookup, active-device idempotency, deactivation, entitlement date/status decisions, and the one-time migration replacement flag.
 
-- [ ] **Step 2: Add the Drizzle schema, migration, and lazy database client**
+- [ ] **Step 2: Add the global DatabaseModule, Drizzle schema, migration, and lazy Neon provider**
 
-Map `customers`, `products`, `plans`, `purchases`, `entitlements`, `licenses`, `activations`, and `provider_events` exactly to the approved design. Store emails and device ids only in their specified normalized/hashed forms.
+Map `customers`, `products`, `plans`, `purchases`, `entitlements`, `licenses`, `activations`, and `provider_events` exactly to the approved design. Store emails and device ids only in their specified normalized/hashed forms. Export repository providers, not the raw database client, to domain modules.
 
-- [ ] **Step 3: Implement import repository transactions**
+- [ ] **Step 3: Implement the EntitlementsService and commerce repository transactions**
 
 Each manifest applies in one transaction. Dry-run performs all validation and reconciliation without writes. Apply mode uses provider identifiers for idempotency and aborts the whole manifest on conflict.
 
@@ -194,16 +214,17 @@ Expected: repository tests PASS, including the concurrent-final-slot test.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add packages/api/drizzle.config.ts packages/api/drizzle packages/api/src/db
+git add packages/api/drizzle.config.ts packages/api/drizzle packages/api/src/database packages/api/src/entitlements
 git commit -m "feat: add entitlement persistence"
 ```
 
-### Task 3: Build the Legacy Export, Import, and Reconciliation Pipeline
+### Task 3: Build the Commerce Module's Legacy Import and Reconciliation Pipeline
 
 **Files:**
 
-- Create: `packages/api/src/services/legacy-import.ts`
-- Create: `packages/api/src/services/legacy-import.test.ts`
+- Modify: `packages/api/src/commerce/commerce.module.ts`
+- Create: `packages/api/src/commerce/legacy-import.service.ts`
+- Create: `packages/api/src/commerce/legacy-import.service.spec.ts`
 - Create: `packages/api/scripts/export-lemonsqueezy.ts`
 - Create: `packages/api/scripts/export-lemonsqueezy.test.ts`
 - Create: `packages/api/scripts/import-legacy-licenses.ts`
@@ -238,38 +259,44 @@ Read `LEMON_SQUEEZY_API_KEY` from the process environment. Do not accept it on t
 
 - [ ] **Step 5: Run fake-manifest dry-run and apply tests twice**
 
-Run: `npm test --workspace=@carvd/api -- --run src/services/legacy-import.test.ts scripts/export-lemonsqueezy.test.ts scripts/import-legacy-licenses.test.ts`
+Run: `npm test --workspace=@carvd/api -- --run src/commerce/legacy-import.service.spec.ts scripts/export-lemonsqueezy.test.ts scripts/import-legacy-licenses.test.ts`
 
 Expected: PASS; second apply reports zero duplicate inserts.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add .gitignore packages/api/src/services packages/api/scripts packages/api/test packages/api/package.json
+git add .gitignore packages/api/src/commerce packages/api/scripts packages/api/test packages/api/package.json
 git commit -m "feat: add legacy license migration"
 ```
 
-### Task 4: Implement the License HTTP API
+### Task 4: Implement Global HTTP Protections and the Licensing/Health Modules
 
 **Files:**
 
-- Create: `packages/api/src/http/request.ts`
-- Create: `packages/api/src/http/request.test.ts`
-- Create: `packages/api/src/services/license-service.ts`
-- Create: `packages/api/src/services/license-service.test.ts`
-- Create: `packages/api/api/v1/health.ts`
-- Create: `packages/api/api/v1/licenses/activate.ts`
-- Create: `packages/api/api/v1/licenses/validate.ts`
-- Create: `packages/api/api/v1/licenses/deactivate.ts`
-- Create: `packages/api/api/v1/licenses/license-functions.test.ts`
+- Create: `packages/api/src/common/filters/api-exception.filter.ts`
+- Create: `packages/api/src/common/middleware/request-id.middleware.ts`
+- Create: `packages/api/src/common/interceptors/api-response.interceptor.ts`
+- Create: `packages/api/src/common/http-protections.e2e-spec.ts`
+- Modify: `packages/api/src/main.ts`
+- Modify: `packages/api/src/health/health.module.ts`
+- Modify: `packages/api/src/health/health.controller.ts`
+- Modify: `packages/api/src/licensing/licensing.module.ts`
+- Create: `packages/api/src/licensing/licensing.controller.ts`
+- Create: `packages/api/src/licensing/licensing.service.ts`
+- Create: `packages/api/src/licensing/dto/activate-license.dto.ts`
+- Create: `packages/api/src/licensing/dto/validate-license.dto.ts`
+- Create: `packages/api/src/licensing/dto/deactivate-license.dto.ts`
+- Test: `packages/api/src/licensing/licensing.service.spec.ts`
+- Test: `packages/api/src/licensing/licensing.e2e-spec.ts`
 
 **Interfaces:**
 
 - Consumes: contracts/crypto from Task 1 and repositories from Task 2.
-- Produces: `activateLicense(request: ActivateLicenseRequest): Promise<ActivateLicenseResponse>`
-- Produces: `validateLicense(request: ValidateLicenseRequest): Promise<ValidateLicenseResponse>`
-- Produces: `deactivateLicense(request: DeactivateLicenseRequest): Promise<DeactivateLicenseResponse>`
-- Produces: Vercel Functions at `/v1/health` and `/v1/licenses/{activate,validate,deactivate}`.
+- Produces: injectable `LicensingService.activate(request: ActivateLicenseRequest): Promise<ActivateLicenseResponse>`.
+- Produces: injectable `LicensingService.validate(request: ValidateLicenseRequest): Promise<ValidateLicenseResponse>`.
+- Produces: injectable `LicensingService.deactivate(request: DeactivateLicenseRequest): Promise<DeactivateLicenseResponse>`.
+- Produces: controller routes `/v1/health` and `/v1/licenses/{activate,validate,deactivate}` inside the single NestJS Vercel Function.
 
 - [ ] **Step 1: Write failing service tests**
 
@@ -279,13 +306,13 @@ Cover valid activation, repeated-device activation, activation limit, disabled/r
 
 Compute key/device HMACs at the boundary, delegate atomic decisions to the repository, sign only successful activation results, and expose stable error codes without provider/internal details.
 
-- [ ] **Step 3: Write failing Function contract and abuse-boundary tests**
+- [ ] **Step 3: Write failing Nest application contract and abuse-boundary tests**
 
-Cover method rejection, content type, body limit, malformed JSON, missing fields, oversized names, unsupported client version, redacted errors, request ids, and health output that does not probe or expose secrets.
+With a real Nest application and Supertest, cover the global `/v1` prefix, method rejection, content type, body limit before domain work, malformed JSON, missing and unknown fields, oversized names, unsupported client version, redacted errors, bounded incoming/generated request ids, `Cache-Control: no-store`, and health output that does not probe or expose secrets.
 
-- [ ] **Step 4: Implement the Functions and HTTP helpers**
+- [ ] **Step 4: Implement global bootstrap protections, controllers, and DTOs**
 
-Use Fetch `Request`/`Response`, no framework, JSON response versioning, `Cache-Control: no-store`, and a strict maximum request body size.
+In `createApp()`, use Nest's default Express adapter, the global `v1` prefix, a `ValidationPipe` configured with transformation, whitelist, and unknown-field rejection, a global exception filter with stable error codes/messages, request-id middleware, and a response interceptor that emits the request id and `Cache-Control: no-store`. Configure conservative JSON/raw body limits before controllers execute; keep raw-body capture enabled for Task 5.
 
 - [ ] **Step 5: Run API unit/integration checks**
 
@@ -296,7 +323,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add packages/api/api packages/api/src/http packages/api/src/services/license-service.ts packages/api/src/services/license-service.test.ts
+git add packages/api/src/main.ts packages/api/src/common packages/api/src/health packages/api/src/licensing
 git commit -m "feat: add license activation api"
 ```
 
@@ -304,27 +331,29 @@ git commit -m "feat: add license activation api"
 
 **Files:**
 
-- Create: `packages/api/src/services/lemonsqueezy-bridge.ts`
-- Create: `packages/api/src/services/lemonsqueezy-bridge.test.ts`
-- Create: `packages/api/api/v1/webhooks/lemonsqueezy.ts`
-- Create: `packages/api/api/v1/webhooks/lemonsqueezy.test.ts`
+- Create: `packages/api/src/commerce/lemonsqueezy-signature.service.ts`
+- Create: `packages/api/src/commerce/lemonsqueezy-bridge.service.ts`
+- Create: `packages/api/src/commerce/lemonsqueezy-bridge.service.spec.ts`
+- Create: `packages/api/src/commerce/lemonsqueezy-webhook.controller.ts`
+- Create: `packages/api/src/commerce/lemonsqueezy-webhook.e2e-spec.ts`
+- Modify: `packages/api/src/commerce/commerce.module.ts`
 - Modify: `packages/website/api/webhooks/lemonsqueezy.ts`
 - Modify: `packages/website/api/webhooks/lemonsqueezy.test.ts`
 
 **Interfaces:**
 
 - Consumes: `applyProviderEvent` from Task 2 and key HMAC from Task 1.
-- Produces: `verifyLemonSqueezySignature(rawBody: string, signature: string, secret: string): boolean`
-- Produces: `translateLemonSqueezyEvent(headers: Headers, payload: unknown): ProviderLicenseEvent | null`
-- Produces: Function `/v1/webhooks/lemonsqueezy` for `license_key_created`, `license_key_updated`, and `order_refunded`.
+- Produces: `LemonSqueezySignatureService.verify(rawBody: Buffer, signature: string): boolean`
+- Produces: `LemonSqueezyBridgeService.translate(headers: Record<string, string | string[] | undefined>, payload: unknown): ProviderLicenseEvent | null`
+- Produces: controller route `/v1/webhooks/lemonsqueezy` inside the single NestJS Function for `license_key_created`, `license_key_updated`, and `order_refunded`.
 
-- [ ] **Step 1: Write failing raw-signature and event-translation tests**
+- [ ] **Step 1: Write failing raw-signature, controller, and event-translation tests**
 
-Use representative official payload shapes. Cover missing/invalid signatures, changed bytes, test-mode rejection in production, duplicate fingerprints, create/update/refund translation, unsupported events, and redacted logs/errors.
+Use representative official payload shapes and Supertest against the default Express adapter. Cover missing/invalid signatures, changed raw bytes, missing raw body, body-size rejection before signature/domain work, test-mode rejection in production, duplicate fingerprints, create/update/refund translation, unsupported events, request-id propagation, and redacted logs/errors.
 
-- [ ] **Step 2: Implement the bridge service and Function**
+- [ ] **Step 2: Implement the bridge providers and controller**
 
-Verify `X-Signature` before JSON parsing. Upsert provider resources transactionally. Return `200` for successfully ignored events and retriable `5xx` only for transient processing failures.
+Read `RawBodyRequest<Request>.rawBody` and verify `X-Signature` against those exact bytes before accepting the parsed payload for translation. Never reserialize JSON for verification or log the raw body. Upsert provider resources transactionally. Return `200` for successfully ignored events and retriable `5xx` only for transient processing failures.
 
 - [ ] **Step 3: Keep the existing website purchase-analytics webhook behavior isolated**
 
@@ -332,14 +361,14 @@ Update its comments/tests to make its `order_created`-only analytics responsibil
 
 - [ ] **Step 4: Run API and website webhook tests**
 
-Run: `npm test --workspace=@carvd/api -- --run src/services/lemonsqueezy-bridge.test.ts api/v1/webhooks/lemonsqueezy.test.ts && npm test --workspace=@carvd/website -- --run api/webhooks/lemonsqueezy.test.ts`
+Run: `npm test --workspace=@carvd/api -- --run src/commerce/lemonsqueezy-bridge.service.spec.ts src/commerce/lemonsqueezy-webhook.e2e-spec.ts && npm test --workspace=@carvd/website -- --run api/webhooks/lemonsqueezy.test.ts`
 
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/api/src/services/lemonsqueezy-bridge* packages/api/api/v1/webhooks packages/website/api/webhooks/lemonsqueezy*
+git add packages/api/src/commerce packages/website/api/webhooks/lemonsqueezy*
 git commit -m "feat: sync lemon squeezy licenses"
 ```
 
@@ -469,7 +498,7 @@ git commit -m "test: qualify license api cutover"
 
 **Files:**
 
-- Modify only if provisioning reveals documented configuration drift: `packages/api/vercel.json`, `packages/api/README.md`, `docs/runbooks/license-api-cutover.md`, `packages/desktop/src/main/license-public-keys.ts`
+- Modify only if provisioning reveals documented configuration drift: `packages/api/package.json`, `packages/api/README.md`, `docs/runbooks/license-api-cutover.md`, `packages/desktop/src/main/license-public-keys.ts`
 
 **Interfaces:**
 

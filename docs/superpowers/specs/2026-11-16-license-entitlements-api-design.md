@@ -13,7 +13,7 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 - Use scale-to-zero infrastructure with minimal operational overhead.
 - Leave a documented commerce-ingestion boundary for a later Stripe Managed Payments cutover without inventing its unavailable migration/event contract.
 - Model product access as entitlements so future subscription products do not require replacing the licensing foundation.
-- Make the migration observable, repeatable, and reversible during a parallel-run period.
+- Make the migration observable, repeatable, and reversible through import verification and a narrowly scoped emergency rollback, without a prolonged parallel-runtime period.
 
 ## Non-goals
 
@@ -35,7 +35,8 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 ## Constraints
 
 - Feature work targets `develop` and uses the repository's PR workflow.
-- The API is TypeScript on the default Vercel Node.js Functions runtime.
+- The API is a NestJS TypeScript modular monolith using the default Express adapter on the default Vercel Node.js Functions runtime.
+- Vercel's zero-configuration NestJS detection packages the application as one scale-to-zero Function; the project does not split routes into separate Functions.
 - The API deploys independently from `packages/website` and is exposed through a stable `api.carvdstudio.com` origin.
 - Persistent relational data uses serverless Postgres provisioned through the Vercel Marketplace; Neon is the initial recommendation.
 - Existing Lemon Squeezy license keys remain valid verbatim.
@@ -44,9 +45,9 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 
 ## Approaches Considered
 
-### 1. Vercel Functions, Postgres, and signed offline certificates — selected
+### 1. NestJS on Vercel Functions, Postgres, and signed offline certificates — selected
 
-Create a small, independently deployed TypeScript API using Vercel Functions and a serverless Postgres database. Model access as entitlements, preserve existing license keys, and issue device-bound signed certificates after activation. This fits the existing Vercel deployment model, scales down when idle, minimizes operational work, and leaves a clean path to subscription entitlements.
+Create a small, independently deployed NestJS modular monolith using the default Express adapter, Vercel's zero-configuration framework detection, and a serverless Postgres database. Vercel packages the NestJS application as one Function, preserving scale-to-zero behavior without per-route Function files or custom routing configuration. Model access as entitlements, preserve existing license keys, and issue device-bound signed certificates after activation. This fits the existing Vercel deployment model, gives the licensing and commerce boundaries explicit modules, and leaves a clean path to subscription entitlements.
 
 ### 2. Supabase as the full future application backend
 
@@ -62,13 +63,16 @@ This would reduce initial implementation work but replace one critical licensing
 
 ## System Boundaries
 
-The first release is a modular monolith with three internal domains:
+The first release is a NestJS modular monolith. Its application modules are:
 
-1. **Commerce ingestion** imports legacy Lemon Squeezy records and temporarily synchronizes new Lemon Squeezy license events behind an interface that a later Stripe webhook adapter can implement.
-2. **Entitlements** translates imported purchases and manual grants into product-access records; later commerce adapters can add refunds and subscriptions.
-3. **Licensing** activates devices against a qualifying entitlement and issues signed offline certificates.
+1. **Health** exposes only non-secret process readiness.
+2. **Licensing** owns activation, validation, deactivation, public license contracts, and signed offline-certificate issuance.
+3. **Entitlements** decides whether a purchase or manual grant authorizes a product capability.
+4. **Commerce** owns the legacy import pipeline, the temporary Lemon Squeezy webhook bridge, and the provider-neutral boundary for a future Stripe adapter.
+5. **Database** provides the Drizzle schema, Neon client, migrations, and transactional repositories to the domain modules.
+6. **Security** owns license-key and device HMACs, certificate signing, redaction helpers, and server-only key material access.
 
-These modules share one API deployment and one Postgres database. They are code boundaries, not independently deployed services.
+These modules share one NestJS application, one Vercel Function, and one Postgres database. They are dependency-injected code boundaries, not independently deployed services.
 
 ```text
 Lemon Squeezy export/API -----> legacy importer -----+
@@ -85,7 +89,11 @@ Desktop <---- signed certificate ---- activate/validate/deactivate API
 
 ## Repository and Deployment Shape
 
-Add a new `packages/api` workspace with its own tests, build configuration, database migrations, and Vercel project configuration. It deploys independently from `packages/website` while remaining in the monorepo. Shared request/response contracts that are needed by the desktop live in a small package-local contract module first; a separate shared workspace should be introduced only when duplication makes it necessary.
+Add a new `packages/api` workspace with its own NestJS bootstrap, tests, build configuration, and database migrations. It deploys independently from `packages/website` while remaining in the monorepo. Vercel uses zero-configuration NestJS detection to deploy the compiled application as one default Node.js Function; do not add per-route `api/` entrypoints or custom rewrites merely to create the public routes. Shared request/response contracts that are needed by the desktop live in the licensing module first; a separate shared workspace should be introduced only when duplication makes it necessary.
+
+`AppModule` composes `HealthModule`, `LicensingModule`, `EntitlementsModule`, `CommerceModule`, `DatabaseModule`, and `SecurityModule`. The default Express adapter is initialized with raw-body capture enabled so webhook signature verification receives the exact request bytes while ordinary JSON DTOs still use Nest parsing and validation.
+
+Bootstrap applies a global `v1` prefix, a strict global validation pipe that transforms approved DTO fields and rejects unknown fields, one stable exception/error envelope, request-id middleware that accepts only a valid bounded incoming id or generates a new one, `Cache-Control: no-store` for API responses, and conservative request-body limits. The body-size limit must be enforced before expensive parsing or domain work and raw webhook bytes must never be logged.
 
 The public origin is configured in the desktop through an environment-specific API base URL, with production defaulting to `https://api.carvdstudio.com/v1`. Preview and test builds can use a local or preview origin. The stable custom domain permits the hosting implementation to change later without another desktop migration.
 
@@ -209,7 +217,7 @@ Signing keys support rotation through a key identifier and a desktop trust set c
 
 ## Public API
 
-All responses use JSON, a versioned `/v1` prefix, explicit schema validation, stable machine-readable error codes, and generic client-facing messages. Endpoints are rate-limit-ready but Redis is not required initially.
+All responses use JSON, the NestJS global `/v1` prefix, DTO validation through the strict global validation pipe, stable machine-readable error codes, and generic client-facing messages. A global exception filter supplies the common error envelope and request id. Request-id and body-size protections apply to every route, with a narrowly configured raw-body path for signed webhooks. Endpoints are rate-limit-ready but Redis is not required initially.
 
 ### `POST /v1/licenses/activate`
 
@@ -278,14 +286,15 @@ The upgrade must never replace a valid perpetual license with trial/free mode so
 
 ## Reliability and Operations
 
-The API is stateless and safe for concurrent Vercel Function execution. Database access uses a serverless-compatible driver. Health checks verify process readiness without exposing database or secret details. Structured logs include request ids and internal record ids, never secrets.
+The NestJS application is stateless and safe for concurrent execution inside its single Vercel Function. Database access uses Drizzle with Neon's serverless-compatible driver and is provided through `DatabaseModule`. Health checks verify process readiness without exposing database or secret details. Structured logs include validated/generated request ids and internal record ids, never secrets or raw webhook bodies.
 
 The API should have alerts for sustained 5xx responses, failed imports, failed Lemon Squeezy bridge events, invalid-certificate activity above a normal background threshold, and activation-limit conflicts. A short operator runbook covers key rotation, import replay, webhook replay, manual entitlement correction, immediate-cutover rollback, and database restore.
 
 ## Testing
 
-- Unit tests for key normalization/HMAC, certificate signing and verification, entitlement decisions, and response redaction.
+- Unit tests for NestJS providers covering key normalization/HMAC, certificate signing and verification, entitlement decisions, and response redaction.
 - Database integration tests for idempotent imports, duplicate Lemon Squeezy bridge events, concurrent activation limits, deactivation, disabled licenses, refunds, and revoked entitlements.
+- Nest application tests with the default Express adapter and Supertest for the global prefix, DTO validation, error envelope, request ids, body limits, raw-body signature verification, and activate/validate/deactivate contracts.
 - Contract tests shared with the desktop for activate/validate/deactivate response shapes and stable error codes.
 - Desktop tests for first migration, offline launch, invalid signature, wrong-device certificate, legacy instance migration, API outage, deactivation, and copy changes.
 - End-to-end migration test from a normalized legacy manifest through entitlement creation, activation, local certificate validation, and offline relaunch.
