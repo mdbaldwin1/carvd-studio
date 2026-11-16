@@ -1,0 +1,382 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sql } from "drizzle-orm";
+import {
+  integrationContext,
+  manifest,
+} from "../../test/integration/database-helper";
+import { licenseKeyHmac } from "../security/license-key.service";
+
+describe.skipIf(!process.env.TEST_DATABASE_URL)(
+  "commerce reconciliation",
+  () => {
+    let context: Awaited<ReturnType<typeof integrationContext>>;
+    beforeAll(async () => {
+      context = await integrationContext();
+    });
+    beforeEach(async () => {
+      await context.reset();
+    });
+    afterAll(async () => {
+      await context?.close();
+    });
+    it("leaves persisted timestamps unchanged when replay reports skipped records", async () => {
+      await context.commerce.applyLegacyManifest(manifest(), "apply");
+      await context.db.execute(
+        sql`update customers set updated_at = '2026-01-01T00:00:00Z'`,
+      );
+      await context.db.execute(
+        sql`update licenses set updated_at = '2026-01-01T00:00:00Z'`,
+      );
+      const report = await context.commerce.applyLegacyManifest(
+        manifest(),
+        "apply",
+      );
+      expect(report).toMatchObject({
+        ok: true,
+        skipped: { customers: 1, licenses: 1 },
+      });
+      expect(
+        (
+          await context.db.execute(
+            sql`select extract(epoch from updated_at)::float8 as epoch from customers`,
+          )
+        ).rows[0]?.epoch,
+      ).toBe(1767225600);
+      expect(
+        (
+          await context.db.execute(
+            sql`select extract(epoch from updated_at)::float8 as epoch from licenses`,
+          )
+        ).rows[0]?.epoch,
+      ).toBe(1767225600);
+    });
+    it("imports once, replays without duplicate grants, and stores only hashes", async () => {
+      expect(
+        await context.commerce.applyLegacyManifest(manifest(), "apply"),
+      ).toMatchObject({
+        ok: true,
+        inserted: { customers: 1, purchases: 1, entitlements: 1, licenses: 1 },
+      });
+      expect(
+        await context.commerce.applyLegacyManifest(manifest(), "apply"),
+      ).toMatchObject({
+        ok: true,
+        inserted: { customers: 0, purchases: 0, entitlements: 0, licenses: 0 },
+      });
+      const result = await context.db.execute(
+        sql`select row_to_json(c) as customer from customers c`,
+      );
+      const stored = JSON.stringify(result.rows);
+      expect(stored).not.toContain("example.invalid");
+      expect(stored).not.toContain("Test-Key");
+      expect(result.rows[0]?.customer).toMatchObject({
+        email_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from entitlements`,
+          )
+        ).rows[0]?.n,
+      ).toBe(1);
+    });
+    it("dry-runs new records without writes and reconciles existing key conflicts", async () => {
+      const source = manifest();
+      expect(
+        await context.commerce.applyLegacyManifest(source, "dry-run"),
+      ).toMatchObject({ ok: true, inserted: { licenses: 1 } });
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from customers`,
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+      await context.commerce.applyLegacyManifest(source, "apply");
+      source.licenses[0]!.id = "other-provider-license";
+      for (const mode of ["dry-run", "apply"] as const) {
+        expect(
+          await context.commerce.applyLegacyManifest(source, mode),
+        ).toMatchObject({
+          ok: false,
+          conflicts: [
+            { code: "key_collision", recordId: "other-provider-license" },
+          ],
+        });
+      }
+      expect(
+        (await context.db.execute(sql`select count(*)::int as n from licenses`))
+          .rows[0]?.n,
+      ).toBe(1);
+    });
+    it("keeps case-distinct keys separate and rolls back an entire trim-colliding manifest", async () => {
+      const source = manifest("Case-Key");
+      source.licenses.push({
+        ...source.licenses[0]!,
+        id: "license-2",
+        key: "case-key",
+      });
+      expect(
+        await context.commerce.applyLegacyManifest(source, "apply"),
+      ).toMatchObject({ ok: true, inserted: { licenses: 2 } });
+      expect(
+        await context.licenses.findLicenseForValidation(
+          licenseKeyHmac("case-key", "synthetic-key-pepper"),
+        ),
+      ).not.toBeNull();
+      await context.reset();
+      source.licenses[1]!.key = " Case-Key\t";
+      const report = await context.commerce.applyLegacyManifest(
+        source,
+        "apply",
+      );
+      expect(report).toMatchObject({
+        ok: false,
+        conflicts: [{ code: "key_collision", recordId: "license-2" }],
+      });
+      expect(JSON.stringify(report)).not.toContain("Case-Key");
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from customers`,
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+    });
+    it("rejects missing associations, invalid dates, duplicate ids and unknown mappings before writes", async () => {
+      const sources = [manifest(), manifest(), manifest(), manifest()];
+      sources[0]!.orders[0]!.customerId = "missing";
+      sources[1]!.orders[0]!.purchasedAt = "not-a-date";
+      sources[2]!.customers.push({ ...sources[2]!.customers[0]! });
+      sources[3]!.mappings = [];
+      for (const source of sources) {
+        expect(
+          await context.commerce.applyLegacyManifest(source, "apply"),
+        ).toMatchObject({ ok: false });
+      }
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from customers`,
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+    });
+    it("does not replay an old import over a migrated or deactivated activation", async () => {
+      const source = manifest();
+      source.instances.push({
+        id: "legacy-1",
+        licenseId: "license-1",
+        deviceName: "Old Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      const input = {
+        keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+        deviceIdHash: "a".repeat(64),
+        deviceName: "New Device",
+        legacyInstanceId: "legacy-1",
+        at: new Date(),
+      };
+      await context.licenses.activateInstallation(input);
+      await context.licenses.deactivateInstallation(input);
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from activations where deactivated_at is null`,
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+    });
+    it("deduplicates concurrent provider events and refunds atomically", async () => {
+      const event = {
+        provider: "lemonsqueezy" as const,
+        eventFingerprint: "f".repeat(64),
+        eventType: "license_key_created",
+        resourceId: "license-1",
+        payloadSha256: "a".repeat(64),
+        receivedAt: new Date(),
+        mutation: { type: "upsert" as const, manifest: manifest() },
+      };
+      const results = await Promise.all([
+        context.commerce.applyProviderEvent(event),
+        context.commerce.applyProviderEvent(event),
+      ]);
+      expect(results.map((r) => r.processed).sort()).toEqual([false, true]);
+      const refund = {
+        ...event,
+        eventFingerprint: "e".repeat(64),
+        eventType: "order_refunded",
+        mutation: {
+          type: "refund" as const,
+          providerOrderId: "order-1",
+          at: new Date(),
+        },
+      };
+      expect(await context.commerce.applyProviderEvent(refund)).toMatchObject({
+        processed: true,
+      });
+      expect(
+        (await context.db.execute(sql`select status from purchases`)).rows[0]
+          ?.status,
+      ).toBe("refunded");
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows[0]
+          ?.status,
+      ).toBe("revoked");
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows[0]
+          ?.status,
+      ).toBe("revoked");
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from provider_events where processed_at is not null`,
+          )
+        ).rows[0]?.n,
+      ).toBe(2);
+    });
+    it("namespaces normalized commerce snapshots by provider without provider-specific event parsing", async () => {
+      await context.commerce.applyLegacyManifest(manifest(), "apply");
+      const snapshot = {
+        ...manifest("Manual-Key"),
+        provider: "manual" as const,
+      };
+      await expect(
+        context.commerce.applyProviderEvent({
+          provider: "manual",
+          eventFingerprint: "b".repeat(64),
+          eventType: "synthetic_grant",
+          resourceId: "license-1",
+          payloadSha256: "c".repeat(64),
+          receivedAt: new Date(),
+          mutation: { type: "upsert", manifest: snapshot },
+        }),
+      ).resolves.toMatchObject({ processed: true });
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from purchases`,
+          )
+        ).rows[0]?.n,
+      ).toBe(2);
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from customers`,
+          )
+        ).rows[0]?.n,
+      ).toBe(2);
+      expect(
+        (await context.db.execute(sql`select count(*)::int as n from products`))
+          .rows[0]?.n,
+      ).toBe(1);
+    });
+    it("rolls back event deduplication markers when an import conflicts", async () => {
+      const source = manifest();
+      source.orders[0]!.customerId = "missing";
+      await expect(
+        context.commerce.applyProviderEvent({
+          provider: "lemonsqueezy",
+          eventFingerprint: "f".repeat(64),
+          eventType: "license_key_created",
+          resourceId: "license-1",
+          payloadSha256: "a".repeat(64),
+          receivedAt: new Date(),
+          mutation: { type: "upsert", manifest: source },
+        }),
+      ).rejects.toMatchObject({ code: "import_conflict" });
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from provider_events`,
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+    });
+    it("rolls back earlier customer, purchase and grant writes when a late database write fails", async () => {
+      await context.db.execute(
+        sql`alter table licenses add constraint integration_reject_license check (source_license_id <> 'license-1')`,
+      );
+      try {
+        await expect(
+          context.commerce.applyLegacyManifest(manifest(), "apply"),
+        ).rejects.toThrow();
+      } finally {
+        await context.db.execute(
+          sql`alter table licenses drop constraint integration_reject_license`,
+        );
+      }
+      for (const table of [
+        "customers",
+        "purchases",
+        "entitlements",
+        "licenses",
+      ]) {
+        const rows = await context.db.execute(
+          sql.raw(`select count(*)::int as n from ${table}`),
+        );
+        expect(rows.rows[0]?.n).toBe(0);
+      }
+    });
+    it("enforces foreign keys, provider/source uniqueness, positive limits and hash-only storage", async () => {
+      await context.commerce.applyLegacyManifest(manifest(), "apply");
+      await expect(
+        context.db.execute(sql`update licenses set activation_limit = -1`),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(sql`update licenses set key_hmac = 'plaintext'`),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`update customers set email_hash = 'buyer@example.invalid'`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`update purchases set customer_id = gen_random_uuid()`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into purchases select gen_random_uuid(), customer_id, plan_id, provider, provider_order_id, status, purchased_at, refunded_at from purchases`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into entitlements select gen_random_uuid(), customer_id, code, source_type, source_id, status, starts_at, ends_at from entitlements`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into products select gen_random_uuid(), code, name from products`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into plans select gen_random_uuid(), product_id, code, billing_type from plans`,
+        ),
+      ).rejects.toThrow();
+      await context.db.execute(
+        sql`update customers set stripe_customer_id = 'synthetic-provider-customer'`,
+      );
+      await expect(
+        context.db.execute(
+          sql`insert into customers (id, email_hash, display_name, stripe_customer_id) select gen_random_uuid(), email_hash, display_name, stripe_customer_id from customers`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into licenses (id, customer_id, entitlement_id, key_hmac, key_last_four, activation_limit, status, source, source_license_id) select gen_random_uuid(), customer_id, entitlement_id, ${"c".repeat(64)}, key_last_four, activation_limit, status, source, source_license_id from licenses`,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        context.db.execute(
+          sql`insert into licenses (id, customer_id, entitlement_id, key_hmac, key_last_four, activation_limit, status, source, source_license_id) select gen_random_uuid(), customer_id, entitlement_id, key_hmac, key_last_four, activation_limit, status, source, 'other-license' from licenses`,
+        ),
+      ).rejects.toThrow();
+    });
+  },
+);

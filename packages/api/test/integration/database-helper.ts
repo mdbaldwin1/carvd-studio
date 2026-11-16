@@ -1,0 +1,105 @@
+import { connect } from "node:net";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import WebSocket, { WebSocketServer } from "ws";
+import { neonConfig, Pool } from "@neondatabase/serverless";
+import { drizzle } from "drizzle-orm/neon-serverless";
+import { sql } from "drizzle-orm";
+import * as schema from "../../src/database/schema";
+import { Configuration } from "../../src/config/configuration";
+import { CommerceRepository } from "../../src/database/commerce.repository";
+import { LicenseRepository } from "../../src/database/license.repository";
+import type { LegacyLicenseManifest } from "../../src/database/contracts";
+
+export async function integrationContext() {
+  const url = process.env.TEST_DATABASE_URL;
+  if (!url)
+    throw new Error("TEST_DATABASE_URL is required for integration tests");
+  const target = new URL(url);
+  if (target.hostname !== "127.0.0.1" || !target.pathname.endsWith("_test"))
+    throw new Error(
+      "Integration tests require a disposable loopback *_test database",
+    );
+  const server = createServer();
+  const proxy = new WebSocketServer({ server });
+  proxy.on("connection", (socket) => {
+    const upstream = connect(Number(target.port || "5432"), "127.0.0.1");
+    socket.on("message", (data) => upstream.write(data as Buffer));
+    socket.on("close", () => upstream.destroy());
+    upstream.on("data", (data) => socket.send(data));
+    upstream.on("close", () => socket.close());
+    upstream.on("error", () => socket.close());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  neonConfig.webSocketConstructor = WebSocket;
+  neonConfig.wsProxy = () =>
+    `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  neonConfig.useSecureWebSocket = false;
+  neonConfig.pipelineTLS = false;
+  neonConfig.pipelineConnect = false;
+  const pool = new Pool({ connectionString: url, ssl: false });
+  const db = drizzle(pool, { schema });
+  const configuration = new Configuration();
+  process.env.LICENSE_KEY_HMAC_PEPPER = "synthetic-key-pepper";
+  process.env.DEVICE_ID_HMAC_PEPPER = "synthetic-device-pepper";
+  return {
+    db,
+    licenses: new LicenseRepository({ get: () => db }),
+    commerce: new CommerceRepository({ get: () => db }, configuration),
+    async reset() {
+      await db.execute(
+        sql`truncate customers, products, provider_events cascade`,
+      );
+    },
+    async close() {
+      await pool.end();
+      proxy.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+export function manifest(key = "Test-Key"): LegacyLicenseManifest {
+  return {
+    version: 1,
+    provider: "lemonsqueezy",
+    testMode: true,
+    customers: [
+      {
+        id: "customer-1",
+        email: " Buyer@Example.invalid ",
+        displayName: "Test Buyer",
+      },
+    ],
+    orders: [
+      {
+        id: "order-1",
+        customerId: "customer-1",
+        productId: "product-1",
+        variantId: "variant-1",
+        status: "paid",
+        purchasedAt: "2026-01-01T00:00:00Z",
+        refundedAt: null,
+      },
+    ],
+    mappings: [
+      {
+        productId: "product-1",
+        variantId: "variant-1",
+        productCode: "carvd-studio",
+        planCode: "desktop-v1-perpetual",
+      },
+    ],
+    licenses: [
+      {
+        id: "license-1",
+        orderId: "order-1",
+        key,
+        status: "active",
+        activationLimit: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    ],
+    instances: [],
+  };
+}

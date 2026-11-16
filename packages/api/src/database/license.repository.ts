@@ -1,0 +1,209 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { and, eq, isNull } from "drizzle-orm";
+import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
+import { DRIZZLE_DATABASE, type DatabaseAccess } from "./database.provider";
+import { activations, entitlements, licenses } from "./schema";
+import {
+  isEntitlementActive,
+  type ActivationMutation,
+  type ActivationMutationResult,
+  type DeactivationMutation,
+  type EntitlementReader,
+  type LicenseRecord,
+} from "./contracts";
+
+@Injectable()
+export class LicenseRepository implements EntitlementReader {
+  constructor(
+    @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
+  ) {}
+  async findLicenseForValidation(
+    keyHmac: string,
+  ): Promise<LicenseRecord | null> {
+    return (
+      (
+        await this.access
+          .get()
+          .select()
+          .from(licenses)
+          .where(eq(licenses.keyHmac, keyHmac))
+      )[0] ?? null
+    );
+  }
+  async listEntitlements(customerId: string, code: "desktop_v1") {
+    return this.access
+      .get()
+      .select()
+      .from(entitlements)
+      .where(
+        and(
+          eq(entitlements.customerId, customerId),
+          eq(entitlements.code, code),
+        ),
+      );
+  }
+  async findActiveInstallation(licenseId: string, deviceIdHash: string) {
+    return (
+      (
+        await this.access
+          .get()
+          .select()
+          .from(activations)
+          .where(
+            and(
+              eq(activations.licenseId, licenseId),
+              eq(activations.deviceIdHash, deviceIdHash),
+              isNull(activations.deactivatedAt),
+            ),
+          )
+      )[0] ?? null
+    );
+  }
+  async activateInstallation(
+    input: ActivationMutation,
+  ): Promise<ActivationMutationResult> {
+    return this.access.get().transaction(async (tx) => {
+      // Every slot mutation locks the same license row before observing activations.
+      const license = (
+        await tx
+          .select()
+          .from(licenses)
+          .where(eq(licenses.keyHmac, input.keyHmac))
+          .for("update")
+      )[0];
+      if (!license) throw new LicenseSecurityError("invalid_license");
+      if (license.status !== "active")
+        throw new LicenseSecurityError(
+          license.status === "disabled"
+            ? "license_disabled"
+            : "license_revoked",
+        );
+      const grant = (
+        await tx
+          .select()
+          .from(entitlements)
+          .where(
+            and(
+              eq(entitlements.id, license.entitlementId),
+              eq(entitlements.customerId, license.customerId),
+              eq(entitlements.code, "desktop_v1"),
+            ),
+          )
+          .for("share")
+      )[0];
+      if (!grant || !isEntitlementActive(grant, input.at))
+        throw new LicenseSecurityError("entitlement_inactive");
+      const all = await tx
+        .select()
+        .from(activations)
+        .where(eq(activations.licenseId, license.id));
+      const active = all.filter((row) => row.deactivatedAt === null);
+      const existing = active.find(
+        (row) => row.deviceIdHash === input.deviceIdHash,
+      );
+      const result = (
+        activationId: string,
+        migrationReplacement = false,
+      ): ActivationMutationResult => ({
+        licenseId: license.id,
+        activationId,
+        customerId: license.customerId,
+        entitlements: ["desktop_v1"],
+        migrationReplacement,
+      });
+      if (existing)
+        return result(
+          existing.id,
+          license.migrationReplacementUsedAt !== null &&
+            existing.carvdActivatedAt?.getTime() ===
+              license.migrationReplacementUsedAt.getTime(),
+        );
+      const legacy =
+        input.legacyInstanceId &&
+        active.find(
+          (row) =>
+            row.legacyInstanceId === input.legacyInstanceId &&
+            row.carvdActivatedAt === null,
+        );
+      if (legacy) {
+        await tx
+          .update(activations)
+          .set({
+            deviceIdHash: input.deviceIdHash,
+            deviceName: input.deviceName,
+            carvdActivatedAt: input.at,
+          })
+          .where(eq(activations.id, legacy.id));
+        return result(legacy.id);
+      }
+      let replacement = false;
+      if (active.length >= license.activationLimit) {
+        replacement =
+          Boolean(input.legacyInstanceId) &&
+          license.source === "lemonsqueezy" &&
+          license.migrationReplacementUsedAt === null &&
+          !all.some((row) => row.carvdActivatedAt !== null) &&
+          active.some((row) => row.legacyInstanceId !== null);
+        if (!replacement)
+          throw new LicenseSecurityError("activation_limit_reached");
+        await tx
+          .update(licenses)
+          .set({ migrationReplacementUsedAt: input.at, updatedAt: input.at })
+          .where(eq(licenses.id, license.id));
+      }
+      const inserted = (
+        await tx
+          .insert(activations)
+          .values({
+            licenseId: license.id,
+            deviceIdHash: input.deviceIdHash,
+            deviceName: input.deviceName,
+            activatedAt: input.at,
+            carvdActivatedAt: input.at,
+            legacyInstanceId:
+              input.legacyInstanceId &&
+              !all.some(
+                (row) => row.legacyInstanceId === input.legacyInstanceId,
+              )
+                ? input.legacyInstanceId
+                : null,
+          })
+          .returning()
+      )[0]!;
+      return result(inserted.id, replacement);
+    });
+  }
+  async deactivateInstallation(input: DeactivationMutation): Promise<boolean> {
+    return this.access.get().transaction(async (tx) => {
+      const license = (
+        await tx
+          .select()
+          .from(licenses)
+          .where(eq(licenses.keyHmac, input.keyHmac))
+          .for("update")
+      )[0];
+      if (!license) return false;
+      const matching = await tx
+        .select()
+        .from(activations)
+        .where(
+          and(
+            eq(activations.licenseId, license.id),
+            eq(activations.deviceIdHash, input.deviceIdHash),
+          ),
+        );
+      if (!matching.length) return false;
+      await tx
+        .update(activations)
+        .set({ deactivatedAt: input.at })
+        .where(
+          and(
+            eq(activations.licenseId, license.id),
+            eq(activations.deviceIdHash, input.deviceIdHash),
+            isNull(activations.deactivatedAt),
+          ),
+        );
+      return true;
+    });
+  }
+}

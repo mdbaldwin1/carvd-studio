@@ -104,10 +104,12 @@ Use UUID primary keys and UTC timestamps. Provider IDs are stored as strings bec
 ### `customers`
 
 - `id`
-- `email_normalized`
+- `email_hash`
 - `display_name`
 - `stripe_customer_id` nullable and unique
 - `created_at`, `updated_at`
+
+Customer email is never stored reversibly. `email_hash` is HMAC-SHA-256 using the license-key pepper over `customer-email\0` followed by the trimmed, lowercased email. Provider customer IDs determine stable internal UUIDs, so different provider customers may share an email hash.
 
 ### `products`
 
@@ -157,6 +159,7 @@ Future codes may include `cloud_sync`, `mobile_access`, and `web_app`, but the i
 - `status`: `active`, `disabled`, or `revoked`
 - `source`
 - `source_license_id` nullable
+- `migration_replacement_used_at` nullable, permanently records consumption of the one-time migration allowance
 - `created_at`, `updated_at`
 
 `key_hmac` is HMAC-SHA-256 using a dedicated server-side pepper. Plaintext keys may exist transiently during import or delivery but are never persisted in the primary database or application logs.
@@ -170,7 +173,10 @@ Future codes may include `cloud_sync`, `mobile_access`, and `web_app`, but the i
 - `legacy_instance_id` nullable
 - `activated_at`
 - `deactivated_at` nullable
+- `carvd_activated_at` nullable, distinguishes imported instances from current or historical Carvd activations
 - unique active activation per `(license_id, device_id_hash)`
+
+Imported instances hash `legacy-instance\0` plus the provider instance ID using the device-ID pepper. `legacy_instance_id` remains an opaque provider audit ID, never a desktop installation UUID.
 
 ### `provider_events`
 

@@ -1,0 +1,13 @@
+if (!process.env.TEST_DATABASE_URL)
+  throw new Error(
+    "TEST_DATABASE_URL is required for database integration tests",
+  );
+
+module.exports = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    include: ["src/database/*.integration-spec.ts"],
+    setupFiles: ["reflect-metadata"],
+  },
+};
