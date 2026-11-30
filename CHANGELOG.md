@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Acknowledge successful Lemon Squeezy webhook deliveries with HTTP 200, prevent test migration destination overrides, and reject PostgreSQL-incompatible legacy import values consistently before dry-run or apply.
 - Keep full refunds authoritative independently of license updates, reconcile complete provider instance exports without disturbing Carvd activations, preserve partial-refund access, protect migration credentials, and isolate preview licensing rehearsals.
 - Keep long fractional dimensions fully visible in the fixed-width Properties panel fields.
 - Keep Escape dismissal available immediately when the lighting popup opens or rerenders.

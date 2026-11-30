@@ -1,5 +1,9 @@
 # Legacy migration commands
 
+Normalized manifests and direct repository imports reject NUL in external text, including key bytes, before reconciliation or persistence. Other Unicode and license-key case remain unchanged. All timestamps must be valid UTC ISO values with four-digit years `0001..9999` and up to six fractional digits; year zero, rollover dates, timezone offsets, and expanded years are rejected. These rules apply equally to dry-run and apply, including optional provider and complete-export timestamps. Conflicts never echo the rejected text or timestamp.
+
+The test migration target must remain a loopback `*_test` database. Query parameters are restricted to explicit session/TLS settings; host, socket, database, user, port, nested connection strings, and other destination overrides are rejected even if the URL authority appears disposable. PostgreSQL startup `options` such as `-c timezone=UTC` remain supported without rewriting the URL.
+
 Use Node 22 or newer. Configure server secrets through the environment only. The exporter requires `LEMON_SQUEEZY_API_KEY`, `LEGACY_TEST_MODE` (`true` or `false`), and `LEMON_SQUEEZY_PRODUCT_MAPPINGS` (a JSON array of explicit `{productId, variantId, productCode: "carvd-studio", planCode: "desktop-v1-perpetual"}` entries). The importer requires the same `LEGACY_TEST_MODE`, plus `DATABASE_URL`, `LICENSE_KEY_HMAC_PEPPER`, and `DEVICE_ID_HMAC_PEPPER` for its destination. A mode mismatch aborts before opening the database.
 
 From the repository root, use npm's silent option so its command banners do not contaminate the JSON stream:

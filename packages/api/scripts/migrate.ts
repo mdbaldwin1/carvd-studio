@@ -25,7 +25,31 @@ export function parseDatabaseArgument(
     throw new Error("Invalid database URL");
   if (
     (args[1] === "TEST_DATABASE_URL" || Boolean(env.TEST_DATABASE_URL)) &&
-    (target.hostname !== "127.0.0.1" || !target.pathname.endsWith("_test"))
+    (target.hostname !== "127.0.0.1" ||
+      !target.pathname.endsWith("_test") ||
+      // Driver query parameters can override the authority or recursively parse
+      // another connectionString. Permit only session/TLS settings in test mode.
+      [...target.searchParams.keys()].some(
+        (key) =>
+          ![
+            "options",
+            "ssl",
+            "sslmode",
+            "sslcert",
+            "sslkey",
+            "sslrootcert",
+            "application_name",
+            "fallback_application_name",
+            "connect_timeout",
+            "client_encoding",
+            "statement_timeout",
+            "lock_timeout",
+            "idle_in_transaction_session_timeout",
+            "query_timeout",
+            "keepAlive",
+            "keepAliveInitialDelayMillis",
+          ].includes(key),
+      ))
   )
     throw new Error("Disposable loopback test database required");
   return url;

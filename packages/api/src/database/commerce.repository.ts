@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { createHash, createHmac } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
+import { isPostgresText, isPostgresUtcTimestamp } from "./postgres-values";
 import {
   licenseKeyHmac,
   normalizeLicenseKey,
@@ -101,6 +102,12 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
   ]) {
     const seen = new Set<string>();
     for (const row of collection) {
+      if (
+        Object.values(row).some(
+          (value) => typeof value === "string" && !isPostgresText(value),
+        )
+      )
+        add("invalid_manifest", "invalid-record");
       if (typeof row?.id !== "string" || !row.id)
         add("invalid_manifest", row?.id);
       else if (seen.has(row.id)) add("duplicate_id", row.id);
@@ -109,8 +116,7 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
   }
   const date = (value: unknown, id: string, nullable = false) => {
     if (nullable && value === null) return;
-    if (typeof value !== "string" || !Number.isFinite(Date.parse(value)))
-      add("invalid_date", id);
+    if (!isPostgresUtcTimestamp(value)) add("invalid_date", id);
   };
   for (const row of source.customers)
     if (
@@ -121,6 +127,12 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
       add("invalid_manifest", row.id);
   const mappingIds = new Set<string>();
   for (const row of source.mappings) {
+    if (
+      Object.values(row).some(
+        (value) => typeof value === "string" && !isPostgresText(value),
+      )
+    )
+      add("invalid_manifest", "mapping");
     const key = JSON.stringify([row.productId, row.variantId]);
     if (mappingIds.has(key)) add("duplicate_id", "mapping");
     mappingIds.add(key);
@@ -181,10 +193,10 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
   }
   for (const row of source.instances) {
     if (!source.licenses.some((license) => license.id === row.licenseId))
-      add("missing_association", row.id);
-    if (typeof row.deviceName !== "string") add("invalid_manifest", row.id);
-    date(row.activatedAt, row.id);
-    date(row.deactivatedAt, row.id, true);
+      add("missing_association", "instance");
+    if (typeof row.deviceName !== "string") add("invalid_manifest", "instance");
+    date(row.activatedAt, "instance");
+    date(row.deactivatedAt, "instance", true);
   }
   return conflicts;
 }

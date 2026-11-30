@@ -6,6 +6,10 @@ import {
 } from "../../test/integration/database-helper";
 import { licenseKeyHmac } from "../security/license-key.service";
 import { activations } from "./schema";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { invalidLegacyInputs } from "../../test/fixtures/invalid-legacy-inputs";
+import type { LegacyLicenseManifest } from "./contracts";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "commerce reconciliation",
@@ -20,6 +24,105 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it.each(invalidLegacyInputs)(
+      "rejects $name equally in dry-run and apply with no partial writes",
+      async ({ mutate, code }) => {
+        const source = JSON.parse(
+          readFileSync(
+            resolve(__dirname, "../../test/fixtures/legacy-manifest.v1.json"),
+            "utf8",
+          ),
+        ) as LegacyLicenseManifest;
+        mutate(source);
+        // Capture only SQLSTATE, never the driver's sensitive query/parameters.
+        const execute = async (mode: "dry-run" | "apply") =>
+          context.commerce
+            .applyLegacyManifest(source, mode)
+            .catch((error: unknown) => {
+              const failure = error as {
+                code?: string;
+                cause?: { code?: string };
+              };
+              return {
+                ok: false,
+                databaseError:
+                  failure.cause?.code ?? failure.code ?? "unexpected_error",
+              };
+            });
+        const dry = await execute("dry-run");
+        const applied = await execute("apply");
+        expect(
+          (
+            await context.db.execute(
+              sql`select (select count(*) from customers)::int as customers, (select count(*) from purchases)::int as purchases, (select count(*) from licenses)::int as licenses, (select count(*) from activations)::int as activations`,
+            )
+          ).rows,
+        ).toEqual([
+          { customers: 0, purchases: 0, licenses: 0, activations: 0 },
+        ]);
+        expect({
+          dryOk: dry.ok,
+          applyDatabaseError:
+            "databaseError" in applied ? applied.databaseError : null,
+        }).toEqual({ dryOk: false, applyDatabaseError: null });
+        expect(
+          "conflicts" in applied
+            ? applied.conflicts.map((conflict) => conflict.code)
+            : [],
+        ).toContain(code);
+        expect(
+          /SYNTHETIC|example.invalid|synthetic-provider-instance/.test(
+            JSON.stringify([dry, applied]),
+          ),
+        ).toBe(false);
+      },
+    );
+    it("rejects year zero in the direct complete-export boundary", async () => {
+      const source = manifest();
+      source.instanceSnapshot = {
+        source: "provider-export",
+        capturedAt: "0000-01-01T00:00:00Z",
+        completeLicenseIds: ["license-1"],
+      };
+      for (const mode of ["dry-run", "apply"] as const) {
+        const report = await context.commerce
+          .applyLegacyManifest(source, mode)
+          .catch(() => ({ ok: false, unexpectedDatabaseError: true }));
+        expect(report).toMatchObject({
+          ok: false,
+          conflicts: [{ code: "invalid_date", recordId: "snapshot" }],
+        });
+      }
+    });
+    it.each(["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"])(
+      "persists supported UTC boundary %s and Unicode without changing key identity",
+      async (at) => {
+        const source = manifest("MiXeD-é水");
+        source.customers[0]!.displayName = "Élise 水 🪵";
+        source.orders[0]!.purchasedAt = at;
+        source.licenses[0]!.createdAt = at;
+        const dry = await context.commerce.applyLegacyManifest(
+          source,
+          "dry-run",
+        );
+        const applied = await context.commerce.applyLegacyManifest(
+          source,
+          "apply",
+        );
+        expect(applied).toEqual({ ...dry, mode: "apply" });
+        expect(applied.ok).toBe(true);
+        const stored = await context.db.execute(
+          sql`select c.display_name, l.key_last_four, extract(year from l.created_at)::int as year from customers c join licenses l on l.customer_id = c.id`,
+        );
+        expect(stored.rows).toEqual([
+          {
+            display_name: "Élise 水 🪵",
+            key_last_four: "D-é水",
+            year: Number(at.slice(0, 4)),
+          },
+        ]);
+      },
+    );
     it.each([false, true])(
       "inserts customer dependencies beside a stale license when the new order has a fresh license: %s",
       async (withFreshLicense) => {

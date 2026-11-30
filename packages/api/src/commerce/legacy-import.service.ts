@@ -6,6 +6,10 @@ import type {
 } from "../database/contracts";
 import { CommerceRepository } from "../database/commerce.repository";
 import { normalizeLicenseKey } from "../security/license-key.service";
+import {
+  isPostgresText,
+  isPostgresUtcTimestamp,
+} from "../database/postgres-values";
 export type LegacyLicenseManifestV1 = LegacyLicenseManifest;
 export class ManifestValidationError extends Error {
   constructor(readonly conflicts: ImportConflict[]) {
@@ -22,18 +26,7 @@ const fields = (value: Record<string, unknown>, names: string[]) =>
   names.every((name) => Object.hasOwn(value, name));
 const identifier = (value: unknown) =>
   typeof value === "string" && /^[a-zA-Z0-9:_-]{1,160}$/.test(value);
-const timestamp = (value: unknown) => {
-  if (
-    typeof value !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value)
-  )
-    return false;
-  const date = new Date(value);
-  return (
-    Number.isFinite(date.getTime()) &&
-    date.toISOString().slice(0, 19) === value.slice(0, 19)
-  );
-};
+const timestamp = isPostgresUtcTimestamp;
 export function validateLegacyManifest(
   value: unknown,
 ): LegacyLicenseManifestV1 {
@@ -100,6 +93,12 @@ export function validateLegacyManifest(
     for (const row of rows as unknown[]) {
       if (!object(row)) fail("invalid_manifest");
       const entry = row as Record<string, unknown>;
+      if (
+        Object.values(entry).some(
+          (value) => typeof value === "string" && !isPostgresText(value),
+        )
+      )
+        fail("invalid_manifest");
       const names =
         name === "licenses" && Object.hasOwn(entry, "sourceUpdatedAt")
           ? [...shape[name], "sourceUpdatedAt"]

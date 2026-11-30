@@ -192,9 +192,10 @@ async function handleWebhook(request: WebhookRequest): Promise<Response> {
     } catch {
       return new Response(null, { status: 502 });
     }
-    return new Response(null, { status: 204 });
+    // Lemon Squeezy requires exactly 200 to acknowledge a delivery.
+    return new Response(null, { status: 200 });
   }
-  if (eventName !== "order_created") return new Response(null, { status: 204 });
+  if (eventName !== "order_created") return new Response(null, { status: 200 });
   if (!isOrderCreated(payload)) return new Response(null, { status: 400 });
   const config = getAnalyticsConfig();
   if (!config) return new Response(null, { status: 503 });
@@ -229,7 +230,7 @@ async function handleWebhook(request: WebhookRequest): Promise<Response> {
     return new Response(null, { status: 502 });
   }
 
-  return new Response(null, { status: 204 });
+  return new Response(null, { status: 200 });
 }
 
 function handler(request: WebhookRequest): Promise<Response>;

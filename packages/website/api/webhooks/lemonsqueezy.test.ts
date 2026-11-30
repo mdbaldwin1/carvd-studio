@@ -122,14 +122,14 @@ describe("Lemon Squeezy webhook", () => {
 
     const response = await handler(signedRequest(unsupported));
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it("delivers one whitelist-only deterministic purchase event", async () => {
     const response = await handler(signedRequest());
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(1);
     const [, request] = vi.mocked(fetch).mock.calls[0];
     const event = JSON.parse((request as RequestInit).body as string);
@@ -175,7 +175,7 @@ describe("Lemon Squeezy webhook", () => {
   it("accepts the Node request shape used by Vercel functions", async () => {
     const response = await handler(signedNodeRequest());
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
   });
 
   it("writes the result through Vercel's Node response object", async () => {
@@ -197,7 +197,7 @@ describe("Lemon Squeezy webhook", () => {
       ) => Promise<void>
     )(signedNodeRequest(), response);
 
-    expect(response.statusCode).toBe(204);
+    expect(response.statusCode).toBe(200);
     expect(response.end).toHaveBeenCalledTimes(1);
   });
 
@@ -245,7 +245,7 @@ describe("Lemon Squeezy webhook", () => {
         data: { id: "501" },
       });
       const result = await handler(signedRequest(raw));
-      expect(result.status).toBe(204);
+      expect(result.status).toBe(200);
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith(
         "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
@@ -264,7 +264,7 @@ describe("Lemon Squeezy webhook", () => {
   );
   it("keeps purchase analytics independent of bridge configuration or failure", async () => {
     vi.stubEnv("LICENSE_API_WEBHOOK_URL", "not-a-url");
-    expect((await handler(signedRequest())).status).toBe(204);
+    expect((await handler(signedRequest())).status).toBe(200);
     expect(fetch).toHaveBeenCalledWith(
       "https://us.i.posthog.com/capture/",
       expect.any(Object),
@@ -304,7 +304,7 @@ describe("Lemon Squeezy webhook", () => {
     );
     const raw =
       '{ "meta": {"event_name":"license_key_created"}, "data":{"name":"Élise"} }';
-    expect((await handler(signedNodeRequest(raw))).status).toBe(204);
+    expect((await handler(signedNodeRequest(raw))).status).toBe(200);
     expect(
       Buffer.from(vi.mocked(fetch).mock.calls[0][1]?.body as Uint8Array),
     ).toEqual(Buffer.from(raw));

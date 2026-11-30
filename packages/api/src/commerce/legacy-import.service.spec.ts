@@ -7,6 +7,7 @@ import {
   ManifestValidationError,
 } from "./legacy-import.service";
 import { integrationContext } from "../../test/integration/database-helper";
+import { invalidLegacyInputs } from "../../test/fixtures/invalid-legacy-inputs";
 
 const fixture = () =>
   JSON.parse(
@@ -17,6 +18,27 @@ const fixture = () =>
   );
 
 describe("normalized legacy manifest", () => {
+  it.each(invalidLegacyInputs)(
+    "rejects $name before persistence",
+    ({ mutate }) => {
+      const source = fixture();
+      mutate(source);
+      expect(() => validateLegacyManifest(source)).toThrow(
+        ManifestValidationError,
+      );
+    },
+  );
+  it("rejects year zero in complete-export timestamps", () => {
+    const source = fixture();
+    source.instanceSnapshot = {
+      source: "provider-export",
+      capturedAt: "0000-01-01T00:00:00Z",
+      completeLicenseIds: ["501"],
+    };
+    expect(() => validateLegacyManifest(source)).toThrow(
+      ManifestValidationError,
+    );
+  });
   it("accepts an explicit complete export scope and rejects invalid or foreign scope IDs", () => {
     const source = fixture();
     source.instanceSnapshot = {
