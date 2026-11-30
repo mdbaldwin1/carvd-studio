@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -160,6 +161,12 @@ describe("streamed legacy importer", () => {
               inserted: zero,
               updated: zero,
               skipped: zero,
+              recovery: {
+                missingCustomerEmails: 0,
+                missingLicenseKeys: 0,
+                mismatchedCustomerEmails: 0,
+                mismatchedLicenseKeys: 0,
+              },
               conflicts: [{ code: "key_collision", recordId: "501" }],
             }),
           },
@@ -228,6 +235,36 @@ describe("streamed legacy importer", () => {
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "CLI dry-run and repeated apply",
   () => {
+    it("returns a failing release gate for missing stored recovery data until backfilled", async () => {
+      const context = await integrationContext();
+      try {
+        await context.reset();
+        const service = new LegacyImportService(context.commerce);
+        await service.import(JSON.parse(input()), "apply", true);
+        await context.db.execute(sql`delete from license_secrets`);
+        for (const [mode, status] of [
+          ["--dry-run", 1],
+          ["--apply", 0],
+          ["--dry-run", 0],
+        ] as const) {
+          const output = io();
+          expect(
+            await runImport(
+              [mode],
+              Readable.from([input()]),
+              env,
+              output,
+              async () => ({ service, close: async () => {} }),
+            ),
+          ).toBe(status);
+          expect(JSON.parse(output.out[0]!).recovery.missingLicenseKeys).toBe(
+            status,
+          );
+        }
+      } finally {
+        await context.close();
+      }
+    });
     it("streams a fake manifest in chunks and applies twice with zero second inserts", async () => {
       const context = await integrationContext();
       try {

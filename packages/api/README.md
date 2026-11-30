@@ -15,24 +15,26 @@ npm run start --workspace=@carvd/api
 
 Run dev and start separately. `PORT` optionally selects the local listener. Plain HTTP is only the local Nest listener; desktop transport always requires HTTPS. Health proves process readiness, not database/signing readiness. Exercise activation to verify those dependencies.
 
-| Environment name                 | Consumer / purpose                                                                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`                   | API/importer/migrator: dedicated Neon Postgres connection                                                                      |
-| `LICENSE_KEY_HMAC_PEPPER`        | API/importer: stable key and normalized customer-email HMAC                                                                    |
-| `DEVICE_ID_HMAC_PEPPER`          | API/importer: separate stable installation/legacy-instance HMAC                                                                |
-| `LICENSE_SIGNING_KEY_ID`         | API: active public trust-set key ID                                                                                            |
-| `LICENSE_SIGNING_PRIVATE_KEY`    | API: Ed25519 PKCS8 PEM, literal newlines                                                                                       |
-| `LEMONSQUEEZY_WEBHOOK_SECRET`    | API: exact raw-body bridge signature verification                                                                              |
-| `LEMON_SQUEEZY_API_KEY`          | API bridge/export: read-only provider Admin API access                                                                         |
-| `LEMON_SQUEEZY_PRODUCT_MAPPINGS` | API bridge/export: explicit JSON product/variant mapping array                                                                 |
-| `LEGACY_TEST_MODE`               | API bridge/import/export: explicit `true` or `false`; production bridge rejects test mode                                      |
-| `CARVD_DEPLOYMENT_ENV`           | API bridge: validated `production`, `preview`, `development`, or `test` deployment boundary                                    |
-| `VERCEL_ENV`                     | API bridge: validated platform fallback (`production`, `preview`, `development`); must match explicit boundary when both exist |
-| `TEST_DATABASE_URL`              | Tests only: disposable `127.0.0.1` database whose name ends `_test`                                                            |
-| `NODE_ENV`, `PORT`               | Node runtime optimization and optional local port; never the commerce environment boundary                                     |
-| `MAIN_VITE_LICENSE_API_URL`      | Unpackaged desktop build override only; HTTPS required                                                                         |
-| `LICENSE_API_WEBHOOK_URL`        | Website: HTTPS destination ending `/v1/webhooks/lemonsqueezy`                                                                  |
-| `LEMON_SQUEEZY_WEBHOOK_SECRET`   | Website: must match API's differently spelled webhook-secret variable                                                          |
+| Environment name                  | Consumer / purpose                                                                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                    | API/importer/migrator: dedicated Neon Postgres connection                                                                                                 |
+| `LICENSE_KEY_HMAC_PEPPER`         | API/importer: stable key and normalized customer-email HMAC                                                                                               |
+| `FIELD_ENCRYPTION_ACTIVE_VERSION` | Key version used for new encrypted customer emails and license keys                                                                                       |
+| `FIELD_ENCRYPTION_KEY_RING`       | Protected JSON array of unique `[version, base64Key]` pairs. Each key is 32 random bytes in standard padded Base64. Retain older versions for decryption. |
+| `DEVICE_ID_HMAC_PEPPER`           | API/importer: separate stable installation/legacy-instance HMAC                                                                                           |
+| `LICENSE_SIGNING_KEY_ID`          | API: active public trust-set key ID                                                                                                                       |
+| `LICENSE_SIGNING_PRIVATE_KEY`     | API: Ed25519 PKCS8 PEM, literal newlines                                                                                                                  |
+| `LEMONSQUEEZY_WEBHOOK_SECRET`     | API: exact raw-body bridge signature verification                                                                                                         |
+| `LEMON_SQUEEZY_API_KEY`           | API bridge/export: read-only provider Admin API access                                                                                                    |
+| `LEMON_SQUEEZY_PRODUCT_MAPPINGS`  | API bridge/export: explicit JSON product/variant mapping array                                                                                            |
+| `LEGACY_TEST_MODE`                | API bridge/import/export: explicit `true` or `false`; production bridge rejects test mode                                                                 |
+| `CARVD_DEPLOYMENT_ENV`            | API bridge: validated `production`, `preview`, `development`, or `test` deployment boundary                                                               |
+| `VERCEL_ENV`                      | API bridge: validated platform fallback (`production`, `preview`, `development`); must match explicit boundary when both exist                            |
+| `TEST_DATABASE_URL`               | Tests only: disposable `127.0.0.1` database whose name ends `_test`                                                                                       |
+| `NODE_ENV`, `PORT`                | Node runtime optimization and optional local port; never the commerce environment boundary                                                                |
+| `MAIN_VITE_LICENSE_API_URL`       | Unpackaged desktop build override only; HTTPS required                                                                                                    |
+| `LICENSE_API_WEBHOOK_URL`         | Website: HTTPS destination ending `/v1/webhooks/lemonsqueezy`                                                                                             |
+| `LEMON_SQUEEZY_WEBHOOK_SECRET`    | Website: must match API's differently spelled webhook-secret variable                                                                                     |
 
 Mapping schema is `[{"productId":"provider-product-id","variantId":"provider-variant-id","productCode":"carvd-studio","planCode":"desktop-v1-perpetual"}]`; replace identifiers with reviewed provider IDs. No credential or production value belongs in this README.
 
@@ -58,6 +60,8 @@ npm --silent run legacy:import --workspace=@carvd/api -- --apply < "$CARVD_MANIF
 ```
 
 `CARVD_MANIFEST_PATH` is an operator shell variable pointing to an encrypted-at-rest, access-restricted untracked manifest. Review dry-run/reconciliation before apply. Imports are transactional and replayable; retain the same peppers and exact key case. The CLI is not a public administration endpoint. See the [cutover runbook](../../docs/runbooks/license-api-cutover.md) for production ordering, backups, limitations, and recovery.
+
+The recovery counts in the CLI report cover all stored customers and licenses, including records outside the input manifest. A nonzero count fails the release gate. Reapply the archived manifest to backfill missing values whose HMACs match. Investigate authentication or HMAC mismatches before retrying; these abort the transaction. A partial backfill can commit its matching rows while the gate still reports gaps elsewhere.
 
 ## Tests and disposable database policy
 

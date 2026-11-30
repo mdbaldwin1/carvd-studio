@@ -208,3 +208,22 @@ export const providerEvents = pgTable(
     check("provider_payload_hash", sql`${t.payloadSha256} ~ '^[a-f0-9]{64}$'`),
   ],
 );
+
+const encryptedColumns = () => ({
+  keyVersion: text("key_version").notNull(),
+  nonce: text("nonce").notNull(),
+  authTag: text("auth_tag").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+});
+export const customerSecrets = pgTable("customer_secrets", {
+  customerId: uuid("customer_id")
+    .primaryKey()
+    .references(() => customers.id, { onDelete: "cascade" }),
+  ...encryptedColumns(),
+});
+export const licenseSecrets = pgTable("license_secrets", {
+  licenseId: uuid("license_id")
+    .primaryKey()
+    .references(() => licenses.id, { onDelete: "cascade" }),
+  ...encryptedColumns(),
+});

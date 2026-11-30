@@ -25,6 +25,33 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it("backfills matching recovery rows even when provider timestamps are stale, while preserving newer customer data", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.db.execute(sql`delete from customer_secrets`);
+      await context.db.execute(sql`delete from license_secrets`);
+      source.customers[0]!.displayName = "Stale name";
+      const before = await context.commerce.applyLegacyManifest(
+        source,
+        "dry-run",
+      );
+      expect(before.recovery).toMatchObject({
+        missingCustomerEmails: 1,
+        missingLicenseKeys: 1,
+      });
+      const after = await context.commerce.applyLegacyManifest(source, "apply");
+      expect(after.recovery).toEqual({
+        missingCustomerEmails: 0,
+        missingLicenseKeys: 0,
+        mismatchedCustomerEmails: 0,
+        mismatchedLicenseKeys: 0,
+      });
+      expect(
+        (await context.db.execute(sql`select display_name from customers`))
+          .rows[0]?.display_name,
+      ).toBe("Test Buyer");
+    });
     it.each(invalidLegacyInputs)(
       "rejects $name equally in dry-run and apply with no partial writes",
       async ({ mutate, code }) => {

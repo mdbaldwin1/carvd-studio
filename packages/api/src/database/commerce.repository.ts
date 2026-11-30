@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { createHash, createHmac } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
+import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
 import { isPostgresText, isPostgresUtcTimestamp } from "./postgres-values";
 import {
   licenseKeyHmac,
@@ -75,6 +76,12 @@ function reportFor(
     updated: emptyCounts(),
     skipped: emptyCounts(),
     conflicts: [],
+    recovery: {
+      missingCustomerEmails: 0,
+      missingLicenseKeys: 0,
+      mismatchedCustomerEmails: 0,
+      mismatchedLicenseKeys: 0,
+    },
     checkedKeyHashes: [],
   };
 }
@@ -207,6 +214,7 @@ export class CommerceRepository {
   constructor(
     @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
     @Inject(Configuration) private readonly configuration: Configuration,
+    @Inject(RecoveryRepository) private readonly recovery: RecoveryRepository,
   ) {}
 
   async applyLegacyManifest(
@@ -223,7 +231,7 @@ export class CommerceRepository {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtext('carvd-commerce'))`,
         );
-        return this.reconcile(tx, manifest, mode);
+        return this.reconcile(tx, manifest, mode, "import");
       });
     } catch (error) {
       if (error instanceof ImportConflictError) return error.report;
@@ -235,6 +243,7 @@ export class CommerceRepository {
     tx: Transaction,
     manifest: CommerceLicenseSnapshot,
     mode: "dry-run" | "apply",
+    scope: "import" | "event",
   ): Promise<ImportReport> {
     const report = reportFor(manifest, mode);
     report.conflicts = conflictsFor(manifest);
@@ -425,9 +434,10 @@ export class CommerceRepository {
       manifest.customers.length - eligibleCustomers.length;
     const customerRows = eligibleCustomers.map((row) => ({
       id: sourceId("customer", row.id),
-      emailHash: createHmac("sha256", this.configuration.licenseKeyHmacPepper)
-        .update(`customer-email\0${row.email.trim().toLowerCase()}`)
-        .digest("hex"),
+      emailHash: customerEmailHmac(
+        row.email,
+        this.configuration.licenseKeyHmacPepper,
+      ),
       displayName: row.displayName,
     }));
     const purchaseRows = manifest.orders.map((row) => {
@@ -657,6 +667,35 @@ export class CommerceRepository {
         });
       }
     }
+    const eligibleCustomerIds = new Set(eligibleCustomers.map((row) => row.id));
+    const emailRecovery = await this.recovery.inspect(
+      tx,
+      "customer",
+      manifest.customers.map((row) => ({
+        id: sourceId("customer", row.id),
+        plaintext: row.email,
+        authoritative: eligibleCustomerIds.has(row.id),
+      })),
+      scope,
+    );
+    const keyRecovery = await this.recovery.inspect(
+      tx,
+      "license",
+      manifest.licenses.map((row, index) => ({
+        id: licenseRows[index]!.id,
+        plaintext: normalizeLicenseKey(row.key),
+        authoritative: true,
+      })),
+      scope,
+    );
+    report.recovery = {
+      missingCustomerEmails: emailRecovery.missing,
+      missingLicenseKeys: keyRecovery.missing,
+      mismatchedCustomerEmails: emailRecovery.mismatched,
+      mismatchedLicenseKeys: keyRecovery.mismatched,
+    };
+    if (emailRecovery.mismatched || keyRecovery.mismatched)
+      throw new ImportConflictError(report);
     const writes = new Set<string>();
     const count = (
       entity: ImportEntity,
@@ -775,6 +814,12 @@ export class CommerceRepository {
             updatedAt: new Date(),
           },
         });
+    for (const row of emailRecovery.writes.values())
+      await this.recovery.store(tx, "customer", row.id, row.plaintext);
+    for (const row of keyRecovery.writes.values())
+      await this.recovery.store(tx, "license", row.id, row.plaintext);
+    report.recovery.missingCustomerEmails -= emailRecovery.backfills;
+    report.recovery.missingLicenseKeys -= keyRecovery.backfills;
     if (withdrawnSiblings.length)
       await tx
         .update(licenses)
@@ -859,7 +904,7 @@ export class CommerceRepository {
           throw new Error("provider_mismatch");
         if (event.mutation.manifest.instanceSnapshot !== undefined)
           throw new Error("webhook_snapshot_must_be_partial");
-        await this.reconcile(tx, event.mutation.manifest, "apply");
+        await this.reconcile(tx, event.mutation.manifest, "apply", "event");
       } else {
         const purchase = (
           await tx

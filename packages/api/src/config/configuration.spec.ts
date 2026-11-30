@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Configuration, ConfigurationError } from "./configuration";
 
@@ -86,5 +87,50 @@ describe("lazy server configuration", () => {
     const configuration = new Configuration();
     expect(configuration.licenseKeyHmacPepper).toBe("license-test-value");
     expect(configuration.deviceIdHmacPepper).toBe("device-test-value");
+  });
+});
+
+describe("encryption configuration", () => {
+  const key = randomBytes(32).toString("base64");
+  const valid = JSON.stringify([["v1", key]]);
+  it.each([
+    [undefined, valid],
+    ["v1", undefined],
+    ["v2", valid],
+    ["v1", "bad-json"],
+    ["v1", "{}"],
+    ["v1", "[]"],
+    [
+      "v1",
+      JSON.stringify([
+        ["v1", key],
+        ["v1", key],
+      ]),
+    ],
+    ["v1", JSON.stringify([["v1", randomBytes(31).toString("base64")]])],
+    ["v1", JSON.stringify([["v1", key + "!"]])],
+    [
+      "v1",
+      JSON.stringify([
+        ["v1", key],
+        ["", key],
+      ]),
+    ],
+  ])(
+    "rejects an invalid configured ring at startup without exposing key material",
+    (active, ring) => {
+      vi.stubEnv("FIELD_ENCRYPTION_ACTIVE_VERSION", active);
+      vi.stubEnv("FIELD_ENCRYPTION_KEY_RING", ring);
+      expect(() => new Configuration()).toThrow(ConfigurationError);
+      expect(() => new Configuration()).not.toThrow(key);
+    },
+  );
+  it("keeps HMAC validation available without recovery configuration", () => {
+    vi.stubEnv("FIELD_ENCRYPTION_ACTIVE_VERSION", undefined);
+    vi.stubEnv("FIELD_ENCRYPTION_KEY_RING", undefined);
+    vi.stubEnv("LICENSE_KEY_HMAC_PEPPER", "lookup");
+    const config = new Configuration();
+    expect(config.licenseKeyHmacPepper).toBe("lookup");
+    expect(() => config.fieldEncryption).toThrow(ConfigurationError);
   });
 });

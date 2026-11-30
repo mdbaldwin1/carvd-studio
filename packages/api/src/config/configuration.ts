@@ -43,8 +43,55 @@ export function resolveDeploymentEnvironment(
   return deployment as DeploymentEnvironment;
 }
 
+interface EncryptionKeyRing {
+  activeVersion: string;
+  keys: ReadonlyMap<string, Buffer>;
+}
+function readEncryptionKeyRing(): EncryptionKeyRing {
+  const activeVersion = required("FIELD_ENCRYPTION_ACTIVE_VERSION");
+  const serialized = required("FIELD_ENCRYPTION_KEY_RING");
+  // An array retains duplicate version labels so a bad rotation fails explicitly.
+  const invalid = () => new ConfigurationError("FIELD_ENCRYPTION_KEY_RING");
+  let entries: unknown;
+  try {
+    entries = JSON.parse(serialized);
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(entries)) throw invalid();
+  const keys = new Map<string, Buffer>();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw invalid();
+    const [version, encoded] = entry;
+    if (
+      typeof version !== "string" ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(version) ||
+      keys.has(version) ||
+      typeof encoded !== "string"
+    )
+      throw invalid();
+    const key = Buffer.from(encoded, "base64");
+    if (key.length !== 32 || key.toString("base64") !== encoded)
+      throw invalid();
+    keys.set(version, key);
+  }
+  if (!keys.has(activeVersion))
+    throw new ConfigurationError("FIELD_ENCRYPTION_ACTIVE_VERSION");
+  return { activeVersion, keys };
+}
+
 @Injectable()
 export class Configuration {
+  private readonly encryption =
+    process.env.FIELD_ENCRYPTION_ACTIVE_VERSION !== undefined ||
+    process.env.FIELD_ENCRYPTION_KEY_RING !== undefined
+      ? readEncryptionKeyRing()
+      : undefined;
+  get fieldEncryption(): EncryptionKeyRing {
+    if (!this.encryption)
+      throw new ConfigurationError("FIELD_ENCRYPTION_KEY_RING");
+    return this.encryption;
+  }
   get deploymentEnvironment(): DeploymentEnvironment {
     return resolveDeploymentEnvironment();
   }

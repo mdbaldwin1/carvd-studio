@@ -106,6 +106,12 @@ export interface ImportReport {
   updated: ImportCounts;
   skipped: ImportCounts;
   conflicts: ImportConflict[];
+  recovery: {
+    missingCustomerEmails: number;
+    missingLicenseKeys: number;
+    mismatchedCustomerEmails: number;
+    mismatchedLicenseKeys: number;
+  };
   checkedKeyHashes: string[];
 }
 export interface ProviderLicenseEvent {

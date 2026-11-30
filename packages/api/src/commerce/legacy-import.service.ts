@@ -215,8 +215,11 @@ export class LegacyImportService {
     const report = await this.repository.applyLegacyManifest(manifest, mode);
     return {
       mode: report.mode,
-      ok: report.ok,
+      ok:
+        report.ok &&
+        Object.values(report.recovery).every((count) => count === 0),
       sourceCounts: report.sourceCounts,
+      recovery: report.recovery,
       inserted: report.inserted,
       updated: report.updated,
       skipped: report.skipped,

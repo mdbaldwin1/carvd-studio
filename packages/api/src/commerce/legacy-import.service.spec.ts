@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -236,6 +237,37 @@ describe("normalized legacy manifest", () => {
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "legacy reconciliation with real persistence",
   () => {
+    it("reports recovery gaps outside a partial manifest through the redacted operator report", async () => {
+      const context = await integrationContext();
+      try {
+        await context.reset();
+        const service = new LegacyImportService(context.commerce);
+        await service.import(fixture(), "apply", true);
+        await context.db.execute(sql`delete from license_secrets`);
+        const source = fixture();
+        for (const name of [
+          "licenses",
+          "orders",
+          "customers",
+          "instances",
+          "mappings",
+        ])
+          source[name] = [];
+        const report = await service.import(source, "dry-run", true);
+        expect(report.ok).toBe(false);
+        expect(report.recovery).toEqual({
+          missingCustomerEmails: 0,
+          missingLicenseKeys: 1,
+          mismatchedCustomerEmails: 0,
+          mismatchedLicenseKeys: 0,
+        });
+        expect(JSON.stringify(report)).not.toMatch(
+          /SYNTHETIC|example.invalid|checkedKeyHashes/,
+        );
+      } finally {
+        await context.close();
+      }
+    });
     it("dry-runs without writes, applies twice without duplicates, and returns counts only", async () => {
       const context = await integrationContext();
       try {

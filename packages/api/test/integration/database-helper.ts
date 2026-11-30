@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import { RecoveryRepository } from "../../src/database/recovery.repository";
+import { FieldEncryptionService } from "../../src/security/field-encryption.service";
 import { connect } from "node:net";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,6 +13,8 @@ import { Configuration } from "../../src/config/configuration";
 import { CommerceRepository } from "../../src/database/commerce.repository";
 import { LicenseRepository } from "../../src/database/license.repository";
 import type { LegacyLicenseManifest } from "../../src/database/contracts";
+
+const testEncryptionKey = randomBytes(32).toString("base64");
 
 export async function integrationContext() {
   const url = process.env.TEST_DATABASE_URL;
@@ -42,14 +47,26 @@ export async function integrationContext() {
   neonConfig.pipelineConnect = false;
   const pool = new Pool({ connectionString: databaseUrl, ssl: false });
   const db = drizzle(pool, { schema });
+  process.env.FIELD_ENCRYPTION_ACTIVE_VERSION = "test";
+  process.env.FIELD_ENCRYPTION_KEY_RING = JSON.stringify([
+    ["test", testEncryptionKey],
+  ]);
   const configuration = new Configuration();
+  const recovery = new RecoveryRepository(
+    new FieldEncryptionService(configuration),
+    configuration,
+  );
   process.env.LICENSE_KEY_HMAC_PEPPER = "synthetic-key-pepper";
   process.env.DEVICE_ID_HMAC_PEPPER = "synthetic-device-pepper";
   return {
     databaseUrl,
     db,
     licenses: new LicenseRepository({ get: () => db }),
-    commerce: new CommerceRepository({ get: () => db }, configuration),
+    commerce: new CommerceRepository(
+      { get: () => db },
+      configuration,
+      recovery,
+    ),
     async reset() {
       await db.execute(
         sql`truncate customers, products, provider_events cascade`,
