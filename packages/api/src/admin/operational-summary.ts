@@ -12,6 +12,7 @@ export function operationalSummary(db: Database) {
   return db.transaction(
     async (tx) => {
       const supported = sql`string_to_array(${settlementCurrencies.join(",")}, ',')`;
+      const since = sql`now() - interval '24 hours'`;
       const counts = await tx.execute<Record<string, string>>(sql`select * from
       (select count(*) as customers, count(*) filter (where s.customer_id is null) as "missingCustomerEmails"
         from customers c left join customer_secrets s on s.customer_id=c.id) customer_counts
@@ -28,17 +29,21 @@ export function operationalSummary(db: Database) {
         count(*) filter (where status='leased') as "deliveryLeased",
         count(*) filter (where status='leased' and available_at<=now()) as "expiredDeliveryLeases",
         count(*) filter (where status='sent') as "deliverySent",
-        count(*) filter (where status='failed') as "deliveryFailed" from delivery_outbox) delivery_counts
-      cross join (select count(*) as "stripeEvents" from provider_events where provider='stripe' and processed_at is not null) event_counts
+        count(*) filter (where status='failed') as "deliveryFailed",
+        count(*) filter (where status='failed' and finished_at between ${since} and now()) as "recentDeliveryFailures" from delivery_outbox) delivery_counts
+      cross join (select count(*) as "stripeEvents", count(*) filter (
+        where event_type='checkout.session.async_payment_failed' and processed_at between ${since} and now()
+      ) as "recentStripePaymentFailures" from provider_events where provider='stripe' and processed_at is not null) event_counts
       cross join (select count(*) filter (where status='pending') as "stripePending",
         count(*) filter (where status='failed') as "stripeFailed",
         count(*) filter (where status='fulfilled') as "stripeFulfilled",
         count(*) filter (where refunded_amount>0 and fully_refunded_at is null) as "partialRefunds"
         from stripe_purchase_intents) intent_counts
       cross join (select count(*) as "openDisputes" from stripe_disputes where state='open') dispute_counts
-      cross join (select count(*) as "reconciliationPending",
-        count(*) filter (where last_attempt_at is not null) as "reconciliationRetried"
-        from affiliate_settlement_jobs where processed_at is null) reconciliation_counts
+      cross join (select count(*) filter (where processed_at is null) as "reconciliationPending",
+        count(*) filter (where processed_at is null and last_attempt_at is not null) as "reconciliationRetried",
+        count(*) filter (where last_attempt_at between ${since} and now()) as "recentReconciliationFailures"
+        from affiliate_settlement_jobs) reconciliation_counts
       cross join (select count(*) filter (where p.role='affiliate' and not p.suspended and u.email_verified) as "activeAffiliates",
         count(*) filter (where p.suspended) as "suspendedAffiliates",
         count(*) filter (where m.offered_version is not null and m.offered_version<>m.version) as "outstandingTerms"
@@ -55,20 +60,26 @@ export function operationalSummary(db: Database) {
         approvedMinor: string;
         paidMinor: string;
         reservedMinor: string;
+        dueMinor: string;
+        dueMembers: string;
       }>(sql`with ledger as (
-      select e.currency,
+      select e.affiliate_id,e.currency,
         sum(e.amount) filter (where e.kind<>'payout' and approval.entry_id is null) as pending,
         sum(e.amount) filter (where approval.entry_id is not null and allocation.entry_id is null) as approved,
         sum(-e.amount::numeric) filter (where e.kind='payout') as paid
       from affiliate_entries e left join affiliate_approvals approval on approval.entry_id=e.id
       left join affiliate_allocations allocation on allocation.entry_id=e.id
-      where e.currency=any(${supported}) group by e.currency
+      where e.currency=any(${supported}) group by e.affiliate_id,e.currency
     ), reserves as (
-      select currency,sum(amount) as reserved from affiliate_payout_batches
-      where state='reserved' and currency=any(${supported}) group by currency
-    ) select currency,coalesce(pending,0)::text as "pendingMinor",coalesce(approved,0)::text as "approvedMinor",
-      coalesce(paid,0)::text as "paidMinor",coalesce(reserved,0)::text as "reservedMinor"
-      from ledger full join reserves using(currency) order by currency`);
+      select affiliate_id,currency,sum(amount) as reserved from affiliate_payout_batches
+      where state='reserved' and currency=any(${supported}) group by affiliate_id,currency
+    ), member_balances as (
+      select currency,pending,approved,paid,reserved,greatest(coalesce(approved,0)-coalesce(reserved,0),0) as due
+      from ledger full join reserves using(affiliate_id,currency)
+    ) select currency,coalesce(sum(pending),0)::text as "pendingMinor",coalesce(sum(approved),0)::text as "approvedMinor",
+      coalesce(sum(paid),0)::text as "paidMinor",coalesce(sum(reserved),0)::text as "reservedMinor",
+      sum(due)::text as "dueMinor",(count(*) filter (where due>0))::text as "dueMembers"
+      from member_balances group by currency order by currency`);
       return {
         ...Object.fromEntries(
           Object.entries(counts.rows[0]!).map(([key, value]) => [

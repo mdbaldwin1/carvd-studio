@@ -10,6 +10,7 @@ it("shows operational counts, a manifest gate, and exact currency balances", asy
     missingCustomerEmails: 2,
     missingLicenseKeys: 0,
     deliveryFailed: 19,
+    recentStripePaymentFailures: 3,
     stripeFulfilled: 3,
     reconciliationPending: 2,
     activeDevices: 5,
@@ -23,6 +24,8 @@ it("shows operational counts, a manifest gate, and exact currency balances", asy
         pendingMinor: "9007199254740993",
         approvedMinor: "0",
         reservedMinor: "0",
+        dueMinor: "100",
+        dueMembers: "1",
         paidMinor: "0",
       },
     ],
@@ -37,6 +40,15 @@ it("shows operational counts, a manifest gate, and exact currency balances", asy
       name: "Customers missing email recovery",
     }),
   ).toHaveTextContent("2");
+  expect(screen.getByRole("columnheader", { name: "Due" })).toBeVisible();
+  expect(
+    screen.getByRole("columnheader", { name: "Members due" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("heading", {
+      name: "Commerce failures in the last 24 hours",
+    }),
+  ).toBeVisible();
   expect(screen.getByText(/Recovery data is incomplete/)).toBeVisible();
   expect(screen.getByText(/manifest replay/i)).toBeVisible();
 });

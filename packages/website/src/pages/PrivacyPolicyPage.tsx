@@ -188,8 +188,9 @@ export default function PrivacyPolicyPage() {
                   pages exclude public website analytics. Referral capture also
                   uses a page without public analytics. Support searches, key
                   reveals, payment identifiers and affiliate ledger activity
-                  stay out of PostHog. Carvd uses its own database for
-                  operational reporting.
+                  stay out of PostHog. Public analytics report the page path and
+                  omit URL query strings, fragments and referral addresses.
+                  Carvd uses its own database for operational reporting.
                 </p>
               </section>
 

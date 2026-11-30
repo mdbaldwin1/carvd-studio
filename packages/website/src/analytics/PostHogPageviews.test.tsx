@@ -24,7 +24,7 @@ describe("PostHogPageviews", () => {
     expect(websiteAnalytics.capture).not.toHaveBeenCalled();
   });
 
-  it("captures a pageview for the route pathname and search", async () => {
+  it("captures a pageview with only the public route pathname", async () => {
     window.history.replaceState({}, "", "/pricing?annual=true");
 
     render(
@@ -37,7 +37,7 @@ describe("PostHogPageviews", () => {
 
     await waitFor(() => {
       expect(websiteAnalytics.capture).toHaveBeenCalledWith("$pageview", {
-        $current_url: window.location.href,
+        $current_url: window.location.origin + "/pricing",
       });
     });
   });

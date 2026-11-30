@@ -19,11 +19,17 @@ export function hasReferral(url: { search: string; hash: string }) {
 
 // Vendor callbacks may run after a history change, before document replacement.
 export function publicMetric<T extends { url: string }>(event: T): T | null {
-  const url = new URL(event.url, window.location.origin);
-  return hasReferral(url) ||
+  let url: URL;
+  try {
+    url = new URL(event.url, window.location.origin);
+  } catch {
+    return null;
+  }
+  return url.origin !== window.location.origin ||
+    hasReferral(url) ||
     hasReferral(window.location) ||
     isProtectedPath(url.pathname) ||
     isProtectedPath(window.location.pathname)
     ? null
-    : event;
+    : { ...event, url: url.origin + url.pathname };
 }

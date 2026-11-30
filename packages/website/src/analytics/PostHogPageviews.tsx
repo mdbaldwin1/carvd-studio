@@ -11,7 +11,7 @@ export function PostHogPageviews() {
       return;
     initializeWebsiteAnalytics();
     websiteAnalytics.capture("$pageview", {
-      $current_url: window.location.href,
+      $current_url: window.location.origin + window.location.pathname,
     });
   }, [pathname, search]);
 

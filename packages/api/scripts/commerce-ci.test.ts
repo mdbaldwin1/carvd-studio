@@ -22,3 +22,16 @@ it("gates commerce on disposable PostgreSQL, API e2e and production browser priv
   expect(JSON.stringify(privacy)).toContain("analytics.spec.ts");
   expect(JSON.stringify([api, privacy])).not.toContain("secrets.");
 });
+
+it("documents the recovery gate for both missing and unfulfilled original Stripe intents", () => {
+  const runbook = readFileSync(
+    resolve(__dirname, "../../../docs/runbooks/stripe-commerce-cutover.md"),
+    "utf8",
+  );
+  expect(runbook).toContain("Snapshot before the purchase intent");
+  expect(runbook).toContain(
+    "Snapshot after intent creation but before fulfillment",
+  );
+  expect(runbook).toMatch(/audited reissuance/i);
+  expect(runbook).toMatch(/before enabling Stripe redelivery/i);
+});

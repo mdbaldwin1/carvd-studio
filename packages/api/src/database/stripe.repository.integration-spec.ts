@@ -2,7 +2,7 @@ import { SupportQueries } from "../admin/support-queries";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID, createHmac, createHash } from "node:crypto";
 import { AffiliateRepository } from "./affiliate.repository";
-import { authUsers } from "./schema";
+import { authUsers, stripePurchaseIntents } from "./schema";
 import { CheckoutAttribution } from "./stripe.repository";
 import { Logger } from "@nestjs/common";
 import { sql } from "drizzle-orm";
@@ -267,6 +267,48 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       text: expect.stringMatching(/CARVD1-/i),
     });
     expect((await runCron().expect(200)).body.claimed).toBe(0);
+  });
+  it("rehearses the two restore gaps before releasing signed Stripe redeliveries", async () => {
+    configureMail();
+    await checkout(key()).expect(201);
+    const [beforeFulfillment] = await ctx.db
+      .select()
+      .from(stripePurchaseIntents);
+    const eventId = "evt_" + key();
+    const redeliver = () =>
+      deliver("checkout.session.completed", { id: session.id }, eventId);
+    await redeliver().expect(200);
+    await runCron().expect(200);
+    expect(smtp.sendMail).toHaveBeenCalledTimes(1);
+    const original = (
+      await ctx.db.execute<{ id: string; key_hmac: string }>(
+        sql`select id,key_hmac from licenses`,
+      )
+    ).rows[0]!;
+    // Restore a synthetic database image from before the intent. The provider still has the session.
+    await ctx.reset();
+    await redeliver().expect(503);
+    expect(
+      (
+        await ctx.db.execute(
+          sql`select id from provider_events where provider='stripe'`,
+        )
+      ).rowCount,
+    ).toBe(0);
+    // Recreate the exact saved pre-fulfillment intent. The same signed receipt can issue again.
+    await ctx.db.insert(stripePurchaseIntents).values(beforeFulfillment!);
+    await redeliver().expect(200);
+    const replacement = (
+      await ctx.db.execute<{ id: string; key_hmac: string }>(
+        sql`select id,key_hmac from licenses`,
+      )
+    ).rows[0]!;
+    expect(replacement.id === original.id).toBe(false);
+    expect(replacement.key_hmac === original.key_hmac).toBe(false);
+    expect(
+      (await ctx.db.execute(sql`select status from delivery_outbox`)).rows,
+    ).toEqual([{ status: "pending" }]);
+    expect(smtp.sendMail).toHaveBeenCalledTimes(1);
   });
   it("rolls back the paid grant and receipt if enqueue fails", async () => {
     await checkout(key()).expect(201);

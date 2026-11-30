@@ -262,6 +262,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       customers: 0,
       purchases: 0,
       totalLicenses: 0,
+      recentDeliveryFailures: 0,
+      recentStripePaymentFailures: 0,
+      recentReconciliationFailures: 0,
       activeLicenses: 0,
       revokedLicenses: 0,
       activeDevices: 0,
@@ -293,6 +296,55 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       reservedBatches: 0,
       recordedBatches: 0,
       balances: [],
+    });
+  });
+  it("reports positive approved balances per member without offsetting another member's debt", async () => {
+    for (const amount of [100, -100]) {
+      const id = randomUUID();
+      await s.context.db.execute(
+        sql`insert into auth_users(id,email,name,email_verified,created_at,updated_at) values (${id},${id + "@example.invalid"},'Fixture',true,now(),now())`,
+      );
+      await s.context.db.execute(
+        sql`insert into affiliate_invitations(id,email_hash,version) values (${id},${id},'1')`,
+      );
+      await s.context.db.execute(
+        sql`insert into affiliate_members(id,user_id,version) values (${id},${id},'1')`,
+      );
+      await s.context.db.execute(sql`with entry as (
+        insert into affiliate_entries(affiliate_id,kind,currency,amount,reason,matures_at,source)
+        values (${id},'manual_adjustment','USD',${amount},'sale_correction',now(),'{"category":"manual_adjustment","resource":"fixture"}') returning id
+      ) insert into affiliate_approvals(entry_id) select id from entry`);
+    }
+    expect((await read("summary").expect(200)).body.balances).toMatchObject([
+      {
+        currency: "USD",
+        approvedMinor: "0",
+        dueMinor: "100",
+        dueMembers: "1",
+        reservedMinor: "0",
+      },
+    ]);
+  });
+  it("counts recent commerce failures inside the last 24 hours only", async () => {
+    const db = s.context.db;
+    for (const minutes of [1439, 1441]) {
+      const intent = randomUUID();
+      await db.execute(
+        sql`insert into delivery_outbox(license_id,recipient_hash,status,finished_at) values(${license},repeat('b',64),'failed',now()-make_interval(mins=>${minutes}))`,
+      );
+      await db.execute(
+        sql`insert into stripe_purchase_intents(id,idempotency_hash,request_hash,offer_price,offer_product,site_origin) values(${intent},${intent},${intent},'price','product','https://example.invalid')`,
+      );
+      await db.execute(sql`with receipt as (insert into provider_events(provider,event_fingerprint,event_type,resource_id,payload_sha256,processed_at)
+        values('stripe',${intent},'checkout.session.async_payment_failed','fixture',repeat('a',64),now()-make_interval(mins=>${minutes})) returning id)
+        insert into affiliate_settlement_jobs(receipt_id,intent_id,sale,coupons,refunded,disputed,source,last_attempt_at) select id,${intent},false,'[]',0,false,'{}',now()-make_interval(mins=>${minutes}) from receipt`);
+    }
+    expect((await read("summary").expect(200)).body).toMatchObject({
+      recentDeliveryFailures: 1,
+      recentStripePaymentFailures: 1,
+      recentReconciliationFailures: 1,
+      deliveryFailed: 2,
+      reconciliationRetried: 2,
     });
   });
   it("aggregates a large queue and exact separate currency balances without private identifiers", async () => {

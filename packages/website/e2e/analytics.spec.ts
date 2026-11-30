@@ -8,15 +8,16 @@ test.use({
 
 type CapturedEvent = { event: string; properties: Record<string, unknown> };
 
+function decodedPayload(payload: Buffer): string {
+  if (payload[0] === 0x1f && payload[1] === 0x8b) payload = gunzipSync(payload);
+  const body = payload.toString("utf8");
+  const encoded = new URLSearchParams(body).get("data");
+  return encoded ? Buffer.from(encoded, "base64").toString("utf8") : body;
+}
+
 function capturedEvents(payloads: Buffer[]): CapturedEvent[] {
   return payloads.flatMap((payload) => {
-    if (payload[0] === 0x1f && payload[1] === 0x8b)
-      payload = gunzipSync(payload);
-    const body = payload.toString("utf8");
-    const encoded = new URLSearchParams(body).get("data");
-    const decoded = encoded
-      ? Buffer.from(encoded, "base64").toString("utf8")
-      : body;
+    const decoded = decodedPayload(payload);
     try {
       const parsed = JSON.parse(decoded) as
         | CapturedEvent
@@ -91,7 +92,10 @@ test.describe("explicit website analytics", () => {
       route.fulfill({ status: 200, body: "checkout" }),
     );
 
-    await page.goto("/");
+    const marker = "private-query-marker";
+    await page.goto(
+      "/?utm_source=" + marker + "&order=" + marker + "#" + marker,
+    );
     expect(await page.evaluate(() => navigator.webdriver)).toBe(false);
     await page
       .getByLabel("Main navigation")
@@ -145,6 +149,16 @@ test.describe("explicit website analytics", () => {
         event === "$pageview" &&
         String(properties.$current_url).endsWith("/features"),
     );
+    // Inspect every decoded POST, including non-event SDK requests.
+    expect(
+      payloads.every((payload) => !decodedPayload(payload).includes(marker)),
+    ).toBe(true);
+    expect(
+      events.some(
+        ({ properties }) =>
+          properties.$current_url === "http://localhost:4173/",
+      ),
+    ).toBe(true);
     expect(pageview).toBeDefined();
     expect(new URL(String(pageview?.properties.$current_url)).pathname).toBe(
       "/features",

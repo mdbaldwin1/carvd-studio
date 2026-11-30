@@ -4,6 +4,20 @@ import { money } from "../../api/affiliates";
 
 const sections = [
   [
+    "Commerce failures in the last 24 hours",
+    [
+      ["recentDeliveryFailures", "Terminal delivery failures"],
+      [
+        "recentStripePaymentFailures",
+        "Stripe asynchronous payment failure receipts",
+      ],
+      [
+        "recentReconciliationFailures",
+        "Settlement observations marked for retry",
+      ],
+    ],
+  ],
+  [
     "Licensing and recovery",
     [
       ["customers", "Customers"],
@@ -66,6 +80,8 @@ interface CurrencyBalance {
   pendingMinor: string;
   approvedMinor: string;
   reservedMinor: string;
+  dueMinor: string;
+  dueMembers: string;
   paidMinor: string;
 }
 type Measure = (typeof sections)[number][1][number][0];
@@ -143,7 +159,9 @@ export default function AdminDashboardPage() {
             {summary.balances?.length ? (
               <>
                 <p>
-                  Approved balances include reserved entries until the external
+                  Due is the sum of positive approved balances after each
+                  member’s reservations. A member’s debt affects only their own
+                  balance. Net approved includes reserves until the external
                   payment is recorded.
                 </p>
                 <div className="overflow-x-auto">
@@ -156,9 +174,11 @@ export default function AdminDashboardPage() {
                         {[
                           "Currency",
                           "Pending",
-                          "Approved",
+                          "Net approved",
+                          "Due",
                           "Reserved",
                           "Paid",
+                          "Members due",
                         ].map((label) => (
                           <th key={label} scope="col">
                             {label}
@@ -174,18 +194,24 @@ export default function AdminDashboardPage() {
                             [
                               "pendingMinor",
                               "approvedMinor",
+                              "dueMinor",
                               "reservedMinor",
                               "paidMinor",
                             ] as const
                           ).map((field) => (
                             <td className="px-3" key={field}>
-                              {money(
-                                balance[field],
-                                balance.currency,
-                                balance.minorUnitDigits,
-                              )}
+                              {balance[field] == null
+                                ? "Unavailable"
+                                : money(
+                                    balance[field],
+                                    balance.currency,
+                                    balance.minorUnitDigits,
+                                  )}
                             </td>
                           ))}
+                          <td className="px-3">
+                            {balance.dueMembers ?? "Unavailable"}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

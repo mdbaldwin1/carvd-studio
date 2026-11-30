@@ -280,6 +280,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             pendingMinor: "0",
             approvedMinor: "55",
             reservedMinor: "55",
+            dueMinor: "0",
+            dueMembers: "0",
             paidMinor: "0",
           },
         ]),
@@ -333,6 +335,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             approvedMinor: "0",
             reservedMinor: "0",
             paidMinor: "55",
+            dueMinor: "0",
+            dueMembers: "0",
           },
         ]),
       });
