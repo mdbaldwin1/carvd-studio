@@ -207,7 +207,7 @@ Lock the license row with `SELECT ... FOR UPDATE` inside a transaction before co
 
 - [ ] **Step 5: Run migrations against the disposable test database and execute integration tests**
 
-Run: `npm run db:migrate --workspace=@carvd/api -- --database "$TEST_DATABASE_URL" && npm run test:integration --workspace=@carvd/api`
+Run against a fresh loopback cluster using the test WebSocket helper: `npm run db:migrate --workspace=@carvd/api -- --database-env TEST_DATABASE_URL && npm run test:integration --workspace=@carvd/api`. Supply the target credential only through protected environment input; for vanilla PostgreSQL without that proxy, apply committed SQL with `psql` and libpq environment variables as described in the API README.
 
 Expected: repository tests PASS, including the concurrent-final-slot test.
 

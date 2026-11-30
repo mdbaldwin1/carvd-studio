@@ -5,30 +5,33 @@ import { resolve } from "node:path";
 
 export function parseDatabaseArgument(
   args: string[],
-  testMode = false,
+  env: Record<string, string | undefined> = process.env,
 ): string {
-  if (args.length !== 2 || args[0] !== "--database" || !args[1])
-    throw new Error("--database is required");
+  if (
+    args.length !== 2 ||
+    args[0] !== "--database-env" ||
+    !["DATABASE_URL", "TEST_DATABASE_URL"].includes(args[1] ?? "")
+  )
+    throw new Error("--database-env is required");
+  const url = env[args[1]!];
+  if (!url) throw new Error("Database environment variable required");
   let target: URL;
   try {
-    target = new URL(args[1]);
+    target = new URL(url);
   } catch {
     throw new Error("Invalid database URL");
   }
   if (!["postgres:", "postgresql:"].includes(target.protocol))
     throw new Error("Invalid database URL");
   if (
-    testMode &&
+    (args[1] === "TEST_DATABASE_URL" || Boolean(env.TEST_DATABASE_URL)) &&
     (target.hostname !== "127.0.0.1" || !target.pathname.endsWith("_test"))
   )
     throw new Error("Disposable loopback test database required");
-  return args[1];
+  return url;
 }
 async function main() {
-  const url = parseDatabaseArgument(
-    process.argv.slice(2),
-    Boolean(process.env.TEST_DATABASE_URL),
-  );
+  const url = parseDatabaseArgument(process.argv.slice(2), process.env);
   const pool = new Pool({ connectionString: url });
   try {
     await migrate(drizzle(pool), {

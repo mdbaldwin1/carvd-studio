@@ -11,6 +11,7 @@ import { LicensingService } from "../../src/licensing/licensing.service";
 import { createApp } from "../../src/main";
 import type { LegacyLicenseManifest } from "../../src/database/contracts";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 async function main() {
   const context = await integrationContext();
@@ -55,17 +56,65 @@ async function main() {
   const modes = new Map<string, string>();
   const requests = new Map<string, number>();
   const syntheticKeys = new Set(manifest.licenses.map((row) => row.key));
+  const keySources = new Map(manifest.licenses.map((row) => [row.key, row.id]));
+  const reports = new Map<
+    string,
+    { dryRun: unknown; apply: unknown; replay: unknown; dryRunWrites: number }
+  >();
   app.use("/v1/__fixture", async (req: Request, res: Response) => {
-    const { action, key, mode } = req.body;
+    const { action, key, mode, allocation } = req.body;
+    if (action === "allocate") {
+      const scope = randomUUID();
+      const source = globalThis.structuredClone(manifest);
+      const keys: Record<string, string> = {};
+      for (const customer of source.customers)
+        customer.id = `${scope}-${customer.id}`;
+      for (const order of source.orders) {
+        order.id = `${scope}-${order.id}`;
+        order.customerId = `${scope}-${order.customerId}`;
+      }
+      for (const license of source.licenses) {
+        const original = license.key;
+        license.id = `${scope}-${license.id}`;
+        license.orderId = `${scope}-${license.orderId}`;
+        license.key = `SYNTHETIC-${scope}-${original}`;
+        keys[original] = license.key;
+        syntheticKeys.add(license.key);
+        keySources.set(license.key, license.id);
+      }
+      for (const instance of source.instances) {
+        instance.id = `${scope}-${instance.id}`;
+        instance.licenseId = `${scope}-${instance.licenseId}`;
+      }
+      const dryRun = await importer.import(source, "dry-run", true);
+      const rows = await context.db.execute(
+        sql`select count(*)::int as count from licenses where source_license_id like ${`${scope}-%`}`,
+      );
+      const dryRunWrites = Number(rows.rows[0]!.count);
+      assert.equal(dryRunWrites, 0);
+      const apply = await importer.import(source, "apply", true);
+      const replay = await importer.import(source, "apply", true);
+      assert.equal(apply.ok, true);
+      assert.equal(replay.inserted.licenses, 0);
+      assert.equal(replay.inserted.activations, 0);
+      reports.set(scope, { dryRun, apply, replay, dryRunWrites });
+      return res.json({
+        allocation: scope,
+        keys,
+        legacyInstanceId: source.instances[0]!.id,
+      });
+    }
     if (action === "report")
-      return res.json({ dryRun, apply, replay, dryRunWrites });
+      return res.json(
+        reports.get(allocation) ?? { dryRun, apply, replay, dryRunWrites },
+      );
     if (!syntheticKeys.has(key))
       return res.status(400).json({ error: "synthetic key required" });
     if (action === "count") return res.json({ count: requests.get(key) ?? 0 });
     if (action === "mode" && ["online", "offline", "revoked"].includes(mode)) {
       modes.set(key, mode);
       if (mode === "revoked") {
-        const sourceId = manifest.licenses.find((row) => row.key === key)!.id;
+        const sourceId = keySources.get(key)!;
         await context.db.execute(
           sql`update licenses set status = 'revoked' where source_license_id = ${sourceId}`,
         );

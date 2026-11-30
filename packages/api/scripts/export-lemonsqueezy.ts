@@ -90,6 +90,8 @@ export async function exportLemonSqueezyManifest(
   client: LemonSqueezyAdminClient,
 ): Promise<LegacyLicenseManifestV1> {
   try {
+    // A conservative observation watermark, independent of license updated_at.
+    const capturedAt = new Date().toISOString();
     const keys = await list(client, "license-keys");
     const instances = await list(client, "license-key-instances");
     const manifest: LegacyLicenseManifestV1 = {
@@ -140,8 +142,9 @@ export async function exportLemonSqueezyManifest(
       )
         invalid();
       if (
-        !["paid", "refunded"].includes(string(oa.status)) ||
-        typeof oa.refunded !== "boolean"
+        !["paid", "partial_refund", "refunded"].includes(string(oa.status)) ||
+        typeof oa.refunded !== "boolean" ||
+        (oa.status === "partial_refund" && oa.refunded)
       )
         invalid();
       const normalizedOrder: LegacyLicenseManifestV1["orders"][number] = {
@@ -151,7 +154,10 @@ export async function exportLemonSqueezyManifest(
         variantId: id(ia.variant_id),
         status: oa.refunded || oa.status === "refunded" ? "refunded" : "paid",
         purchasedAt: string(oa.created_at),
-        refundedAt: oa.refunded_at === null ? null : string(oa.refunded_at),
+        refundedAt:
+          oa.refunded || oa.status === "refunded"
+            ? string(oa.refunded_at)
+            : null,
       };
       const existingOrder = manifest.orders.find((row) => row.id === order.id);
       // The v1 persistence contract represents one mapped product/variant per order.
@@ -221,6 +227,11 @@ export async function exportLemonSqueezyManifest(
       "instances",
     ] as const)
       manifest[name].sort((a, b) => a.id.localeCompare(b.id));
+    manifest.instanceSnapshot = {
+      source: "provider-export",
+      capturedAt,
+      completeLicenseIds: manifest.licenses.map((row) => row.id),
+    };
     return validateLegacyManifest(manifest);
   } catch {
     return invalid();

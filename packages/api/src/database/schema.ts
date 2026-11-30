@@ -134,6 +134,11 @@ export const licenses = pgTable(
       mode: "string",
       precision: 6,
     }),
+    sourceInstancesUpdatedAt: timestamp("source_instances_updated_at", {
+      withTimezone: true,
+      mode: "string",
+      precision: 6,
+    }),
     migrationReplacementUsedAt: time("migration_replacement_used_at"),
     createdAt: time("created_at").notNull().defaultNow(),
     updatedAt: time("updated_at").notNull().defaultNow(),

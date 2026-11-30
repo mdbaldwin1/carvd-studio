@@ -20,6 +20,70 @@ function client(pages = sourcePages()) {
   };
 }
 describe("Lemon Squeezy extraction", () => {
+  it("preserves access for documented partial_refund history and marks a complete scoped export", async () => {
+    const pages = sourcePages();
+    const order = (
+      pages["/v1/orders/401"] as {
+        data: { attributes: Record<string, unknown> };
+      }
+    ).data.attributes;
+    Object.assign(order, {
+      status: "partial_refund",
+      refunded: false,
+      refunded_at: "2026-02-01T00:00:00Z",
+    });
+    const result = await exportLemonSqueezyManifest(client(pages));
+    expect(result.orders[0]).toMatchObject({
+      status: "paid",
+      refundedAt: null,
+    });
+    expect(result.licenses[0]!.status).toBe("active");
+    expect(result).toMatchObject({
+      instanceSnapshot: {
+        source: "provider-export",
+        completeLicenseIds: ["501", "502"],
+        capturedAt: expect.any(String),
+      },
+    });
+  });
+  it("keeps full-refund history revoked", async () => {
+    const pages = sourcePages();
+    Object.assign(
+      (
+        pages["/v1/orders/401"] as {
+          data: { attributes: Record<string, unknown> };
+        }
+      ).data.attributes,
+      {
+        status: "refunded",
+        refunded: true,
+        refunded_at: "2026-02-01T00:00:00Z",
+      },
+    );
+    expect(
+      (await exportLemonSqueezyManifest(client(pages))).orders[0],
+    ).toMatchObject({ status: "refunded", refundedAt: "2026-02-01T00:00:00Z" });
+  });
+  it.each([
+    new TypeError("private transport details"),
+    new TypeError("fetch failed", { cause: new Error("unexpected redirect") }),
+  ])("does not retry permanent fetch failures", async (failure) => {
+    let attempts = 0;
+    const http = new HttpLemonSqueezyAdminClient(
+      "synthetic-token",
+      mappings,
+      true,
+      async () => {
+        attempts++;
+        throw failure;
+      },
+      async () => {},
+    );
+    await expect(http.get("/v1/license-keys")).rejects.toThrow(
+      "lemonsqueezy_request_failed",
+    );
+    expect(attempts).toBe(1);
+  });
   it("exports the authoritative license update version at provider precision", async () => {
     const pages = sourcePages();
     (
@@ -190,7 +254,11 @@ describe("Lemon Squeezy extraction", () => {
         async () => {
           attempts++;
           throw kind === "transient"
-            ? new TypeError("synthetic-token")
+            ? new TypeError("synthetic-token", {
+                cause: Object.assign(new Error("private network details"), {
+                  code: "ECONNRESET",
+                }),
+              })
             : new Error("synthetic-token");
         },
         async () => {},

@@ -36,6 +36,12 @@ export interface CommerceLicenseSnapshot {
   version: 1;
   provider: "lemonsqueezy" | "stripe" | "manual";
   testMode: boolean;
+  // Omission means partial: never infer deletion from webhook/legacy snapshots.
+  instanceSnapshot?: {
+    source: "provider-export";
+    capturedAt: string;
+    completeLicenseIds: string[];
+  };
   customers: { id: string; email: string; displayName: string }[];
   mappings: {
     productId: string;

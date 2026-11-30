@@ -8,6 +8,13 @@
       "when": 1794855925181,
       "tag": "0000_license_entitlements",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794860000000,
+      "tag": "0001_instance_snapshots",
+      "breakpoints": true
     }
   ]
 }

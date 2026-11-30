@@ -2,6 +2,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 
+let allocation: string | undefined;
+let keys: Record<string, string> = {};
+let legacyInstanceId: string;
+
+// Each Playwright attempt (including retries/repeats and parallel workers) gets
+// independent provider identities, activation history, modes, and counters.
+export async function allocateLicenseFixture(): Promise<void> {
+  const result = await licenseFixture({ action: 'allocate' });
+  allocation = result.allocation;
+  keys = result.keys;
+  legacyInstanceId = result.legacyInstanceId;
+}
+export function fixtureKey(name: string): string {
+  if (!keys[name]) throw new Error('License fixture allocation required');
+  return keys[name];
+}
+export function fixtureLegacyInstance(): string {
+  if (!legacyInstanceId) throw new Error('License fixture allocation required');
+  return legacyInstanceId;
+}
 export async function licenseFixture(command: Record<string, string>): Promise<Record<string, any>> {
   if (!process.env.CARVD_E2E_LICENSE_URL || !process.env.NODE_EXTRA_CA_CERTS)
     throw new Error('Run licensing E2E through npm run test:e2e (local HTTPS fixture required)');
@@ -25,7 +45,7 @@ export async function licenseFixture(command: Record<string, string>): Promise<R
       }
     );
     request.on('error', reject);
-    request.end(JSON.stringify(command));
+    request.end(JSON.stringify({ ...command, allocation }));
   });
 }
 export function readLicenseProfile(directory: string): Record<string, any> {

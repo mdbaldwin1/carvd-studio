@@ -20,6 +20,272 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it("imports complete instances at an unchanged license version after a partial bridge snapshot", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      source.instances.push({
+        id: "late-instance",
+        licenseId: "license-1",
+        deviceName: "Provider device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      source.instanceSnapshot = {
+        source: "provider-export",
+        capturedAt: "2026-03-01T00:00:00Z",
+        completeLicenseIds: ["license-1"],
+      };
+      expect(
+        await context.commerce.applyLegacyManifest(source, "apply"),
+      ).toMatchObject({
+        ok: true,
+        inserted: { activations: 1 },
+        skipped: { licenses: 1 },
+      });
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as count from activations where deactivated_at is null`,
+          )
+        ).rows,
+      ).toEqual([{ count: 1 }]);
+      expect(
+        await context.commerce.applyLegacyManifest(source, "apply"),
+      ).toMatchObject({
+        inserted: { activations: 0 },
+        updated: { activations: 0 },
+      });
+    });
+    it("reconciles a newly fully refunded order independently of an unchanged license version", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
+      await context.commerce.applyLegacyManifest(source, "apply");
+      source.orders[0]!.status = "refunded";
+      source.orders[0]!.refundedAt = "2026-03-01T00:00:00Z";
+      expect(
+        await context.commerce.applyLegacyManifest(source, "dry-run"),
+      ).toMatchObject({
+        updated: { purchases: 1, entitlements: 1, licenses: 1 },
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "revoked" }]);
+      expect(
+        (await context.db.execute(sql`select status from entitlements`)).rows,
+      ).toEqual([{ status: "revoked" }]);
+      source.orders[0]!.status = "paid";
+      source.orders[0]!.refundedAt = null;
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (await context.db.execute(sql`select status from purchases`)).rows,
+      ).toEqual([{ status: "refunded" }]);
+    });
+    it("counts a late-arriving instance by license and legacy identity after Carvd has migrated it", async () => {
+      const source = manifest();
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.licenses.activateInstallation({
+        keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+        deviceIdHash: "a".repeat(64),
+        deviceName: "Carvd migrated device",
+        legacyInstanceId: "late-instance",
+        at: new Date("2026-02-01T00:00:00Z"),
+      });
+      source.instances.push({
+        id: "late-instance",
+        licenseId: "license-1",
+        deviceName: "Provider device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      for (const mode of ["dry-run", "apply", "apply"] as const)
+        expect(
+          await context.commerce.applyLegacyManifest(source, mode),
+        ).toMatchObject({
+          ok: true,
+          inserted: { activations: 0 },
+          skipped: { activations: 1 },
+        });
+      expect(
+        (
+          await context.db.execute(
+            sql`select device_name, count(*)::int as count from activations group by device_name`,
+          )
+        ).rows,
+      ).toEqual([{ device_name: "Carvd migrated device", count: 1 }]);
+    });
+    it("removes only missing provider instances in a complete scope, preserves Carvd history, and releases slots", async () => {
+      const source = manifest();
+      source.licenses[0]!.activationLimit = 3;
+      source.licenses.push({
+        ...source.licenses[0]!,
+        id: "license-2",
+        key: "Second-Key",
+      });
+      for (const [id, licenseId] of [
+        ["removed", "license-1"],
+        ["migrated", "license-1"],
+        ["other-scope", "license-2"],
+      ])
+        source.instances.push({
+          id: id!,
+          licenseId: licenseId!,
+          deviceName: "Provider device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: null,
+        });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      const activate = (deviceIdHash: string, legacyInstanceId?: string) =>
+        context.licenses.activateInstallation({
+          keyHmac: licenseKeyHmac("Test-Key", "synthetic-key-pepper"),
+          deviceIdHash,
+          deviceName: "Carvd device",
+          legacyInstanceId,
+          at: new Date("2026-02-01T00:00:00Z"),
+        });
+      await activate("a".repeat(64), "migrated");
+      await activate("b".repeat(64));
+      const complete = globalThis.structuredClone(source);
+      complete.instances = [];
+      complete.instanceSnapshot = {
+        source: "provider-export",
+        capturedAt: "2026-03-01T00:00:00Z",
+        completeLicenseIds: ["license-1"],
+      };
+      // An omitted scope remains partial and cannot release occupied slots.
+      await context.commerce.applyLegacyManifest(
+        { ...complete, instanceSnapshot: undefined },
+        "apply",
+      );
+      await expect(activate("c".repeat(64))).rejects.toMatchObject({
+        code: "activation_limit_reached",
+      });
+      expect(
+        await context.commerce.applyLegacyManifest(complete, "dry-run"),
+      ).toMatchObject({ updated: { activations: 1 } });
+      await context.commerce.applyLegacyManifest(complete, "apply");
+      await expect(activate("c".repeat(64))).resolves.toMatchObject({
+        entitlements: ["desktop_v1"],
+      });
+      expect(
+        (
+          await context.db.execute(
+            sql`select legacy_instance_id, deactivated_at is null as active from activations where legacy_instance_id is not null order by legacy_instance_id`,
+          )
+        ).rows,
+      ).toEqual([
+        { legacy_instance_id: "migrated", active: true },
+        { legacy_instance_id: "other-scope", active: true },
+        { legacy_instance_id: "removed", active: false },
+      ]);
+      source.instanceSnapshot = {
+        source: "provider-export",
+        capturedAt: "2026-02-28T00:00:00Z",
+        completeLicenseIds: ["license-1"],
+      };
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (
+          await context.db.execute(
+            sql`select deactivated_at is null as active from activations where legacy_instance_id = 'removed'`,
+          )
+        ).rows,
+      ).toEqual([{ active: false }]);
+      expect(
+        await context.commerce.applyLegacyManifest(complete, "apply"),
+      ).toMatchObject({
+        inserted: { activations: 0 },
+        updated: { activations: 0 },
+      });
+    });
+    it("rejects oversized activation limits at the direct repository dry-run boundary", async () => {
+      const source = manifest();
+      source.licenses[0]!.activationLimit = 2147483648;
+      expect(
+        await context.commerce.applyLegacyManifest(source, "dry-run"),
+      ).toMatchObject({
+        ok: false,
+        conflicts: [{ code: "invalid_manifest", recordId: "license-1" }],
+      });
+    });
+    it("rejects complete-instance claims at the webhook boundary without committing an event marker", async () => {
+      const source = manifest();
+      source.instanceSnapshot = {
+        source: "provider-export",
+        capturedAt: "2026-03-01T00:00:00Z",
+        completeLicenseIds: ["license-1"],
+      };
+      await expect(
+        context.commerce.applyProviderEvent({
+          provider: "lemonsqueezy",
+          eventFingerprint: "invalid-complete-webhook",
+          eventType: "license_key_updated",
+          resourceId: "license-1",
+          payloadSha256: "a".repeat(64),
+          receivedAt: new Date(),
+          mutation: { type: "upsert", manifest: source },
+        }),
+      ).rejects.toThrow("webhook_snapshot_must_be_partial");
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as count from provider_events`,
+          )
+        ).rows,
+      ).toEqual([{ count: 0 }]);
+    });
+    it("does not let an unversioned partial snapshot resurrect an instance deleted by a complete export", async () => {
+      const source = manifest();
+      source.instances.push({
+        id: "removed",
+        licenseId: "license-1",
+        deviceName: "Provider",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.commerce.applyLegacyManifest(
+        {
+          ...source,
+          instances: [],
+          instanceSnapshot: {
+            source: "provider-export",
+            capturedAt: "2026-03-01T00:00:00Z",
+            completeLicenseIds: ["license-1"],
+          },
+        },
+        "apply",
+      );
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (
+          await context.db.execute(
+            sql`select deactivated_at is null as active from activations`,
+          )
+        ).rows,
+      ).toEqual([{ active: false }]);
+    });
+    it("revokes every sibling when an independently refunded order snapshot includes only one license", async () => {
+      const source = manifest();
+      source.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
+      source.licenses.push({
+        ...source.licenses[0]!,
+        id: "license-2",
+        key: "Second-Key",
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      source.licenses.pop();
+      source.orders[0]!.status = "refunded";
+      source.orders[0]!.refundedAt = "2026-03-01T00:00:00Z";
+      expect(
+        await context.commerce.applyLegacyManifest(source, "dry-run"),
+      ).toMatchObject({ updated: { licenses: 2 } });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        (await context.db.execute(sql`select status from licenses`)).rows,
+      ).toEqual([{ status: "revoked" }, { status: "revoked" }]);
+    });
     it.each(["new", "updated"])(
       "reconciles a %s sibling when another license on the order is unchanged",
       async (kind) => {
@@ -190,7 +456,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         }),
       ).rejects.toMatchObject({ code: "entitlement_inactive" });
     });
-    it("skips an older provider snapshot atomically while committing its event marker", async () => {
+    it("preserves stale license fields while independently accepting a terminal order refund and event marker", async () => {
       const newer = manifest();
       Object.assign(newer.licenses[0]!, {
         sourceUpdatedAt: "2026-02-01T00:00:00.000002Z",
@@ -230,13 +496,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             sql`select status, activation_limit from licenses`,
           )
         ).rows,
-      ).toEqual([{ status: "disabled", activation_limit: 1 }]);
+      ).toEqual([{ status: "revoked", activation_limit: 1 }]);
       expect(
         (await context.db.execute(sql`select status from purchases`)).rows,
-      ).toEqual([{ status: "paid" }]);
+      ).toEqual([{ status: "refunded" }]);
       expect(
         (await context.db.execute(sql`select status from entitlements`)).rows,
-      ).toEqual([{ status: "active" }]);
+      ).toEqual([{ status: "revoked" }]);
       expect(
         (await context.db.execute(sql`select display_name from customers`))
           .rows,

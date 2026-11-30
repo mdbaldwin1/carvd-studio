@@ -17,6 +17,50 @@ const fixture = () =>
   );
 
 describe("normalized legacy manifest", () => {
+  it("accepts an explicit complete export scope and rejects invalid or foreign scope IDs", () => {
+    const source = fixture();
+    source.instanceSnapshot = {
+      source: "provider-export",
+      capturedAt: "2026-02-01T00:00:00Z",
+      completeLicenseIds: ["501"],
+    };
+    expect(validateLegacyManifest(source)).toHaveProperty(
+      "instanceSnapshot",
+      source.instanceSnapshot,
+    );
+    for (const scope of [["missing"], ["501", "501"]]) {
+      source.instanceSnapshot.completeLicenseIds = scope;
+      expect(() => validateLegacyManifest(source)).toThrow(
+        ManifestValidationError,
+      );
+    }
+  });
+  it.each([0, -1, 1.5, 2147483648, Number.MAX_SAFE_INTEGER])(
+    "rejects activation limit %s before dry-run persistence",
+    (limit) => {
+      const source = fixture();
+      source.licenses[0].activationLimit = limit;
+      expect(() => validateLegacyManifest(source)).toThrow(
+        ManifestValidationError,
+      );
+    },
+  );
+  it("accepts the PostgreSQL integer upper bound", () => {
+    const source = fixture();
+    source.licenses[0].activationLimit = 2147483647;
+    expect(validateLegacyManifest(source).licenses[0]!.activationLimit).toBe(
+      2147483647,
+    );
+  });
+  it("normalizes partial refunds while preserving perpetual access", () => {
+    const source = fixture();
+    source.orders[0].status = "partial_refund";
+    source.orders[0].refundedAt = "2026-02-01T00:00:00Z";
+    expect(validateLegacyManifest(source).orders[0]).toMatchObject({
+      status: "paid",
+      refundedAt: null,
+    });
+  });
   it("accepts optional provider update timestamps without losing microseconds", () => {
     const source = fixture();
     source.licenses[0].sourceUpdatedAt = "2026-02-01T00:00:00.123456Z";

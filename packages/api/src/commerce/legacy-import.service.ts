@@ -52,7 +52,13 @@ export function validateLegacyManifest(
   ] as const;
   if (
     !object(value) ||
-    !fields(value, ["version", "provider", "testMode", ...collections]) ||
+    !fields(value, [
+      "version",
+      "provider",
+      "testMode",
+      ...collections,
+      ...(Object.hasOwn(value, "instanceSnapshot") ? ["instanceSnapshot"] : []),
+    ]) ||
     value.version !== 1 ||
     value.provider !== "lemonsqueezy" ||
     typeof value.testMode !== "boolean"
@@ -110,6 +116,22 @@ export function validateLegacyManifest(
     }
   }
   const manifest = globalThis.structuredClone(value) as LegacyLicenseManifestV1;
+  if (manifest.instanceSnapshot !== undefined) {
+    const snapshot = manifest.instanceSnapshot;
+    if (
+      !object(snapshot) ||
+      !fields(snapshot, ["source", "capturedAt", "completeLicenseIds"]) ||
+      snapshot.source !== "provider-export" ||
+      !timestamp(snapshot.capturedAt) ||
+      !Array.isArray(snapshot.completeLicenseIds) ||
+      new Set(snapshot.completeLicenseIds).size !==
+        snapshot.completeLicenseIds.length ||
+      snapshot.completeLicenseIds.some(
+        (id) => !manifest.licenses.some((license) => license.id === id),
+      )
+    )
+      fail("invalid_manifest");
+  }
   const date = (value: unknown, id: string, nullable = false) => {
     if (!(nullable && value === null) && !timestamp(value))
       fail("invalid_date", id);
@@ -134,6 +156,10 @@ export function validateLegacyManifest(
     mappings.add(JSON.stringify([row.productId, row.variantId]));
   }
   for (const row of manifest.orders) {
+    if ((row.status as string) === "partial_refund") {
+      row.status = "paid";
+      row.refundedAt = null;
+    }
     if (!manifest.customers.some((customer) => customer.id === row.customerId))
       fail("missing_association", row.id);
     if (!mappings.has(JSON.stringify([row.productId, row.variantId])))
@@ -150,6 +176,7 @@ export function validateLegacyManifest(
     if (
       !Number.isInteger(row.activationLimit) ||
       row.activationLimit < 1 ||
+      row.activationLimit > 2147483647 ||
       !["active", "disabled", "revoked"].includes(row.status)
     )
       fail("invalid_manifest", row.id);

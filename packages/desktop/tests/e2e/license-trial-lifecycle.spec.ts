@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { licenseFixture, seedLegacyProfile, readLicenseProfile } from './helpers/license-fixture';
+import {
+  allocateLicenseFixture,
+  fixtureKey,
+  fixtureLegacyInstance,
+  licenseFixture,
+  seedLegacyProfile,
+  readLicenseProfile
+} from './helpers/license-fixture';
 import {
   closeElectronApp,
   createBlankProject,
@@ -15,7 +22,11 @@ import {
   type RunningElectronApp
 } from './helpers/electron-app';
 
-const DEV_LICENSE_KEY = 'SYNTHETIC-ui';
+let DEV_LICENSE_KEY: string;
+test.beforeEach(async () => {
+  await allocateLicenseFixture();
+  DEV_LICENSE_KEY = fixtureKey('SYNTHETIC-ui');
+});
 
 test.describe('trial and license lifecycle', () => {
   let running: RunningElectronApp;
@@ -151,8 +162,8 @@ test.describe('legacy migration through the real local API', () => {
       replay: { ok: true, inserted: { licenses: 0, activations: 0 } },
       dryRunWrites: 0
     });
-    const key = 'SYNTHETIC-Case-Key';
-    seedLegacyProfile(directory, key, 'synthetic-provider-instance');
+    const key = fixtureKey('SYNTHETIC-Case-Key');
+    seedLegacyProfile(directory, key, fixtureLegacyInstance());
     running = await launchElectronApp({ userDataDir: directory });
     await expectLicenseMode(running.window, 'licensed');
     const migrated = readLicenseProfile(directory);
@@ -174,7 +185,7 @@ test.describe('legacy migration through the real local API', () => {
   });
 
   test('outage preserves a paid migration cache; authoritative rejection permanently removes fallback', async () => {
-    const key = 'SYNTHETIC-pending';
+    const key = fixtureKey('SYNTHETIC-pending');
     seedLegacyProfile(directory, key);
     await licenseFixture({ action: 'mode', key, mode: 'offline' });
     running = await launchElectronApp({ userDataDir: directory });
@@ -195,7 +206,7 @@ test.describe('legacy migration through the real local API', () => {
 
   for (const mutation of ['wrong-device', 'tamper'] as const) {
     test(`${mutation} certificate cannot authorize an offline relaunch or restore legacy fallback`, async () => {
-      const key = `SYNTHETIC-${mutation}`;
+      const key = fixtureKey(`SYNTHETIC-${mutation}`);
       seedLegacyProfile(directory, key);
       running = await launchElectronApp({ userDataDir: directory });
       await expectLicenseMode(running.window, 'licensed');
@@ -219,7 +230,7 @@ test.describe('legacy migration through the real local API', () => {
   }
 
   test('an occupied activation slot refuses a new installation and a new key cannot use outage fallback', async () => {
-    const key = 'SYNTHETIC-limit';
+    const key = fixtureKey('SYNTHETIC-limit');
     await licenseFixture({ action: 'occupy', key });
     seedLegacyProfile(directory);
     running = await launchElectronApp({ userDataDir: directory });
@@ -232,6 +243,20 @@ test.describe('legacy migration through the real local API', () => {
     const unavailable = await running.window.evaluate((value) => window.electronAPI.activateLicense(value), key);
     expect(unavailable.valid).toBe(false);
     expect(readLicenseProfile(directory).license_migration_pending).toBeUndefined();
+  });
+  test('a new attempt receives fresh online licenses, counters, and activation allowance', async () => {
+    const oldKey = fixtureKey('SYNTHETIC-pending');
+    await licenseFixture({ action: 'occupy', key: oldKey });
+    await licenseFixture({ action: 'mode', key: oldKey, mode: 'revoked' });
+    await licenseFixture({ action: 'mode', key: oldKey, mode: 'offline' });
+    await allocateLicenseFixture();
+    const key = fixtureKey('SYNTHETIC-pending');
+    expect(key).not.toBe(oldKey);
+    expect(await licenseFixture({ action: 'count', key })).toEqual({ count: 0 });
+    seedLegacyProfile(directory, key);
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'licensed');
+    expect(readLicenseProfile(directory).license_certificate).toEqual(expect.any(String));
   });
 });
 

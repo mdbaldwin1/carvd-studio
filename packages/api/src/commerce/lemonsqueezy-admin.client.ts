@@ -47,7 +47,18 @@ export class HttpLemonSqueezyAdminClient implements LemonSqueezyAdminClient {
       } catch (error) {
         if (
           attempt < 2 &&
-          (error instanceof TypeError ||
+          ((error instanceof TypeError &&
+            error.cause instanceof Error &&
+            "code" in error.cause &&
+            [
+              "ECONNRESET",
+              "ECONNREFUSED",
+              "EAI_AGAIN",
+              "ETIMEDOUT",
+              "UND_ERR_CONNECT_TIMEOUT",
+              "UND_ERR_HEADERS_TIMEOUT",
+              "UND_ERR_SOCKET",
+            ].includes(String(error.cause.code))) ||
             (error instanceof Error && error.name === "TimeoutError"))
         ) {
           await this.pause(250 * 2 ** attempt);

@@ -43,10 +43,10 @@ Set `CARVD_DEPLOYMENT_ENV=preview` and `LEGACY_TEST_MODE=true` for an isolated p
 Commit generated SQL migrations. Against a selected remote development/preview database (never a test suite target):
 
 ```sh
-npm run db:migrate --workspace=@carvd/api -- --database "$DATABASE_URL"
+npm run db:migrate --workspace=@carvd/api -- --database-env DATABASE_URL
 ```
 
-The migrator uses Neon's WebSocket/TLS connection. A vanilla loopback PostgreSQL server needs the test WebSocket helper; passing its URL directly to this command does not install a proxy. `TEST_DATABASE_URL` additionally makes the migration argument parser require a disposable loopback `_test` target; unset it for reviewed remote migrations.
+Load `DATABASE_URL` through protected environment input; credentials never belong in arguments, shell history, or npm banners. Only `DATABASE_URL` and `TEST_DATABASE_URL` are accepted selector names. The migrator uses Neon's WebSocket/TLS connection. A vanilla loopback PostgreSQL server needs the test WebSocket helper; selecting its environment variable does not install a proxy. Selecting `TEST_DATABASE_URL`, or having it set, requires a disposable loopback `_test` target; unset it for reviewed remote migrations.
 
 The exporter emits a sensitive normalized v1 JSON manifest to stdout. The importer consumes exactly one bounded JSON document and emits only redacted counts/conflicts. npm banners corrupt the pipeline, so use `--silent` on both sides, with shell pipeline failure detection:
 
@@ -72,6 +72,8 @@ npm run test:e2e --workspace=@carvd/desktop -- tests/e2e/license-trial-lifecycle
 `npm run test:license --workspace=@carvd/desktop` is the focused licensing/data-flow shortcut using the same fixture.
 
 API integration suites require `TEST_DATABASE_URL`; without it they skip and do not establish database coverage. They truncate tables. The helper rejects every remote host and every non-`_test` database. Never point tests at Neon, customer data, or an existing local database. Create a new loopback cluster, apply the committed SQL with `psql -v ON_ERROR_STOP=1 -f`, run tests, then stop/remove that exact cluster. Run API unit/integration suites serially when they share a cluster.
+
+CI runs API lint, type checking, build, the full suite, and the integration suite against a disposable loopback PostgreSQL service with synthetic credentials. The test-only WebSocket helper proxies only to that validated local target. Each licensing Playwright attempt allocates fresh synthetic customer/order/license/instance identities, so retries, repeats, and parallel workers cannot inherit another attempt's revocation, outage mode, counters, or activation history.
 
 The desktop E2E command automates its own isolated cluster, ephemeral Ed25519 signing pair, short-lived HTTPS server certificate and CA, normalized synthetic manifest dry-run/apply/replay, and real Nest service. Prerequisites on PATH: PostgreSQL tools (`initdb`, `pg_ctl`, `createdb`, `psql`) and OpenSSL 3. `NODE_EXTRA_CA_CERTS` trusts only the generated CA for launched test processes. No global trust store is modified. Synthetic outages destroy the local socket; production HTTPS and redirect restrictions are unchanged. Teardown stops the fixture and database and removes their temporary directory. Test profiles deny analytics consent. Do not run licensing specs directly with Playwright: they require the runner.
 

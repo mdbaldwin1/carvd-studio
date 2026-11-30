@@ -160,6 +160,7 @@ Future codes may include `cloud_sync`, `mobile_access`, and `web_app`, but the i
 - `source`
 - `source_license_id` nullable
 - `source_updated_at` nullable, authoritative provider timestamp at microsecond precision; compared transactionally to reject stale or contradictory equal-version reconciliation
+- `source_instances_updated_at` nullable, independent complete-export observation watermark; scoped instance reconciliation is ordered separately from license updates
 - `migration_replacement_used_at` nullable, permanently records consumption of the one-time migration allowance
 - `created_at`, `updated_at`
 
@@ -260,6 +261,8 @@ The first project defines an internal idempotent commerce-event interface and te
 ## Import and Reconciliation
 
 Legacy import is an authenticated local/CI script, not a public administrative endpoint. Its stable input is a versioned normalized JSON manifest containing Lemon Squeezy customers, orders, license keys, product/variant mappings, and activation instances. Extraction adapters for an operator-provided Lemon Squeezy export or authenticated API response convert source data into that manifest. Representative redacted source samples are required before a source-specific extraction adapter is considered complete; the importer and its reconciliation logic can be implemented and tested against the normalized manifest first.
+
+Order refunds, license versions, and complete instance snapshots reconcile independently under the same transaction and locks. Full refunds are terminal and revoke every associated license/grant, even when the license timestamp is unchanged; partial-refund history preserves perpetual access. Only explicit `instanceSnapshot` metadata from a verified provider export authorizes scoped instance deletion. Its observation start and license-ID scope use a separate microsecond database watermark. Missing provider-owned instances are deactivated; Carvd native/migrated activation history remains protected. Partial webhook or legacy snapshots never infer deletion or overwrite an established complete instance snapshot. Activation limits are validated against PostgreSQL's positive integer range before dry-run or apply.
 
 The import is repeatable and idempotent. It produces a reconciliation report containing source counts, inserted/updated/skipped counts, records missing required associations, duplicate/conflicting keys, and a sample of hashes checked against the destination. The report contains no full keys or secrets.
 

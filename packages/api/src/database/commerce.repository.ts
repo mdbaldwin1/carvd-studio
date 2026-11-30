@@ -149,6 +149,7 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
     if (
       !Number.isInteger(row.activationLimit) ||
       row.activationLimit < 1 ||
+      row.activationLimit > 2147483647 ||
       !["active", "disabled", "revoked"].includes(row.status)
     )
       add("invalid_manifest", row.id);
@@ -162,6 +163,21 @@ function conflictsFor(source: CommerceLicenseSnapshot): ImportConflict[] {
     } catch {
       add("invalid_manifest", row.id);
     }
+  }
+  if (source.instanceSnapshot !== undefined) {
+    const snapshot = source.instanceSnapshot;
+    if (
+      !snapshot ||
+      snapshot.source !== "provider-export" ||
+      !Array.isArray(snapshot.completeLicenseIds) ||
+      new Set(snapshot.completeLicenseIds).size !==
+        snapshot.completeLicenseIds.length ||
+      snapshot.completeLicenseIds.some(
+        (id) => !source.licenses.some((license) => license.id === id),
+      )
+    )
+      add("invalid_manifest", "snapshot");
+    else date(snapshot.capturedAt, "snapshot");
   }
   for (const row of source.instances) {
     if (!source.licenses.some((license) => license.id === row.licenseId))
@@ -239,47 +255,38 @@ export class CommerceRepository {
         .filter((row) => !staleIds.has(row.id))
         .map((row) => row.orderId),
     );
-    const staleOrders = new Set(
-      manifest.licenses
-        .filter((row) => !freshOrders.has(row.orderId))
-        .map((row) => row.orderId),
+    // Orders reconcile independently. A full refund has terminal precedence
+    // even if none of the order's license versions changed.
+    const completeIds = new Set(
+      manifest.instanceSnapshot?.completeLicenseIds ?? [],
     );
-    if (staleIds.size) {
-      // Version decisions belong to each license, not its siblings. Shared
-      // snapshots are eligible when at least one license is fresh; persisted
-      // purchase/grant state below independently protects access decisions.
-      const orders = manifest.orders.filter((row) => !staleOrders.has(row.id));
-      const skippedCustomers = new Set(
-        manifest.orders
-          .filter((row) => staleOrders.has(row.id))
-          .map((row) => row.customerId),
-      );
-      const activeCustomers = new Set(orders.map((row) => row.customerId));
-      const customerRows = manifest.customers.filter(
-        (row) => !skippedCustomers.has(row.id) || activeCustomers.has(row.id),
-      );
-      const licenseRows = manifest.licenses.filter(
-        (row) => !staleIds.has(row.id),
-      );
-      const activeLicenses = new Set(licenseRows.map((row) => row.id));
-      const instances = manifest.instances.filter((row) =>
-        activeLicenses.has(row.licenseId),
-      );
-      report.skipped.customers +=
-        manifest.customers.length - customerRows.length;
-      report.skipped.purchases += manifest.orders.length - orders.length;
-      report.skipped.entitlements += manifest.orders.length - orders.length;
-      report.skipped.licenses += manifest.licenses.length - licenseRows.length;
-      report.skipped.activations +=
-        manifest.instances.length - instances.length;
-      manifest = {
-        ...manifest,
-        customers: customerRows,
-        orders,
-        licenses: licenseRows,
-        instances,
-      };
-    }
+    const staleInstances =
+      manifest.instanceSnapshot && completeIds.size
+        ? await tx.execute<{ source_license_id: string }>(sql`
+        select source_license_id from licenses where source = ${manifest.provider}
+        and source_license_id in (${sql.join(
+          [...completeIds].map((id) => sql`${id}`),
+          sql`, `,
+        )})
+        and source_instances_updated_at >= ${manifest.instanceSnapshot.capturedAt}::timestamptz
+      `)
+        : { rows: [] };
+    const staleInstanceIds = new Set(
+      staleInstances.rows.map((row) => row.source_license_id),
+    );
+    const eligibleInstances = manifest.instances.filter((row) =>
+      completeIds.has(row.licenseId)
+        ? !staleInstanceIds.has(row.licenseId)
+        : !staleIds.has(row.licenseId) &&
+          !existingLicenses.some(
+            (license) =>
+              license.source === manifest.provider &&
+              license.sourceLicenseId === row.licenseId &&
+              license.sourceInstancesUpdatedAt !== null,
+          ),
+    );
+    report.skipped.activations +=
+      manifest.instances.length - eligibleInstances.length;
     const existingCustomers = await tx.select().from(customers);
     const existingPurchases = await tx.select().from(purchases);
     const existingGrants = await tx.select().from(entitlements);
@@ -292,7 +299,16 @@ export class CommerceRepository {
     const planId =
       existingPlans.find((row) => row.code === "desktop-v1-perpetual")?.id ??
       idFor("catalog", "plan", "desktop-v1-perpetual");
-    const customerRows = manifest.customers.map((row) => ({
+    const eligibleCustomers = manifest.customers.filter(
+      (row) =>
+        !staleIds.size ||
+        manifest.orders.some(
+          (order) => order.customerId === row.id && freshOrders.has(order.id),
+        ),
+    );
+    report.skipped.customers +=
+      manifest.customers.length - eligibleCustomers.length;
+    const customerRows = eligibleCustomers.map((row) => ({
       id: sourceId("customer", row.id),
       emailHash: createHmac("sha256", this.configuration.licenseKeyHmacPepper)
         .update(`customer-email\0${row.email.trim().toLowerCase()}`)
@@ -377,7 +393,7 @@ export class CommerceRepository {
           code: "association_conflict",
           recordId: safeId(row.id),
         });
-      return {
+      const candidate = {
         id: existingSource?.id ?? sourceId("license", row.id),
         customerId: purchase.customerId,
         entitlementId: grant.id,
@@ -390,6 +406,23 @@ export class CommerceRepository {
         sourceUpdatedAt: row.sourceUpdatedAt ?? null,
         createdAt: new Date(row.createdAt),
       };
+      if (existingSource && staleIds.has(row.id)) {
+        return {
+          ...candidate,
+          customerId: existingSource.customerId,
+          entitlementId: existingSource.entitlementId,
+          keyHmac: existingSource.keyHmac,
+          keyLastFour: existingSource.keyLastFour,
+          activationLimit: existingSource.activationLimit,
+          status:
+            purchase.status === "paid"
+              ? existingSource.status
+              : ("revoked" as const),
+          sourceUpdatedAt: existingSource.sourceUpdatedAt,
+          createdAt: existingSource.createdAt,
+        };
+      }
+      return candidate;
     });
     for (const row of purchaseRows) {
       const existing = existingPurchases.find((p) => p.id === row.id);
@@ -404,20 +437,32 @@ export class CommerceRepository {
         });
     }
     if (report.conflicts.length) throw new ImportConflictError(report);
-    const activationRows = manifest.instances.map((row) => ({
-      id: sourceId("instance", row.id),
-      licenseId: licenseRows.find((l) => l.sourceLicenseId === row.licenseId)!
-        .id,
-      deviceIdHash: createHmac("sha256", this.configuration.deviceIdHmacPepper)
-        .update(`legacy-instance\0${row.id}`)
-        .digest("hex"),
-      deviceName: row.deviceName,
-      legacyInstanceId: row.id,
-      activatedAt: new Date(row.activatedAt),
-      deactivatedAt:
-        row.deactivatedAt === null ? null : new Date(row.deactivatedAt),
-      carvdActivatedAt: null,
-    }));
+    const activationRows = eligibleInstances.map((row) => {
+      const licenseId = licenseRows.find(
+        (l) => l.sourceLicenseId === row.licenseId,
+      )!.id;
+      const existing = existingActivations.find(
+        (activation) =>
+          activation.licenseId === licenseId &&
+          activation.legacyInstanceId === row.id,
+      );
+      return {
+        id: existing?.id ?? sourceId("instance", row.id),
+        licenseId,
+        deviceIdHash: createHmac(
+          "sha256",
+          this.configuration.deviceIdHmacPepper,
+        )
+          .update(`legacy-instance\0${row.id}`)
+          .digest("hex"),
+        deviceName: row.deviceName,
+        legacyInstanceId: row.id,
+        activatedAt: new Date(row.activatedAt),
+        deactivatedAt:
+          row.deactivatedAt === null ? null : new Date(row.deactivatedAt),
+        carvdActivatedAt: null,
+      };
+    });
     for (const row of activationRows) {
       const existing = existingActivations.find(
         (activation) => activation.id === row.id,
@@ -438,6 +483,34 @@ export class CommerceRepository {
     );
     report.skipped.activations +=
       activationRows.length - providerOwnedActivations.length;
+    // Scope and watermark are explicit. Partial webhooks never infer deletion;
+    // native and migrated Carvd activations are permanently outside this authority.
+    for (const existing of existingActivations) {
+      const license = existingLicenses.find(
+        (row) =>
+          row.id === existing.licenseId && row.source === manifest.provider,
+      );
+      if (
+        license?.sourceLicenseId &&
+        completeIds.has(license.sourceLicenseId) &&
+        !staleInstanceIds.has(license.sourceLicenseId) &&
+        existing.legacyInstanceId !== null &&
+        existing.carvdActivatedAt === null &&
+        existing.deactivatedAt === null &&
+        !eligibleInstances.some(
+          (row) =>
+            row.licenseId === license.sourceLicenseId &&
+            row.id === existing.legacyInstanceId,
+        )
+      ) {
+        providerOwnedActivations.push({
+          ...existing,
+          legacyInstanceId: existing.legacyInstanceId,
+          carvdActivatedAt: null,
+          deactivatedAt: new Date(manifest.instanceSnapshot!.capturedAt),
+        });
+      }
+    }
     const writes = new Set<string>();
     const count = (
       entity: ImportEntity,
@@ -467,6 +540,18 @@ export class CommerceRepository {
     count("purchases", purchaseRows, existingPurchases);
     count("entitlements", grantRows, existingGrants);
     count("licenses", licenseRows, existingLicenses);
+    const withdrawnGrants = new Set(
+      grantRows
+        .filter((grant) => grant.status === "revoked")
+        .map((grant) => grant.id),
+    );
+    const withdrawnSiblings = existingLicenses.filter(
+      (license) =>
+        withdrawnGrants.has(license.entitlementId) &&
+        license.status !== "revoked" &&
+        !licenseRows.some((row) => row.id === license.id),
+    );
+    report.updated.licenses += withdrawnSiblings.length;
     // Reconcile provider snapshots only until Carvd takes ownership of the instance.
     count("activations", providerOwnedActivations, existingActivations);
     report.ok = true;
@@ -544,7 +629,17 @@ export class CommerceRepository {
             updatedAt: new Date(),
           },
         });
-    for (const row of activationRows.filter((row) =>
+    if (withdrawnSiblings.length)
+      await tx
+        .update(licenses)
+        .set({ status: "revoked", updatedAt: new Date() })
+        .where(
+          inArray(
+            licenses.id,
+            withdrawnSiblings.map((row) => row.id),
+          ),
+        );
+    for (const row of providerOwnedActivations.filter((row) =>
       writes.has(`activations:${row.id}`),
     )) {
       if (existingActivations.some((existing) => existing.id === row.id)) {
@@ -570,6 +665,22 @@ export class CommerceRepository {
           .onConflictDoNothing({
             target: [activations.licenseId, activations.legacyInstanceId],
           });
+      }
+    }
+    if (manifest.instanceSnapshot) {
+      for (const id of completeIds) {
+        if (staleInstanceIds.has(id)) continue;
+        await tx
+          .update(licenses)
+          .set({
+            sourceInstancesUpdatedAt: manifest.instanceSnapshot.capturedAt,
+          })
+          .where(
+            and(
+              eq(licenses.source, manifest.provider),
+              eq(licenses.sourceLicenseId, id),
+            ),
+          );
       }
     }
     return report;
@@ -600,6 +711,8 @@ export class CommerceRepository {
       if (event.mutation.type === "upsert") {
         if (event.provider !== event.mutation.manifest.provider)
           throw new Error("provider_mismatch");
+        if (event.mutation.manifest.instanceSnapshot !== undefined)
+          throw new Error("webhook_snapshot_must_be_partial");
         await this.reconcile(tx, event.mutation.manifest, "apply");
       } else {
         const purchase = (
