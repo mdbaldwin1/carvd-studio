@@ -15,6 +15,7 @@ module.exports = {
       "src/database/*.integration-spec.ts",
       "src/licensing/licensing.e2e-spec.ts",
       "src/commerce/lemonsqueezy-webhook.e2e-spec.ts",
+      "src/commerce/stripe/stripe.e2e-spec.ts",
     ],
     setupFiles: ["reflect-metadata"],
   },

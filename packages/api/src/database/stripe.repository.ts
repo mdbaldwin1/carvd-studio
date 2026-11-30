@@ -1,0 +1,418 @@
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Inject,
+  Injectable,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import { createHash, createHmac } from "node:crypto";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import type Stripe from "stripe";
+import { Configuration } from "../config/configuration";
+import {
+  intentId,
+  objectId,
+  paidLine,
+  stripeId,
+  type PaymentChange,
+} from "../commerce/stripe/stripe-events";
+import { AdminRepository } from "./admin.repository";
+import {
+  DRIZZLE_DATABASE,
+  type DatabaseAccess,
+  type DatabaseTransaction,
+} from "./database.provider";
+import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
+import {
+  customers,
+  entitlements,
+  licenses,
+  plans,
+  products,
+  providerEvents,
+  purchases,
+  stripePurchaseIntents as intents,
+  stripeDisputes,
+} from "./schema";
+
+export abstract class CheckoutAttribution {
+  abstract resolve(
+    tx: DatabaseTransaction,
+    token: string | undefined,
+  ): Promise<string | null>;
+}
+export class UnattributedCheckout extends CheckoutAttribution {
+  async resolve(): Promise<null> {
+    return null;
+  }
+}
+type Intent = typeof intents.$inferSelect;
+type Receipt = {
+  eventId: string;
+  type: string;
+  resource: string;
+  sha: string;
+  date: Date;
+};
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+@Injectable()
+export class StripeRepository {
+  constructor(
+    @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
+    @Inject(Configuration) private readonly config: Configuration,
+    @Inject(CheckoutAttribution)
+    private readonly attribution: CheckoutAttribution,
+    @Inject(AdminRepository) private readonly issuance: AdminRepository,
+    @Inject(RecoveryRepository) private readonly recovery: RecoveryRepository,
+  ) {}
+
+  async reserve(
+    key: string,
+    token: string | undefined,
+    address: string,
+    mapping: Configuration["stripeOffering"],
+  ) {
+    const idempotencyHash = digest(key.toLowerCase());
+    const requestHash = digest(
+      JSON.stringify(["desktop-v1-perpetual", token ?? null]),
+    );
+    const scope = createHmac("sha256", this.config.licenseKeyHmacPepper)
+      .update("checkout-rate\0" + address)
+      .digest("hex");
+    return this.access.get().transaction(async (tx) => {
+      const admitted = await tx.execute(sql`
+        insert into stripe_checkout_limits(scope,window_start,attempts) values (${scope},statement_timestamp(),1)
+        on conflict(scope) do update set
+          attempts=case when stripe_checkout_limits.window_start<=statement_timestamp()-interval '1 minute' then 1 else stripe_checkout_limits.attempts+1 end,
+          window_start=case when stripe_checkout_limits.window_start<=statement_timestamp()-interval '1 minute' then statement_timestamp() else stripe_checkout_limits.window_start end
+        where stripe_checkout_limits.attempts<20 or stripe_checkout_limits.window_start<=statement_timestamp()-interval '1 minute'
+        returning scope`);
+      if (!admitted.rowCount)
+        throw new HttpException("checkout_rate_limited", 429);
+      await tx.execute(
+        sql`delete from stripe_checkout_limits where scope in (select scope from stripe_checkout_limits where window_start<statement_timestamp()-interval '2 minutes' limit 16 for update skip locked)`,
+      );
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${idempotencyHash},9))`,
+      );
+      const [prior] = await tx
+        .select()
+        .from(intents)
+        .where(eq(intents.idempotencyHash, idempotencyHash));
+      if (prior) {
+        if (prior.requestHash !== requestHash) throw new ConflictException();
+        return prior;
+      }
+      const attributionId = await this.attribution.resolve(tx, token);
+      const [intent] = await tx
+        .insert(intents)
+        .values({
+          idempotencyHash,
+          requestHash,
+          attributionId,
+          offerPrice: mapping.price,
+          offerProduct: mapping.product,
+          siteOrigin: mapping.origin,
+        })
+        .returning();
+      return intent!;
+    });
+  }
+  async bindSession(id: string, sessionId: string) {
+    const rows = await this.access
+      .get()
+      .update(intents)
+      .set({ sessionId })
+      .where(
+        and(
+          eq(intents.id, id),
+          or(isNull(intents.sessionId), eq(intents.sessionId, sessionId)),
+        ),
+      )
+      .returning({ id: intents.id });
+    if (!rows.length) throw new ConflictException();
+  }
+  async wasProcessed(id: string) {
+    const rows = await this.access
+      .get()
+      .select({ id: providerEvents.id })
+      .from(providerEvents)
+      .where(
+        and(
+          eq(providerEvents.provider, "stripe"),
+          eq(providerEvents.eventFingerprint, id),
+        ),
+      );
+    return rows.length > 0;
+  }
+
+  async apply(
+    receipt: Receipt,
+    session: Stripe.Checkout.Session,
+    change: PaymentChange,
+  ) {
+    return this.access.get().transaction(async (tx) => {
+      // Share the legacy reconciliation/replacement lock so customer linking and license
+      // state changes see any just-committed import or replacement.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext('carvd-commerce'))`,
+      );
+      const [intent] = await tx
+        .select()
+        .from(intents)
+        .where(eq(intents.id, intentId(session)!))
+        .for("update");
+      if (!intent) throw new ServiceUnavailableException();
+      const [marker] = await tx
+        .insert(providerEvents)
+        .values({
+          provider: "stripe",
+          eventFingerprint: receipt.eventId,
+          eventType: receipt.type,
+          resourceId: receipt.resource,
+          payloadSha256: receipt.sha,
+          processedAt: new Date(),
+        })
+        .onConflictDoNothing({
+          target: [providerEvents.provider, providerEvents.eventFingerprint],
+        })
+        .returning({ id: providerEvents.id });
+      if (!marker) return;
+      const sessionId = stripeId(session.id, "cs");
+      if (intent.sessionId && intent.sessionId !== sessionId)
+        throw new BadRequestException();
+      const payment = session.payment_intent;
+      const paymentId = payment ? stripeId(objectId(payment), "pi") : null;
+      if (intent.paymentId && intent.paymentId !== paymentId)
+        throw new BadRequestException();
+      const update: Partial<typeof intents.$inferInsert> = { sessionId };
+      if (paymentId) update.paymentId = paymentId;
+      if (change.kind !== "checkout") {
+        if (!payment || typeof payment === "string" || !payment.latest_charge)
+          throw new ServiceUnavailableException();
+        if (
+          change.payment !== paymentId ||
+          change.charge !== objectId(payment.latest_charge)
+        )
+          throw new BadRequestException();
+        if (change.kind === "refund") {
+          if (
+            change.total !== payment.amount_received ||
+            change.currency !== payment.currency ||
+            change.refunded > change.total
+          )
+            throw new BadRequestException();
+          if (
+            change.total > 0 &&
+            change.refunded === change.total &&
+            (!intent.fullyRefundedAt || receipt.date < intent.fullyRefundedAt)
+          )
+            update.fullyRefundedAt = receipt.date;
+          update.refundedAmount = Math.max(
+            intent.refundedAmount,
+            change.refunded,
+          );
+        } else {
+          // A closed dispute is terminal even when delayed open/update events follow it.
+          await tx
+            .insert(stripeDisputes)
+            .values({
+              id: change.dispute,
+              intentId: intent.id,
+              state: change.state,
+            })
+            .onConflictDoUpdate({
+              target: stripeDisputes.id,
+              set: { state: change.state },
+              setWhere: and(
+                eq(stripeDisputes.intentId, intent.id),
+                eq(stripeDisputes.state, "open"),
+              ),
+            });
+        }
+      } else if (!change.failed && session.payment_status === "paid") {
+        const paid = paidLine(session, intent.offerPrice, intent.offerProduct);
+        if (!intent.purchaseId) {
+          update.purchaseId = await this.fulfill(
+            tx,
+            paid,
+            sessionId,
+            receipt.date,
+          );
+          update.netAmount = paid.net;
+          update.totalAmount = paid.total;
+          update.currency = paid.currency;
+          update.status = "fulfilled";
+        }
+      } else if (change.failed && !intent.purchaseId) update.status = "failed";
+      const [current] = await tx
+        .update(intents)
+        .set(update)
+        .where(eq(intents.id, intent.id))
+        .returning();
+      if (current!.purchaseId) await this.reconcile(tx, current!);
+    });
+  }
+
+  private async fulfill(
+    tx: DatabaseTransaction,
+    paid: ReturnType<typeof paidLine>,
+    sessionId: string,
+    date: Date,
+  ) {
+    const emailHash = customerEmailHmac(
+      paid.email,
+      this.config.licenseKeyHmacPepper,
+    );
+    // A historical import can contain ambiguous email matches. Only link an
+    // unambiguous customer, and never reassign an existing Stripe customer ID.
+    let owner = paid.customerId
+      ? (
+          await tx
+            .select()
+            .from(customers)
+            .where(eq(customers.stripeCustomerId, paid.customerId))
+        )[0]
+      : undefined;
+    if (!owner) {
+      const candidates = await tx
+        .select()
+        .from(customers)
+        .where(eq(customers.emailHash, emailHash))
+        .limit(2);
+      if (
+        candidates.length === 1 &&
+        (!paid.customerId || !candidates[0]!.stripeCustomerId)
+      )
+        owner = candidates[0];
+    }
+    if (!owner) {
+      [owner] = await tx
+        .insert(customers)
+        .values({
+          emailHash,
+          displayName: "Stripe customer",
+          stripeCustomerId: paid.customerId,
+        })
+        .returning();
+    } else if (
+      owner.emailHash !== emailHash ||
+      (!owner.stripeCustomerId && paid.customerId)
+    ) {
+      await tx
+        .update(customers)
+        .set({
+          emailHash,
+          stripeCustomerId: paid.customerId ?? owner.stripeCustomerId,
+          updatedAt: new Date(),
+        })
+        .where(eq(customers.id, owner.id));
+    }
+    await this.recovery.store(tx, "customer", owner!.id, paid.email);
+    await tx
+      .insert(products)
+      .values({ code: "carvd-studio", name: "Carvd Studio" })
+      .onConflictDoNothing({ target: products.code });
+    const [product] = await tx
+      .select()
+      .from(products)
+      .where(eq(products.code, "carvd-studio"));
+    const planCode = "desktop-v1-perpetual";
+    await tx
+      .insert(plans)
+      .values({
+        productId: product!.id,
+        code: planCode,
+        billingType: "perpetual",
+      })
+      .onConflictDoNothing({ target: plans.code });
+    const [plan] = await tx
+      .select()
+      .from(plans)
+      .where(
+        and(
+          eq(plans.code, planCode),
+          eq(plans.productId, product!.id),
+          eq(plans.billingType, "perpetual"),
+        ),
+      );
+    if (!plan) throw new ServiceUnavailableException();
+    const [purchase] = await tx
+      .insert(purchases)
+      .values({
+        customerId: owner!.id,
+        planId: plan.id,
+        provider: "stripe",
+        providerOrderId: sessionId,
+        status: "paid",
+        purchasedAt: date,
+      })
+      .returning({ id: purchases.id });
+    const [grant] = await tx
+      .insert(entitlements)
+      .values({
+        customerId: owner!.id,
+        sourceType: "purchase",
+        sourceId: purchase!.id,
+        code: "desktop_v1",
+        status: "active",
+      })
+      .returning({ id: entitlements.id });
+    await this.issuance.issuePurchasedLicense(
+      tx,
+      { customerId: owner!.id, entitlementId: grant!.id, activationLimit: 3 },
+      purchase!.id,
+    );
+    return purchase!.id;
+  }
+
+  private async reconcile(tx: DatabaseTransaction, intent: Intent) {
+    const disputes = await tx
+      .select({ state: stripeDisputes.state })
+      .from(stripeDisputes)
+      .where(eq(stripeDisputes.intentId, intent.id));
+    const full =
+      intent.totalAmount !== null &&
+      intent.refundedAmount >= intent.totalAmount;
+    const lost = disputes.some((d) => d.state === "lost");
+    const open = disputes.some((d) => d.state === "open");
+    const withdrawn = full || lost;
+    const [purchase] = await tx
+      .update(purchases)
+      .set({
+        status: full ? "refunded" : open || lost ? "disputed" : "paid",
+        ...(full
+          ? {
+              refundedAt: intent.fullyRefundedAt,
+            }
+          : {}),
+      })
+      .where(eq(purchases.id, intent.purchaseId!))
+      .returning({ id: purchases.id });
+    const [grant] = await tx
+      .update(entitlements)
+      .set({ status: withdrawn ? "revoked" : open ? "suspended" : "active" })
+      .where(
+        and(
+          eq(entitlements.sourceType, "purchase"),
+          eq(entitlements.sourceId, purchase!.id),
+          eq(entitlements.code, "desktop_v1"),
+        ),
+      )
+      .returning({ id: entitlements.id });
+    await tx
+      .update(licenses)
+      .set({
+        status: withdrawn ? "revoked" : open ? "disabled" : "active",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(licenses.entitlementId, grant!.id),
+          isNull(licenses.adminRevokedAt),
+          isNull(licenses.replacedByLicenseId),
+        ),
+      );
+  }
+}

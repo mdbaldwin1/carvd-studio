@@ -64,6 +64,13 @@
       "when": 1796069017665,
       "tag": "0008_support_rate_limits_and_safe_suffixes",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796072204300,
+      "tag": "0009_stripe_commerce",
+      "breakpoints": true
     }
   ]
 }

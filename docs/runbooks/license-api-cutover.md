@@ -12,6 +12,12 @@ Open **Administration → Customers** to find a customer by exact email, interna
 
 Confirm the customer or license ID before issuing a complimentary license, resending delivery, changing a limit, replacing or revoking a license, or deactivating a device. Replacement and revocation preserve already-issued perpetual offline certificates. Private email and key reveals close after 30 seconds. If recent verification is required, sign out and sign in with the authenticator. If sign-out fails, use **Check session** to verify access again. After an uncertain network outcome, retry in the same confirmation dialog to reuse the command receipt. Check audit activity before starting a new command. A successful resend queues a delivery. Until the delivery outbox is configured the API reports an unavailable result.
 
+## Stripe API rehearsal
+
+Apply migration 0009 and configure the isolated Stripe test account using the server-owned product, one-time price, site origin and protected credentials in the [API configuration reference](../../packages/api/README.md#stripe-checkout). Enable Managed Payments for the eligible test product. Preserve the Lemon Squeezy endpoint and existing checkout during the API rehearsal.
+
+Register the exact HTTPS `/v1/webhooks/stripe` path for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `charge.refunded`, and `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`. Each deployment needs its own endpoint signing secret. Preserve the unmodified UTF-8 JSON bytes and the `Stripe-Signature` header. The API enforces a 16 KiB limit. Redelivery after a transient provider or database failure is safe. Reconcile duplicate deliveries, delayed payments, partial/full refunds and dispute closure against the protected purchase and license views. The website switch and delivery worker need their own qualification before selling licenses through Stripe.
+
 ## Task 8: provision and establish trust
 
 1. Confirm the intended Vercel team and independent API project. Set project Root Directory to `packages/api`, retain zero-config NestJS detection/default Node runtime, and verify deployment output contains exactly **one** Function. Do not add per-route entrypoints or custom rewrites. Keep the website project separate. Select a reviewed exact Vercel CLI version and use its supported commands.

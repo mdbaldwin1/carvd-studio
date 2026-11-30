@@ -36,7 +36,8 @@ export async function createApp(
       auth.handle(req, res).catch(next),
     );
   const isWebhook = (req: IncomingMessage) =>
-    /^\/v1\/webhooks\/lemonsqueezy\/?$/i.test((req as Request).path);
+    req.method === "POST" &&
+    /^\/v1\/webhooks\/(?:lemonsqueezy|stripe)\/?$/i.test((req as Request).path);
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (req.path !== "/v1" && !req.path.startsWith("/v1/"))
       return next(new NotFoundException());

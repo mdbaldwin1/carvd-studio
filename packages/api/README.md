@@ -40,6 +40,22 @@ Mapping schema is `[{"productId":"provider-product-id","variantId":"provider-var
 
 Set `CARVD_DEPLOYMENT_ENV=preview` and `LEGACY_TEST_MODE=true` for an isolated preview rehearsal, including when the hosted runtime uses `NODE_ENV=production`. Set `CARVD_DEPLOYMENT_ENV=production` and `LEGACY_TEST_MODE=false` for production. Outside hosting, explicitly choose `development` or `test`; there is no fallback to `NODE_ENV`. The bridge may use the platform's validated [VERCEL_ENV](https://vercel.com/docs/environment-variables/system-environment-variables#vercel_env) when the explicit variable is absent. Missing, invalid, or conflicting deployment settings return unavailable for supported webhooks; authenticated unsupported events remain configuration-independent no-ops. Matching test/live mode is required in every deployment; production deployments reject test mode entirely. Health remains lazy and does not establish configuration readiness.
 
+## Stripe Checkout
+
+The Checkout API accepts one perpetual desktop license with three device slots. Clients send `POST /v1/checkout/sessions` with a fresh random UUID in `Idempotency-Key` and a JSON body such as `{"offering":"desktop-v1-perpetual"}`. An optional `referralToken` may contain an opaque token. Until the affiliate resolver is configured, purchases carry no attribution. A successful response contains the Stripe-hosted `url`. Reuse the same key and body when retrying a checkout attempt. A conflicting or expired attempt returns 409. A database-backed limit permits 20 attempts per minute per hashed client address. Vercel supplies the client address in hosted deployments. Other hosts use the network peer address.
+
+| Server setting                | Value                                                                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `STRIPE_SECRET_KEY`           | Protected Stripe API key for the deployment mode, with Checkout Session create/read and line item/PaymentIntent read access   |
+| `STRIPE_WEBHOOK_SECRET`       | Signing secret for this deployment's Stripe webhook endpoint                                                                  |
+| `STRIPE_DESKTOP_PRODUCT_ID`   | Approved perpetual desktop Stripe product, for example `prod_example`                                                         |
+| `STRIPE_DESKTOP_PRICE_ID`     | One-time price for that product, for example `price_example`                                                                  |
+| `STRIPE_CHECKOUT_SITE_ORIGIN` | Exact website origin, for example `https://preview.example.com`. Return paths are `/checkout/success` and `/checkout/cancel`. |
+
+Stripe Managed Payments must be enabled for the account and eligible product. Checkout requests set `managed_payments.enabled`. Production requires a live-mode key and signed live-mode events. Other deployments require test mode. On receipt of a supported event, the API retrieves the corresponding Checkout Session, including its line items and payment. The original price/product mapping survives configuration changes. Purchases record the settled total, net product amount excluding tax, currency and cumulative refund in integer minor units.
+
+A signed paid Checkout completion or asynchronous success grants one license. A partial refund preserves access, a full refund revokes access, and an open dispute suspends access. Winning restores eligible access. A lost dispute revokes access. Previously replaced or administratively revoked keys stay revoked. Event markers, customer recovery data, purchase, entitlement, encrypted key and issuance audit commit together. Delivery and storefront cutover are separate rollout steps.
+
 ## Schema and legacy migration
 
 Commit generated SQL migrations. Against a selected remote development/preview database (never a test suite target):

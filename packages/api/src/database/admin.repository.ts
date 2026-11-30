@@ -182,9 +182,32 @@ export class AdminRepository {
     return { licenseId };
   }
 
+  async issuePurchasedLicense(
+    tx: Transaction,
+    owner: LicenseOwner,
+    purchaseId: string,
+  ) {
+    const command = {
+      action: "license.issue" as const,
+      actorId: "stripe",
+      requestId: purchaseId,
+      targetId: owner.customerId,
+      idempotencyKey: purchaseId,
+      activationLimit: owner.activationLimit,
+    };
+    const resultId = await this.createLicense(tx, owner, "stripe");
+    await tx.insert(adminAuditEvents).values({
+      ...this.audit.prepare(command),
+      resultId,
+      metadata: this.audit.metadata(command, resultId),
+    });
+    return resultId;
+  }
+
   private async createLicense(
     tx: Transaction,
     owner: LicenseOwner,
+    source: "manual" | "stripe" = "manual",
   ): Promise<string> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const key = this.generator.generate();
@@ -197,7 +220,7 @@ export class AdminRepository {
           keyLastFour: key.slice(-4),
           keySuffixSafe: true,
           status: "active",
-          source: "manual",
+          source,
         })
         .onConflictDoNothing({ target: licenses.keyHmac })
         .returning({ id: licenses.id });

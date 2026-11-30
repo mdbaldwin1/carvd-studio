@@ -422,3 +422,66 @@ export const adminBootstrap = pgTable(
   },
   (t) => [check("admin_bootstrap_singleton", sql`${t.singleton} is true`)],
 );
+
+// Retain the server-owned mapping and redirect origin that were offered at creation.
+// A retried Checkout must use identical Stripe parameters after configuration rotates.
+export const stripePurchaseIntents = pgTable(
+  "stripe_purchase_intents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    idempotencyHash: text("idempotency_hash").notNull().unique(),
+    requestHash: text("request_hash").notNull(),
+    attributionId: uuid("attribution_id"),
+    offerPrice: text("offer_price").notNull(),
+    offerProduct: text("offer_product").notNull(),
+    siteOrigin: text("site_origin").notNull(),
+    sessionId: text("session_id").unique(),
+    paymentId: text("payment_id").unique(),
+    purchaseId: uuid("purchase_id")
+      .unique()
+      .references(() => purchases.id),
+    status: text("status").notNull().default("pending"),
+    currency: text("currency"),
+    netAmount: integer("net_amount"),
+    totalAmount: integer("total_amount"),
+    fullyRefundedAt: time("fully_refunded_at"),
+    refundedAmount: integer("refunded_amount").notNull().default(0),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "stripe_intent_state",
+      sql`${t.status} in ('pending','failed','fulfilled')`,
+    ),
+    check(
+      "stripe_intent_amounts",
+      sql`${t.refundedAmount} >= 0 and ${t.netAmount} >= 0 and ${t.totalAmount} >= ${t.refundedAmount}`,
+    ),
+  ],
+);
+export const stripeDisputes = pgTable(
+  "stripe_disputes",
+  {
+    id: text("id").primaryKey(),
+    intentId: uuid("intent_id")
+      .notNull()
+      .references(() => stripePurchaseIntents.id),
+    state: text("state").notNull(),
+  },
+  (t) => [
+    index("stripe_dispute_intent").on(t.intentId),
+    check(
+      "stripe_dispute_state",
+      sql`${t.state} in ('open','won','lost','warning_closed')`,
+    ),
+  ],
+);
+export const stripeCheckoutLimits = pgTable(
+  "stripe_checkout_limits",
+  {
+    scope: text("scope").primaryKey(),
+    windowStart: time("window_start").notNull(),
+    attempts: integer("attempts").notNull(),
+  },
+  (t) => [index("stripe_checkout_limit_expiry").on(t.windowStart)],
+);

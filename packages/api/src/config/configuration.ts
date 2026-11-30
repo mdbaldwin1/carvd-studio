@@ -213,6 +213,37 @@ export class Configuration {
   get signingPrivateKey(): string {
     return required("LICENSE_SIGNING_PRIVATE_KEY");
   }
+  get stripeWebhookSecret() {
+    return required("STRIPE_WEBHOOK_SECRET");
+  }
+  get stripeApiKey() {
+    const key = required("STRIPE_SECRET_KEY");
+    const mode = this.deploymentEnvironment === "production" ? "live" : "test";
+    if (
+      !key.startsWith("sk_" + mode + "_") &&
+      !key.startsWith("rk_" + mode + "_")
+    )
+      throw new ConfigurationError("STRIPE_SECRET_KEY");
+    return key;
+  }
+  get stripeOffering() {
+    const price = required("STRIPE_DESKTOP_PRICE_ID");
+    const product = required("STRIPE_DESKTOP_PRODUCT_ID");
+    if (!/^price_[a-z0-9_]+$/i.test(price))
+      throw new ConfigurationError("STRIPE_DESKTOP_PRICE_ID");
+    if (!/^prod_[a-z0-9_]+$/i.test(product))
+      throw new ConfigurationError("STRIPE_DESKTOP_PRODUCT_ID");
+    return {
+      price,
+      product,
+      origin: exactOrigin(
+        required("STRIPE_CHECKOUT_SITE_ORIGIN"),
+        "STRIPE_CHECKOUT_SITE_ORIGIN",
+        this.deploymentEnvironment === "production" ||
+          this.deploymentEnvironment === "preview",
+      ),
+    };
+  }
   get lemonSqueezyWebhookSecret(): string {
     return required("LEMONSQUEEZY_WEBHOOK_SECRET");
   }

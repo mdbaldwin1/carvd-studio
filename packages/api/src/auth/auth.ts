@@ -13,7 +13,7 @@ import { twoFactor } from "better-auth/plugins/two-factor";
 import { fromNodeHeaders } from "better-auth/node";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, sql } from "drizzle-orm";
-import { isIP } from "node:net";
+import { trustedClientAddress } from "../common/client-address";
 import { identityMail, verifyOpaqueEmail } from "./auth-mail";
 import getRawBody from "raw-body";
 import type { NextFunction, Request, Response } from "express";
@@ -193,14 +193,7 @@ export class AuthService {
   }
   private headers(req: Request) {
     const headers = fromNodeHeaders(req.headers);
-    const vercelIP =
-      process.env.VERCEL === "1"
-        ? req.headers["x-vercel-forwarded-for"]
-        : undefined;
-    const ip =
-      typeof vercelIP === "string" && isIP(vercelIP)
-        ? vercelIP
-        : req.socket.remoteAddress;
+    const ip = trustedClientAddress(req);
     // Better Auth reads this server-assigned header for both rate limiting and session metadata.
     headers.delete("x-carvd-client-ip");
     if (ip) headers.set("x-carvd-client-ip", ip);
