@@ -92,6 +92,13 @@
       "when": 1796076093101,
       "tag": "0012_affiliate_program",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796077183175,
+      "tag": "0013_affiliate_reconciliation",
+      "breakpoints": true
     }
   ]
 }

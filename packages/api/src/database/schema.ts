@@ -2,6 +2,9 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
+  bigserial,
+  primaryKey,
+  foreignKey,
   boolean,
   check,
   date,
@@ -313,7 +316,7 @@ export const adminAuditEvents = pgTable(
     or (${t.action} in ('license.reveal','license.revoke') and ${t.targetType} = 'license' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'customer.reveal-email' and ${t.targetType} = 'customer' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'device.deactivate' and ${t.targetType} = 'device' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
-    or (${t.action} in ('affiliate.approve','affiliate.payout','affiliate.adjust','affiliate.suspend','affiliate.coupon','affiliate.complimentary','affiliate.terms','affiliate.review','affiliate.code','affiliate.note') and ${t.targetType} = 'affiliate' and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} in ('affiliate.approve','affiliate.payout','affiliate.adjust','affiliate.suspend','affiliate.coupon','affiliate.complimentary','affiliate.terms','affiliate.review','affiliate.code','affiliate.note','affiliate.reserve','affiliate.abandon') and ${t.targetType} = 'affiliate' and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'affiliate.invite' and ${t.targetType} = 'affiliate_invitation' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'license.resend' and ${t.targetType} = 'license' and ${t.metadata} = '{}'::jsonb)
   ) is true`,
@@ -640,6 +643,7 @@ export const affiliateSales = pgTable(
     net: bigint("net", { mode: "bigint" }).notNull(),
     total: bigint("total", { mode: "bigint" }).notNull(),
     evidence: text("evidence").notNull(),
+    evidenceDetails: jsonb("evidence_details"),
     eligibility: text("eligibility").notNull(),
     maturesAt: time("matures_at").notNull(),
   },
@@ -662,6 +666,7 @@ export const affiliateEntries = pgTable(
     kind: text("kind").notNull(),
     currency: text("currency").notNull(),
     amount: bigint("amount", { mode: "bigint" }).notNull(),
+    source: jsonb("source"),
     reason: text("reason"),
     reference: text("reference"),
     payoutMethod: text("payout_method"),
@@ -749,3 +754,97 @@ export const customerAccounts = pgTable("customer_accounts", {
     .unique()
     .references(() => customers.id),
 });
+
+export const affiliateEligibility = pgTable(
+  "affiliate_eligibility",
+  {
+    sequence: bigserial("sequence", { mode: "bigint" }).primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    active: boolean("active").notNull(),
+    effectiveAt: time("effective_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    index("affiliate_eligibility_at").on(
+      t.affiliateId,
+      t.effectiveAt,
+      t.sequence,
+    ),
+  ],
+);
+export const affiliateSettlementJobs = pgTable(
+  "affiliate_settlement_jobs",
+  {
+    sequence: bigserial("sequence", { mode: "bigint" }).primaryKey(),
+    receiptId: uuid("receipt_id")
+      .notNull()
+      .unique()
+      .references(() => providerEvents.id),
+    intentId: uuid("intent_id").notNull(),
+    sale: boolean("sale").notNull(),
+    coupons: jsonb("coupons").notNull(),
+    refunded: integer("refunded").notNull(),
+    disputed: boolean("disputed").notNull(),
+    source: jsonb("source").notNull(),
+    processedAt: time("processed_at"),
+    lastAttemptAt: time("last_attempt_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "affiliate_job_intent_fk",
+      columns: [t.intentId],
+      foreignColumns: [stripePurchaseIntents.id],
+    }),
+    index("affiliate_settlement_pending")
+      .on(t.intentId, t.sequence)
+      .where(sql`${t.processedAt} is null`),
+  ],
+);
+export const affiliatePayoutBatches = pgTable(
+  "affiliate_payout_batches",
+  {
+    id: identifier(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    currency: text("currency").notNull(),
+    amount: bigint("amount", { mode: "bigint" }).notNull(),
+    state: text("state").notNull().default("preparing"),
+    createdAt: createdAt(),
+    payoutId: uuid("payout_id")
+      .unique()
+      .references(() => affiliateEntries.id),
+  },
+  (t) => [
+    uniqueIndex("one_reserved_currency")
+      .on(t.affiliateId, t.currency)
+      .where(sql`${t.state} in ('preparing','reserved')`),
+    check(
+      "affiliate_batch_state",
+      sql`${t.amount}>0 and ${t.state} in ('preparing','reserved','recorded','abandoned') and (${t.state}='recorded')=(${t.payoutId} is not null)`,
+    ),
+  ],
+);
+export const affiliatePayoutSelection = pgTable(
+  "affiliate_payout_selection",
+  {
+    batchId: uuid("batch_id").notNull(),
+    entryId: uuid("entry_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.batchId, t.entryId] }),
+    foreignKey({
+      name: "affiliate_selection_batch_fk",
+      columns: [t.batchId],
+      foreignColumns: [affiliatePayoutBatches.id],
+    }),
+    foreignKey({
+      name: "affiliate_selection_approved_fk",
+      columns: [t.entryId],
+      foreignColumns: [affiliateApprovals.entryId],
+    }),
+  ],
+);

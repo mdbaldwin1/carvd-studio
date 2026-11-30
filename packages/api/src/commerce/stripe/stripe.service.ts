@@ -185,7 +185,7 @@ export class StripeService {
       if (
         change.kind === "checkout" &&
         change.expectsPaid &&
-        session.payment_status !== "paid"
+        !["paid", "no_payment_required"].includes(session.payment_status)
       )
         throw new ServiceUnavailableException();
       if (

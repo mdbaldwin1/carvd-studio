@@ -1,3 +1,5 @@
+import { Headers } from "@nestjs/common";
+import { authorizeCron } from "../common/cron-authorization";
 import {
   Body,
   Controller,
@@ -100,7 +102,13 @@ export class ReferralController {
 class CurrencyDto extends ConfirmDto {
   @Matches(/^[A-Z]{3}$/) currency!: string;
 }
-class PayoutDto extends CurrencyDto {
+class ReserveDto extends CurrencyDto {
+  @Matches(/^[1-9]\d{0,18}$/) expectedMinor!: string;
+}
+class BatchDto extends CurrencyDto {
+  @IsUUID() batchId!: string;
+}
+class PayoutDto extends BatchDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/) paidOn!: string;
   @IsIn(["bank_transfer", "check", "payment_service", "other"]) method!: string;
   @Matches(/^[1-9]\d{0,18}$/) expectedMinor!: string;
@@ -180,6 +188,32 @@ export class AffiliateAdminController {
       currency: b.currency,
     });
   }
+  @Post(":id/payout-reservations")
+  @HttpCode(200)
+  @UseGuards(RecentAdminAuthGuard)
+  reserve(
+    @Req() req: AuthenticatedRequest,
+    @memberId() id: string,
+    @Body(strictValidationPipe(ReserveDto)) b: ReserveDto,
+  ) {
+    return this.repo.command(commandContext(req, b), id, "reserve", {
+      currency: b.currency,
+      expectedMinor: b.expectedMinor,
+    });
+  }
+  @Post(":id/payout-reservations/abandon")
+  @HttpCode(200)
+  @UseGuards(RecentAdminAuthGuard)
+  abandon(
+    @Req() req: AuthenticatedRequest,
+    @memberId() id: string,
+    @Body(strictValidationPipe(BatchDto)) b: BatchDto,
+  ) {
+    return this.repo.command(commandContext(req, b), id, "abandon", {
+      currency: b.currency,
+      batchId: b.batchId,
+    });
+  }
   @Post(":id/payout")
   @HttpCode(200)
   @UseGuards(RecentAdminAuthGuard)
@@ -191,6 +225,7 @@ export class AffiliateAdminController {
     return this.repo.command(commandContext(req, b), id, "payout", {
       currency: b.currency,
       reference: b.reference,
+      batchId: b.batchId,
       expectedMinor: b.expectedMinor,
       paidOn: b.paidOn,
       method: b.method,
@@ -296,5 +331,18 @@ export class AffiliateAdminController {
       ...(b.customerId ? { customerId: b.customerId } : {}),
       ...(b.createCustomer ? { createCustomer: "true" } : {}),
     });
+  }
+}
+
+@Controller("cron")
+export class AffiliateReconciliationController {
+  constructor(
+    @Inject(AffiliateRepository) private readonly repo: AffiliateRepository,
+  ) {}
+  @Get("affiliate-reconciliation") run(
+    @Headers("authorization") authorization: string | undefined,
+  ) {
+    authorizeCron(authorization);
+    return this.repo.retryPending();
   }
 }

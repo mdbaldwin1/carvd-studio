@@ -18,7 +18,6 @@ import {
   stripeId,
   type PaymentChange,
 } from "../commerce/stripe/stripe-events";
-import type { SettledReferral } from "./affiliate.repository";
 import { AdminRepository } from "./admin.repository";
 import {
   DRIZZLE_DATABASE,
@@ -27,6 +26,7 @@ import {
 } from "./database.provider";
 import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
 import {
+  affiliateSettlementJobs,
   customers,
   deliveryOutbox,
   entitlements,
@@ -44,10 +44,7 @@ export abstract class CheckoutAttribution {
     tx: DatabaseTransaction,
     token: string | undefined,
   ): Promise<string | null>;
-  abstract reconcile(
-    tx: DatabaseTransaction,
-    sale: SettledReferral,
-  ): Promise<void>;
+  abstract processIntent(intentId: string): Promise<unknown>;
 }
 type Intent = typeof intents.$inferSelect;
 type Receipt = {
@@ -215,7 +212,7 @@ export class StripeRepository {
     session: Stripe.Checkout.Session,
     change: PaymentChange,
   ) {
-    return this.access.get().transaction(async (tx) => {
+    const pendingIntent = await this.access.get().transaction(async (tx) => {
       // Share the legacy reconciliation/replacement lock so customer linking and license
       // state changes see any just-committed import or replacement.
       await tx.execute(
@@ -291,8 +288,19 @@ export class StripeRepository {
             .returning({ id: stripeDisputes.id });
           if (!saved.length) throw new BadRequestException();
         }
-      } else if (change.expectsPaid && session.payment_status === "paid") {
+      } else if (
+        change.expectsPaid &&
+        ["paid", "no_payment_required"].includes(session.payment_status)
+      ) {
         const paid = paidLine(session, intent.offerPrice, intent.offerProduct);
+        if (
+          paid.total === 0 &&
+          (receipt.type !== "checkout.session.completed" ||
+            !intent.allowPromotionCodes ||
+            intent.offerUnitAmount !== session.amount_subtotal ||
+            intent.offerCurrency !== session.currency)
+        )
+          throw new BadRequestException();
         if (!intent.purchaseId) {
           update.purchaseId = await this.fulfill(
             tx,
@@ -311,22 +319,53 @@ export class StripeRepository {
         .set(update)
         .where(eq(intents.id, intent.id))
         .returning();
-      if (current!.purchaseId) {
-        const coupons = !intent.purchaseId
-          ? (session.discounts ?? []).map(
-              ({ coupon, promotion_code: promotion }) =>
-                objectId(coupon) ??
-                (promotion &&
-                typeof promotion !== "string" &&
-                promotion.promotion.type === "coupon"
-                  ? objectId(promotion.promotion.coupon ?? null)
-                  : undefined) ??
-                "",
-            )
-          : [];
-        await this.reconcile(tx, current!, coupons, !intent.purchaseId);
-      }
+      const disputed = current!.purchaseId
+        ? await this.reconcile(tx, current!)
+        : (
+            await tx
+              .select()
+              .from(stripeDisputes)
+              .where(eq(stripeDisputes.intentId, intent.id))
+          ).some((d) => d.state === "open" || d.state === "lost");
+      const sale = !intent.purchaseId && Boolean(current!.purchaseId);
+      if (!sale && change.kind === "checkout") return;
+      const coupons = sale
+        ? (session.discounts ?? []).map(
+            ({ coupon, promotion_code: promotion }) =>
+              objectId(coupon) ??
+              (promotion &&
+              typeof promotion !== "string" &&
+              promotion.promotion.type === "coupon"
+                ? objectId(promotion.promotion.coupon ?? null)
+                : undefined) ??
+              "",
+          )
+        : [];
+      // Persist financial observation with its receipt. Accounting executes only after
+      // this transaction has committed the buyer's access and delivery outbox.
+      await tx.insert(affiliateSettlementJobs).values({
+        receiptId: marker.id,
+        intentId: intent.id,
+        sale,
+        coupons,
+        refunded: sale ? 0 : current!.refundedAmount,
+        disputed: sale ? false : disputed,
+        source: {
+          category: sale ? "sale" : change.kind,
+          eventId: receipt.eventId,
+          resource: receipt.resource,
+          ...(change.kind === "refund" ? { refundIds: change.refundIds } : {}),
+        },
+      });
+      return current!.purchaseId ? intent.id : undefined;
     });
+    if (pendingIntent) {
+      try {
+        await this.attribution.processIntent(pendingIntent);
+      } catch {
+        this.logger.warn("Affiliate accounting remains queued.");
+      }
+    }
   }
 
   private async fulfill(
@@ -444,18 +483,14 @@ export class StripeRepository {
     return purchase!.id;
   }
 
-  private async reconcile(
-    tx: DatabaseTransaction,
-    intent: Intent,
-    couponIds: string[],
-    newPurchase: boolean,
-  ) {
+  private async reconcile(tx: DatabaseTransaction, intent: Intent) {
     const disputes = await tx
       .select({ state: stripeDisputes.state })
       .from(stripeDisputes)
       .where(eq(stripeDisputes.intentId, intent.id));
     const full =
       intent.totalAmount !== null &&
+      intent.totalAmount > 0 &&
       intent.refundedAmount >= intent.totalAmount;
     const lost = disputes.some((d) => d.state === "lost");
     const open = disputes.some((d) => d.state === "open");
@@ -492,16 +527,6 @@ export class StripeRepository {
           isNull(licenses.replacedByLicenseId),
         ),
       );
-    await this.attribution.reconcile(tx, {
-      newPurchase,
-      purchaseId: purchase!.id,
-      attributionId: intent.attributionId,
-      couponIds,
-      currency: intent.currency!,
-      net: intent.netAmount!,
-      total: intent.totalAmount!,
-      refunded: intent.refundedAmount,
-      disputed: open || lost,
-    });
+    return open || lost;
   }
 }

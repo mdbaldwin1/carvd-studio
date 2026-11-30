@@ -193,7 +193,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         )
       ).rows[0]!.id;
       await ctx.db.execute(
-        sql`update purchases set purchased_at=now() where id=${purchase}`,
+        sql`update purchases set purchased_at=now()+interval '2 seconds' where id=${purchase}`,
       );
       const code = (await repo.program(user)).referralCode!;
       const token = await repo.exchange(code, "loopback");
@@ -209,6 +209,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         total: 12000,
         refunded: 0,
         disputed: false,
+        source: {
+          category: "sale" as const,
+          eventId: "evt_fixture",
+          resource: "cs_fixture",
+        },
       };
       const reconcile = (updates: Partial<typeof sale> = {}) =>
         ctx.db.transaction((tx) => repo.reconcile(tx, { ...sale, ...updates }));
@@ -217,7 +222,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         { currency: "USD", pendingMinor: 3000, approvedMinor: 0, paidMinor: 0 },
       ]);
       const act = (
-        action: "approve" | "payout" | "adjust" | "suspend" | "terms",
+        action:
+          | "reserve"
+          | "abandon"
+          | "approve"
+          | "payout"
+          | "adjust"
+          | "suspend"
+          | "terms",
         data: Record<string, string>,
         key = randomUUID(),
       ) =>
@@ -237,9 +249,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         reason: "rounding_correction",
       });
       await act("approve", { currency: "JPY" });
+      const abandoned = (
+        await act("reserve", { currency: "JPY", expectedMinor: "55" })
+      ).resultId;
+      await expect(
+        act("reserve", { currency: "JPY", expectedMinor: "55" }),
+      ).rejects.toThrow();
+      await act("abandon", { currency: "JPY", batchId: abandoned });
+      const batchId = (
+        await act("reserve", { currency: "JPY", expectedMinor: "55" })
+      ).resultId;
       await expect(
         act("payout", {
           currency: "JPY",
+          batchId,
           reference: "batch-mismatch",
           expectedMinor: "56",
           method: "other",
@@ -252,6 +275,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           "payout",
           {
             currency: "JPY",
+            batchId,
             reference: "batch-1",
             expectedMinor: "55",
             method: "bank_transfer",
@@ -263,6 +287,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           "payout",
           {
             currency: "JPY",
+            batchId,
             reference: "batch-1",
             expectedMinor: "55",
             method: "bank_transfer",

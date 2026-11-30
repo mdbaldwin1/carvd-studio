@@ -63,6 +63,9 @@ export async function integrationContext() {
   async function truncateFixture(statement: SQL) {
     await db.transaction(async (tx) => {
       const tables = [
+        "affiliate_eligibility",
+        "affiliate_payout_selection",
+        "affiliate_payout_batches",
         "affiliate_reviews",
         "affiliate_acceptances",
         "affiliate_sales",

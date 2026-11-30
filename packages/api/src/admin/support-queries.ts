@@ -18,6 +18,7 @@ import {
   entitlements,
   licenses,
   purchases,
+  affiliateSales,
 } from "../database/schema";
 import {
   type CustomerSearchDto,
@@ -222,8 +223,28 @@ export class SupportQueries {
               status: purchases.status,
               purchasedAt: purchases.purchasedAt,
               refundedAt: purchases.refundedAt,
+              affiliateAttribution: {
+                affiliateId: affiliateSales.affiliateId,
+                evidence: affiliateSales.evidence,
+                details: affiliateSales.evidenceDetails,
+                version: affiliateSales.version,
+                eligibility: affiliateSales.eligibility,
+                rateBps: affiliateSales.rateBps,
+                windowDays: affiliateSales.windowDays,
+                holdDays: affiliateSales.holdDays,
+                basis: affiliateSales.basis,
+                currency: affiliateSales.currency,
+                currencyExponent: affiliateSales.exponent,
+                netMinor: sql<string>`${affiliateSales.net}::text`,
+                totalMinor: sql<string>`${affiliateSales.total}::text`,
+                maturesAt: affiliateSales.maturesAt,
+              },
             })
             .from(purchases)
+            .leftJoin(
+              affiliateSales,
+              eq(affiliateSales.purchaseId, purchases.id),
+            )
             .where(
               and(
                 eq(purchases.customerId, customerId),

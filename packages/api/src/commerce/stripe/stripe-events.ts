@@ -47,6 +47,7 @@ export type PaymentChange =
   | (Adjustment & { version: number } & (
         | {
             kind: "refund";
+            refundIds: string[];
             refunded: number;
             currency: string;
             lastRefundAt: Date | null;
@@ -72,7 +73,9 @@ export function translate(
           expectsPaid:
             event.type === "checkout.session.async_payment_succeeded" ||
             (event.type === "checkout.session.completed" &&
-              event.data.object.payment_status === "paid"),
+              ["paid", "no_payment_required"].includes(
+                event.data.object.payment_status,
+              )),
         },
       };
     case "charge.refunded": {
@@ -215,6 +218,7 @@ export async function currentAdjustment(
     ...notice,
     version,
     refunded,
+    refundIds: [...ids].sort(),
     currency: session.currency!,
     lastRefundAt: refunded > 0 ? new Date(latest * 1000) : null,
   };
@@ -281,18 +285,31 @@ export function paidLine(
     line.price.type !== "one_time" ||
     !session.currency ||
     !/^[a-z]{3}$/.test(session.currency) ||
-    line.currency !== session.currency ||
-    !payment ||
-    typeof payment === "string" ||
-    payment.currency !== session.currency ||
-    payment.status !== "succeeded"
+    line.currency !== session.currency
   )
     throw new BadRequestException();
   const total = amount(session.amount_total);
-  if (
-    total === 0 ||
-    total !== amount(payment.amount_received) ||
-    total !== amount(line.amount_total)
+  if (total !== amount(line.amount_total)) throw new BadRequestException();
+  if (total === 0) {
+    // A fully discounted one-time Checkout completes without creating a PaymentIntent.
+    const subtotal = amount(line.amount_subtotal);
+    if (
+      payment !== null ||
+      !["paid", "no_payment_required"].includes(session.payment_status) ||
+      subtotal === 0 ||
+      amount(session.amount_subtotal) !== subtotal ||
+      amount(line.amount_discount) !== subtotal ||
+      amount(line.amount_tax) !== 0 ||
+      !session.discounts?.length
+    )
+      throw new BadRequestException();
+  } else if (
+    session.payment_status !== "paid" ||
+    !payment ||
+    typeof payment === "string" ||
+    payment.currency !== session.currency ||
+    payment.status !== "succeeded" ||
+    amount(payment.amount_received) !== total
   )
     throw new BadRequestException();
   // The settled line total includes tax (including inclusive taxes) and discounts.

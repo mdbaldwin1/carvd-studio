@@ -32,6 +32,8 @@ import {
 } from "./database.provider";
 import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
 import {
+  affiliateSettlementJobs,
+  stripePurchaseIntents,
   affiliateAcceptances,
   customerAccounts,
   deliveryOutbox,
@@ -43,7 +45,20 @@ import {
   customers,
 } from "./schema";
 
+export type AffiliateSource = {
+  category:
+    | "sale"
+    | "refund"
+    | "dispute"
+    | "manual_adjustment"
+    | "payout"
+    | "review";
+  eventId?: string;
+  resource: string;
+  refundIds?: string[];
+};
 export interface SettledReferral {
+  source: AffiliateSource;
   newPurchase?: boolean;
   purchaseId: string;
   attributionId: string | null;
@@ -151,6 +166,9 @@ export class AffiliateRepository implements AffiliateProgramPort {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtext('carvd-commerce'))`,
       );
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext('carvd-affiliate-eligibility'))`,
+      );
       const [user] = await tx
         .select()
         .from(authUsers)
@@ -213,7 +231,11 @@ export class AffiliateRepository implements AffiliateProgramPort {
           .where(eq(affiliateMembers.id, invite.id));
       await tx
         .insert(affiliateAcceptances)
-        .values({ affiliateId: invite.id, version })
+        .values({
+          affiliateId: invite.id,
+          version,
+          acceptedAt: sql`clock_timestamp()`,
+        })
         .onConflictDoNothing();
       await tx
         .update(affiliateInvitations)
@@ -279,7 +301,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
         sql`delete from affiliate_clicks where day<((now() at time zone 'UTC')::date-30)::text`,
       );
       await tx.execute(sql`delete from affiliate_tokens where id in (select t.id from affiliate_tokens t where expires_at<now()
-        and not exists(select 1 from stripe_purchase_intents i where i.attribution_id=t.id and i.purchase_id is null)
+        and not exists(select 1 from stripe_purchase_intents i where i.attribution_id=t.id and (i.purchase_id is null or exists(select 1 from affiliate_settlement_jobs j where j.intent_id=i.id and j.sale and j.processed_at is null)))
         limit 32 for update skip locked)`);
       return { token, maxAge: result.rows[0]!.max_age * 1000 };
     });
@@ -351,10 +373,10 @@ export class AffiliateRepository implements AffiliateProgramPort {
   }
 
   async reconcile(tx: DatabaseTransaction, s: SettledReferral) {
-    // Stripe locks its intent before this call. Re-entering from a later event uses the
-    // immutable sale snapshot, including after the member is suspended or the token expires.
+    // Serialize accounting without holding a buyer's purchase or intent row lock.
+    // Later adjustments continue using the immutable sale snapshot.
     await tx.execute(
-      sql`select id from purchases where id=${s.purchaseId} for update`,
+      sql`select pg_advisory_xact_lock(hashtextextended(${s.purchaseId},72))`,
     );
     let sale = (
       await tx.execute<SaleSnapshot>(
@@ -362,6 +384,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
       )
     ).rows[0];
     if (!sale) {
+      if (s.total === 0) return;
       if (s.newPurchase === false || (!s.attributionId && !s.couponIds.length))
         return;
       const exponent = currencyExponent(s.currency);
@@ -369,14 +392,30 @@ export class AffiliateRepository implements AffiliateProgramPort {
         this.logger.warn("Unsupported affiliate settlement currency.");
         return;
       }
+      await tx.execute(
+        sql`select pg_advisory_xact_lock_shared(hashtext('carvd-affiliate-eligibility'))`,
+      );
       const coupon = s.couponIds.length === 1 ? s.couponIds[0] : null;
+      // Wait for any in-flight identity/role mutation. Evaluate its committed history
+      // in the following statement, which obtains a fresh READ COMMITTED snapshot.
+      await tx.execute(sql`select m.id from affiliate_members m where m.id in (
+        select affiliate_id from affiliate_tokens where id=${s.attributionId}
+        union select affiliate_id from affiliate_coupons where coupon=${coupon ?? null}
+      ) order by m.id for update`);
       const candidate = await tx.execute<{
         id: string;
         evidence: string;
-      }>(sql`select m.id,case when r.id is not null then 'click' else 'coupon' end as evidence
-        from affiliate_members m ${active} join purchases p on p.id=${s.purchaseId} left join affiliate_tokens r on r.affiliate_id=m.id and r.id=${s.attributionId} and r.revoked_at is null
-        left join affiliate_coupons c on c.affiliate_id=m.id and c.coupon=${coupon ?? null} and c.bound_at < p.purchased_at + interval '1 second' where r.id is not null or c.coupon is not null
-        order by (r.id is not null) desc limit 1 for update of m,profile`);
+        details: Record<string, string>;
+      }>(sql`select m.id,case when r.id is not null then 'click' else 'coupon' end as evidence,
+        case when r.id is not null then jsonb_build_object('tokenId',r.id,'issuedAt',r.issued_at,'expiresAt',r.expires_at)
+          else jsonb_build_object('couponId',c.coupon,'boundAt',c.bound_at) end as details
+        from affiliate_members m join purchases p on p.id=${s.purchaseId}
+        join lateral (select h.active from affiliate_eligibility h where h.affiliate_id=m.id and h.effective_at<=p.purchased_at order by h.effective_at desc,h.sequence desc limit 1) historic on historic.active
+        left join affiliate_tokens r on r.affiliate_id=m.id and r.id=${s.attributionId} and r.issued_at<=p.purchased_at
+          and r.expires_at>=p.purchased_at+interval '1 second' and (r.revoked_at is null or r.revoked_at>=p.purchased_at+interval '1 second')
+        left join affiliate_coupons c on c.affiliate_id=m.id and c.coupon=${coupon ?? null} and c.bound_at<=p.purchased_at where (r.id is not null or c.coupon is not null)
+        and not exists(select 1 from affiliate_eligibility h where h.affiliate_id=m.id and not h.active and h.effective_at>p.purchased_at and h.effective_at<p.purchased_at+interval '1 second')
+        order by (r.id is not null) desc limit 1 for update of m`);
       const member = candidate.rows[0];
       if (!member) return;
       const details = (
@@ -394,10 +433,10 @@ export class AffiliateRepository implements AffiliateProgramPort {
         details.buyer_hash === details.invited_hash ||
         details.buyer_hash === this.emailHash(details.owner_email);
       sale = (
-        await tx.execute<SaleSnapshot>(sql`insert into affiliate_sales(purchase_id,affiliate_id,version,rate_bps,window_days,hold_days,basis,currency,exponent,net,total,evidence,eligibility,matures_at)
-        select p.id,m.id,t.version,t.rate_bps,t.window_days,t.hold_days,t.basis,${s.currency.toUpperCase()},${exponent},${s.net},${s.total},${member.evidence},${self ? "self_review" : "eligible"},
+        await tx.execute<SaleSnapshot>(sql`insert into affiliate_sales(purchase_id,affiliate_id,version,rate_bps,window_days,hold_days,basis,currency,exponent,net,total,evidence,evidence_details,eligibility,matures_at)
+        select p.id,m.id,t.version,t.rate_bps,t.window_days,t.hold_days,t.basis,${s.currency.toUpperCase()},${exponent},${s.net},${s.total},${member.evidence},${JSON.stringify(member.details)}::jsonb,${self ? "self_review" : "eligible"},
         p.purchased_at+make_interval(days=>t.hold_days) from affiliate_members m join purchases p on p.id=${s.purchaseId}
-        join lateral (select a.version from affiliate_acceptances a where a.affiliate_id=m.id and a.accepted_at < p.purchased_at + interval '1 second'
+        join lateral (select a.version from affiliate_acceptances a where a.affiliate_id=m.id and a.accepted_at<=p.purchased_at and not exists(select 1 from affiliate_acceptances newer where newer.affiliate_id=m.id and newer.accepted_at>p.purchased_at and newer.accepted_at<p.purchased_at+interval '1 second')
           order by a.accepted_at desc limit 1) accepted on true
         join affiliate_terms t on t.version=accepted.version where m.id=${member.id} returning *`)
       ).rows[0];
@@ -427,6 +466,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
           affiliateId: sale.affiliate_id,
           purchaseId: s.purchaseId,
           kind: "earned",
+          source: s.source,
           currency: sale.currency,
           amount: earned,
           maturesAt: new Date(sale.matures_at),
@@ -456,6 +496,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
         affiliateId: sale.affiliate_id,
         purchaseId: s.purchaseId,
         kind: "refund_adjustment",
+        source: s.source,
         currency: sale.currency,
         amount: delta,
         maturesAt: new Date(sale.matures_at),
@@ -467,6 +508,88 @@ export class AffiliateRepository implements AffiliateProgramPort {
       );
   }
 
+  /** A single intent is ordered even when separate workers claim different events.
+   * The initial sale precedes adjustments observed before its paid webhook. */
+  async processIntent(intentId: string) {
+    return this.access.get().transaction(async (tx) => {
+      await tx.execute(sql`set local lock_timeout='500ms'`);
+      const claimed = await tx.execute<{ owned: boolean }>(
+        sql`select pg_try_advisory_xact_lock(hashtextextended(${intentId},73)) as owned`,
+      );
+      if (!claimed.rows[0]!.owned) return { processed: 0, failed: 0 };
+      const [intent] = await tx
+        .select()
+        .from(stripePurchaseIntents)
+        .where(eq(stripePurchaseIntents.id, intentId));
+      if (!intent?.purchaseId) return { processed: 0, failed: 0 };
+      // A Stripe timestamp identifies a whole second. A change later in that same
+      // second can still disqualify the referral; leave the durable job pending.
+      const elapsed = await tx.execute(
+        sql`select 1 from purchases where id=${intent.purchaseId} and purchased_at+interval '1 second'<=clock_timestamp()`,
+      );
+      if (!elapsed.rowCount) return { processed: 0, failed: 0 };
+      const rows = await tx.execute<{
+        sequence: string;
+        sale: boolean;
+        coupons: string[];
+        refunded: number;
+        disputed: boolean;
+        source: AffiliateSource;
+      }>(
+        sql`select * from affiliate_settlement_jobs where intent_id=${intentId} and processed_at is null order by sale desc,sequence limit 25 for update`,
+      );
+      let processed = 0;
+      for (const job of rows.rows) {
+        try {
+          await tx.transaction(async (stage) => {
+            await this.reconcile(stage, {
+              purchaseId: intent.purchaseId!,
+              newPurchase: job.sale,
+              attributionId: intent.attributionId,
+              couponIds: job.coupons,
+              currency: intent.currency!,
+              net: intent.netAmount!,
+              total: intent.totalAmount!,
+              refunded: job.refunded,
+              disputed: job.disputed,
+              source: job.source,
+            });
+            await stage
+              .update(affiliateSettlementJobs)
+              .set({ processedAt: new Date() })
+              .where(
+                eq(affiliateSettlementJobs.sequence, BigInt(job.sequence)),
+              );
+          });
+          processed++;
+        } catch {
+          await tx.execute(
+            sql`update affiliate_settlement_jobs set last_attempt_at=clock_timestamp() where intent_id=${intentId} and processed_at is null`,
+          );
+          this.logger.warn("Affiliate accounting remains queued.");
+          return { processed, failed: 1 };
+        }
+      }
+      return { processed, failed: 0 };
+    });
+  }
+  async retryPending() {
+    const due = await this.access.get().execute<{
+      id: string;
+    }>(sql`select i.id from stripe_purchase_intents i join purchases p on p.id=i.purchase_id join affiliate_settlement_jobs j on j.intent_id=i.id where p.purchased_at+interval '1 second'<=clock_timestamp() and j.processed_at is null group by i.id order by max(j.last_attempt_at) nulls first,min(j.sequence) limit 10`);
+    const totals = { processed: 0, failed: 0 };
+    for (const { id } of due.rows) {
+      try {
+        const result = await this.processIntent(id);
+        totals.processed += result.processed;
+        totals.failed += result.failed;
+      } catch {
+        this.logger.warn("Affiliate reconciliation attempt interrupted.");
+        totals.failed++;
+      }
+    }
+    return totals;
+  }
   async members(page: Page) {
     const cursor = page.cursor ? sql`where m.id>${page.cursor}` : sql``;
     const result = await this.access.get().execute<{
@@ -505,19 +628,38 @@ export class AffiliateRepository implements AffiliateProgramPort {
           await this.access.get().execute<{
             id: string;
             kind: string;
+            purchase_id: string | null;
+            source: AffiliateSource | null;
+            attribution: Record<string, unknown> | null;
             reason: string | null;
             reference: string | null;
             paid_on: string | null;
             method: string | null;
             matures_at: string;
-          }>(sql`select id,kind,reason,reference,paid_on::text,payout_method as method,matures_at from affiliate_entries where affiliate_id=${id} and id in (${sql.join(ids, sql`,`)}) order by created_at desc,id desc`)
+          }>(sql`select e.id,e.kind,e.purchase_id,e.source,e.reason,e.reference,e.paid_on::text,e.payout_method as method,e.matures_at,
+              (select jsonb_build_object('version',a.version,'evidence',a.evidence,'details',a.evidence_details,'eligibility',a.eligibility,'rateBps',a.rate_bps,'basis',a.basis,'currency',a.currency,'netMinor',a.net::text,'totalMinor',a.total::text,'windowDays',a.window_days,'holdDays',a.hold_days) from affiliate_sales a where a.purchase_id=e.purchase_id) as attribution from affiliate_entries e where e.affiliate_id=${id} and id in (${sql.join(ids, sql`,`)}) order by created_at desc,id desc`)
         ).rows
       : [];
+    const reservations = await this.access.get().execute<{
+      id: string;
+      currency: string;
+      amount: string;
+      entry_ids: string[];
+    }>(sql`select b.id,b.currency,b.amount::text,array(select entry_id from affiliate_payout_selection where batch_id=b.id order by entry_id) as entry_ids from affiliate_payout_batches b where b.affiliate_id=${id} and b.state='reserved' order by b.currency`);
     return {
       ...history,
+      reservedBatches: reservations.rows.map((b) => ({
+        batchId: b.id,
+        currency: b.currency,
+        amountMinor: b.amount,
+        entryIds: b.entry_ids,
+      })),
       ledger: ledger.map((r, i) => ({
         ...history.items[i]!,
         kind: r.kind,
+        purchaseId: r.purchase_id,
+        source: r.source,
+        attribution: r.attribution,
         reason: r.reason,
         reference: r.reference,
         paidOn: r.paid_on,
@@ -551,7 +693,15 @@ export class AffiliateRepository implements AffiliateProgramPort {
     const resultId = await this.admin.withAudit(
       { ...ctx, targetId: id, action: `affiliate.${action}`, inputHash },
       async (tx) => {
-        if (action === "complimentary" || action === "review")
+        if (action === "review")
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${data.purchaseId!},72))`,
+          );
+        if (["code", "suspend", "terms", "coupon"].includes(action))
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext('carvd-affiliate-eligibility'))`,
+          );
+        if (action === "complimentary")
           await tx.execute(
             sql`select pg_advisory_xact_lock(hashtext('carvd-commerce'))`,
           );
@@ -568,7 +718,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
             if (!["revoke", "generate"].includes(data.operation ?? ""))
               throw new BadRequestException();
             await tx.execute(
-              sql`update affiliate_tokens set revoked_at=now() where affiliate_id=${id} and revoked_at is null`,
+              sql`update affiliate_tokens set revoked_at=clock_timestamp() where affiliate_id=${id} and revoked_at is null`,
             );
             await tx
               .update(affiliateMembers)
@@ -609,7 +759,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
             if (!changed.rowCount) throw new ConflictException();
             if (suspended)
               await tx.execute(
-                sql`update affiliate_tokens set revoked_at=now() where affiliate_id=${id} and revoked_at is null`,
+                sql`update affiliate_tokens set revoked_at=clock_timestamp() where affiliate_id=${id} and revoked_at is null`,
               );
             return id;
           }
@@ -617,7 +767,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
             if (!/^[a-zA-Z0-9_-]{1,80}$/.test(data.coupon ?? ""))
               throw new BadRequestException();
             const bound = await tx.execute(
-              sql`insert into affiliate_coupons(coupon,affiliate_id) values(${data.coupon!},${id}) on conflict(coupon) do update set affiliate_id=excluded.affiliate_id where affiliate_coupons.affiliate_id=excluded.affiliate_id returning affiliate_id`,
+              sql`insert into affiliate_coupons(coupon,affiliate_id,bound_at) values(${data.coupon!},${id},clock_timestamp()) on conflict(coupon) do update set affiliate_id=excluded.affiliate_id where affiliate_coupons.affiliate_id=excluded.affiliate_id returning affiliate_id`,
             );
             if (!bound.rowCount) throw new ConflictException();
             return id;
@@ -654,13 +804,37 @@ export class AffiliateRepository implements AffiliateProgramPort {
               exists(select 1 from stripe_disputes d where d.intent_id=i.id and d.state in ('open','lost')) as disputed from stripe_purchase_intents i where i.purchase_id=${data.purchaseId!}`)
       ).rows[0];
       if (!row) throw new ConflictException();
-      await this.reconcile(tx, {
-        ...row,
-        purchaseId: data.purchaseId!,
-        attributionId: null,
-        couponIds: [],
-        newPurchase: false,
-      });
+      const sources = await tx.execute<{
+        sale: boolean;
+        source: AffiliateSource;
+        refunded: number;
+        disputed: boolean;
+      }>(
+        sql`select j.sale,j.source,j.refunded,j.disputed from affiliate_settlement_jobs j join stripe_purchase_intents i on i.id=j.intent_id where i.purchase_id=${data.purchaseId!} and j.processed_at is not null order by j.sale desc,j.sequence`,
+      );
+      // Historical 0012 records predate the observation queue. Mark their reviewed correction explicitly.
+      const observations = sources.rowCount
+        ? sources.rows
+        : [
+            {
+              ...row,
+              source: {
+                category: "review" as const,
+                resource: data.purchaseId!,
+              },
+            },
+          ];
+      for (const observation of observations)
+        await this.reconcile(tx, {
+          ...row,
+          refunded: observation.refunded,
+          disputed: observation.disputed,
+          source: observation.source,
+          purchaseId: data.purchaseId!,
+          attributionId: null,
+          couponIds: [],
+          newPurchase: false,
+        });
     }
     return data.purchaseId!;
   }
@@ -785,7 +959,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
   private async recordCommissionCommand(
     tx: DatabaseTransaction,
     id: string,
-    action: "approve" | "adjust" | "payout",
+    action: "approve" | "adjust" | "payout" | "reserve" | "abandon",
     data: Record<string, string>,
   ) {
     const currency = data.currency ?? "";
@@ -800,11 +974,14 @@ export class AffiliateRepository implements AffiliateProgramPort {
         !reasons.includes(data.reason ?? "")
       )
         throw new BadRequestException();
+      const adjustmentId = randomUUID();
       const [entry] = await tx
         .insert(affiliateEntries)
         .values({
           affiliateId: id,
+          id: adjustmentId,
           kind: "manual_adjustment",
+          source: { category: "manual_adjustment", resource: adjustmentId },
           currency,
           amount: BigInt(data.amountMinor!),
           reason: data.reason!,
@@ -820,6 +997,47 @@ export class AffiliateRepository implements AffiliateProgramPort {
           on conflict do nothing returning entry_id`);
       if (!approved.rowCount) throw new ConflictException();
       return id;
+    }
+    if (action === "reserve") {
+      if (!/^[1-9]\d{0,18}$/.test(data.expectedMinor ?? ""))
+        throw new BadRequestException();
+      const available = sql`select e.id,e.amount ${entryJoins} where e.affiliate_id=${id} and e.currency=${currency} and approval.entry_id is not null and allocation.entry_id is null`;
+      const batch = await tx.execute<{
+        id: string;
+      }>(sql`insert into affiliate_payout_batches(affiliate_id,currency,amount)
+        select ${id},${currency},sum(amount) from (${available}) a having sum(amount)=${data.expectedMinor!}::numeric on conflict do nothing returning id`);
+      if (!batch.rowCount) throw new ConflictException();
+      const batchId = batch.rows[0]!.id;
+      await tx.execute(
+        sql`insert into affiliate_payout_selection(batch_id,entry_id) select ${batchId},id from (${available}) a`,
+      );
+      await tx.execute(
+        sql`update affiliate_payout_batches set state='reserved' where id=${batchId}`,
+      );
+      return batchId;
+    }
+    if (
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.batchId ?? "")
+    )
+      throw new BadRequestException();
+    const reservation = (
+      await tx.execute<{
+        id: string;
+        amount: string;
+        state: string;
+        payout_id: string | null;
+      }>(
+        sql`select * from affiliate_payout_batches where id=${data.batchId!} and affiliate_id=${id} and currency=${currency} for update`,
+      )
+    ).rows[0];
+    if (!reservation) throw new ConflictException();
+    if (action === "abandon") {
+      if (reservation.state === "recorded") throw new ConflictException();
+      if (reservation.state === "reserved")
+        await tx.execute(
+          sql`update affiliate_payout_batches set state='abandoned' where id=${reservation.id}`,
+        );
+      return reservation.id;
     }
     if (
       action !== "payout" ||
@@ -839,19 +1057,40 @@ export class AffiliateRepository implements AffiliateProgramPort {
       paidOn > new Date().toISOString().slice(0, 10)
     )
       throw new BadRequestException();
-    const duplicate = await tx.execute(
-      sql`select id from affiliate_entries where affiliate_id=${id} and kind='payout' and currency=${currency} and reference=${data.reference!}`,
-    );
-    if (duplicate.rowCount) throw new ConflictException();
-    const available = sql`select e.id,e.amount ${entryJoins} where e.affiliate_id=${id} and e.currency=${currency} and approval.entry_id is not null and allocation.entry_id is null`;
-    const batch = await tx.execute<{
-      id: string;
-    }>(sql`insert into affiliate_entries(affiliate_id,kind,currency,amount,reference,payout_method,paid_on,matures_at)
-        select ${id},'payout',${currency},-sum(amount),${data.reference!},${data.method!},${paidOn}::date,now() from (${available}) a having sum(amount)=${data.expectedMinor!}::numeric returning id`);
-    if (!batch.rowCount) throw new ConflictException();
-    const payoutId = batch.rows[0]!.id;
+    if (
+      reservation.state === "abandoned" ||
+      reservation.amount !== data.expectedMinor
+    )
+      throw new ConflictException();
+    if (reservation.state === "recorded") {
+      const existing = await tx.execute(
+        sql`select id from affiliate_entries where id=${reservation.payout_id} and reference=${data.reference!} and paid_on=${paidOn}::date and payout_method=${data.method!}`,
+      );
+      if (!existing.rowCount) throw new ConflictException();
+      return reservation.payout_id!;
+    }
+    const payout = await tx
+      .insert(affiliateEntries)
+      .values({
+        affiliateId: id,
+        kind: "payout",
+        currency,
+        amount: -BigInt(reservation.amount),
+        reference: data.reference!,
+        payoutMethod: data.method!,
+        paidOn,
+        maturesAt: new Date(),
+        source: { category: "payout", resource: reservation.id },
+      })
+      .onConflictDoNothing()
+      .returning({ id: affiliateEntries.id });
+    if (!payout[0]) throw new ConflictException();
+    const payoutId = payout[0].id;
     await tx.execute(
-      sql`insert into affiliate_allocations(entry_id,payout_id) select a.id,${payoutId} from (${available}) a`,
+      sql`insert into affiliate_allocations(entry_id,payout_id) select entry_id,${payoutId} from affiliate_payout_selection where batch_id=${reservation.id}`,
+    );
+    await tx.execute(
+      sql`update affiliate_payout_batches set state='recorded',payout_id=${payoutId} where id=${reservation.id}`,
     );
     return payoutId;
   }

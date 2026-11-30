@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Fully discounted Stripe orders can issue a license. Affiliate accounting retries independently of license delivery, and administrators can reserve a payout before transferring funds.
+
 - The API supports an invite-only affiliate program with versioned agreements, first-party referral links, redacted commission history, and manual payout records by currency. Refunds and disputes update the ledger automatically.
 
 - Stripe checkout can now open in the same tab, show payment progress on return, and resume a pending payment if the return page is interrupted. License emails are queued with each purchase, retry after a delivery interruption, and can be resent by support.

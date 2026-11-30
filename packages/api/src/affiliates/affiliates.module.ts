@@ -4,6 +4,7 @@ import { AffiliateRepository } from "../database/affiliate.repository";
 import { Configuration } from "../config/configuration";
 import {
   AffiliateAdminController,
+  AffiliateReconciliationController,
   ReferralController,
 } from "./program.controller";
 import { AffiliatesController } from "./affiliates.controller";
@@ -19,6 +20,7 @@ import { AFFILIATE_PROGRAM, AffiliatesService } from "./affiliates.service";
   controllers: [
     AffiliatesController,
     AffiliateAdminController,
+    AffiliateReconciliationController,
     ReferralController,
   ],
   exports: [AFFILIATE_PROGRAM, AffiliateRepository],

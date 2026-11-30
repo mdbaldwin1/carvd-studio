@@ -7,6 +7,8 @@ export interface AdminCommandContext {
   idempotencyKey: string;
 }
 export type AffiliateAction =
+  | "reserve"
+  | "abandon"
   | "approve"
   | "payout"
   | "adjust"
@@ -79,6 +81,8 @@ export class AuditService {
               : ("license" as const),
           payloadHash: digest(JSON.stringify([command.activationLimit])),
         };
+      case "affiliate.reserve":
+      case "affiliate.abandon":
       case "affiliate.approve":
       case "affiliate.payout":
       case "affiliate.adjust":

@@ -1,3 +1,12 @@
 {
-  "crons": [{ "path": "/v1/cron/license-delivery", "schedule": "*/5 * * * *" }]
+  "crons": [
+    {
+      "path": "/v1/cron/license-delivery",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/v1/cron/affiliate-reconciliation",
+      "schedule": "*/5 * * * *"
+    }
+  ]
 }
