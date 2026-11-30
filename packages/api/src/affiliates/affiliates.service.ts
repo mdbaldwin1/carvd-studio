@@ -1,14 +1,13 @@
-import {
-  Inject,
-  Injectable,
-  ServiceUnavailableException,
-} from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import type { DatabaseTransaction } from "../database/database.provider";
 import type { PageDto } from "../admin/dto/support.dto";
 
 export const AFFILIATE_PROGRAM = "CARVD_AFFILIATE_PROGRAM";
 export interface AffiliateProgramDetails {
   agreementVersion: string;
+  agreement?: string;
+  disclosure?: string;
+  holdDays?: number;
   rateBps: number;
   attributionWindowDays: number;
   referralCode: string | null;
@@ -19,15 +18,17 @@ export interface AffiliateHistory {
     id: string;
     kind: "sale" | "payout" | "adjustment";
     occurredAt: string;
+    paidOn?: string;
+    method?: string;
     currency: string;
-    amountMinor: number;
+    amountMinor: number | string;
     status: "pending" | "approved" | "paid" | "reversed";
   }>;
   balances: Array<{
     currency: string;
-    pendingMinor: number;
-    approvedMinor: number;
-    paidMinor: number;
+    pendingMinor: number | string;
+    approvedMinor: number | string;
+    paidMinor: number | string;
   }>;
   nextCursor: string | null;
 }
@@ -42,16 +43,6 @@ export interface AffiliateProgramPort {
     input: { invitationId: string; email: string },
   ): Promise<void>;
 }
-// A missing program adapter must not manufacture an invitation or a zero balance.
-const unavailable = async (): Promise<never> => {
-  throw new ServiceUnavailableException();
-};
-export const pendingAffiliateProgram: AffiliateProgramPort = {
-  program: unavailable,
-  history: unavailable,
-  invite: unavailable,
-};
-
 @Injectable()
 export class AffiliatesService {
   constructor(
@@ -59,6 +50,9 @@ export class AffiliatesService {
   ) {}
   async program(userId: string) {
     const {
+      agreement,
+      disclosure,
+      holdDays,
       agreementVersion,
       rateBps,
       attributionWindowDays,
@@ -66,6 +60,9 @@ export class AffiliatesService {
       complimentaryLicenseId,
     } = await this.data.program(userId);
     return {
+      agreement,
+      disclosure,
+      holdDays,
       agreementVersion,
       rateBps,
       attributionWindowDays,
@@ -80,7 +77,17 @@ export class AffiliatesService {
     });
     return {
       items: items.map(
-        ({ id, kind, occurredAt, currency, amountMinor, status }) => ({
+        ({
+          id,
+          kind,
+          occurredAt,
+          currency,
+          amountMinor,
+          status,
+          paidOn,
+          method,
+        }) => ({
+          ...(kind === "payout" && paidOn && method ? { paidOn, method } : {}),
           id,
           kind,
           occurredAt,

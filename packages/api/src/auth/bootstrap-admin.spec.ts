@@ -25,7 +25,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       context = await integrationContext();
     });
     beforeEach(async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, admin_bootstrap cascade`,
       );
     });

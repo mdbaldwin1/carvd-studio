@@ -1,4 +1,7 @@
-import { randomUUID, createHmac } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { randomUUID, createHmac, createHash } from "node:crypto";
+import { AffiliateRepository } from "./affiliate.repository";
+import { authUsers } from "./schema";
 import { CheckoutAttribution } from "./stripe.repository";
 import { Logger } from "@nestjs/common";
 import { sql } from "drizzle-orm";
@@ -543,6 +546,361 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       expect((await runCron().expect(200)).body.sent).toBe(1);
     },
   );
+  it.each(["click", "coupon", "self", "ambiguous"] as const)(
+    "accounts for %s evidence from authoritative Stripe settlement and subsequent corrections",
+    async (mode) => {
+      const repo = app.get(AffiliateRepository),
+        id = key(),
+        member = key();
+      const email = key() + "@example.invalid";
+      if (mode === "self")
+        session.customer_details!.email = email.toUpperCase();
+      await ctx.db
+        .insert(authUsers)
+        .values({ id: member, email, name: "Member", emailVerified: true })
+        .onConflictDoNothing();
+      await ctx.db.transaction((tx) =>
+        repo.invite(tx, { invitationId: id, email }),
+      );
+      await repo.claim(
+        member,
+        id,
+        "1",
+        (await repo.invitations(member)).invitation!.claimToken,
+      );
+      const coupon = "coupon_" + key();
+      await repo.command(
+        { actorId: member, requestId: key(), idempotencyKey: key() },
+        id,
+        "coupon",
+        { coupon },
+      );
+      const token = await repo.exchange(
+        (await repo.program(member)).referralCode!,
+        "loopback",
+      );
+      const creation = checkout(key());
+      if (mode === "click" || mode === "self")
+        creation.set("Cookie", "carvd_referral=" + token);
+      await creation.expect(201);
+      expect(checkoutRequest.allow_promotion_codes).toBe(true);
+      if (mode === "coupon" || mode === "ambiguous")
+        session.discounts = [
+          {
+            coupon: null,
+            promotion_code: {
+              id: "promo_public",
+              promotion: { type: "coupon", coupon },
+            },
+          },
+        ] as Stripe.Checkout.Session.Discount[];
+      if (mode === "ambiguous")
+        session.discounts!.push({ coupon: "another", promotion_code: null });
+      await Promise.all([completed().expect(200), completed().expect(200)]);
+      const snapshot = (
+        await ctx.db.execute(
+          sql`select version,rate_bps,window_days,hold_days,basis,eligibility,exponent,evidence from affiliate_sales where affiliate_id=${id}`,
+        )
+      ).rows;
+      const ledger = async () =>
+        (
+          await ctx.db.execute(
+            sql`select kind,amount::text from affiliate_entries where affiliate_id=${id} order by created_at,id`,
+          )
+        ).rows;
+      if (mode === "ambiguous") {
+        expect(snapshot).toEqual([]);
+        expect(await ledger()).toEqual([]);
+        return;
+      }
+      expect(snapshot).toEqual([
+        {
+          version: "1",
+          rate_bps: 3000,
+          window_days: 30,
+          hold_days: 30,
+          basis: "settled_product_net_proportional_refunds",
+          eligibility: mode === "self" ? "self_review" : "eligible",
+          exponent: 2,
+          evidence: mode === "coupon" ? "coupon" : "click",
+        },
+      ]);
+      if (mode === "self") {
+        expect(await ledger()).toEqual([]);
+        expect(
+          JSON.stringify(await repo.history(member, { limit: 25 })),
+        ).not.toMatch(/buyer|review|pi_test/i);
+        const review = (await repo.review(id, { limit: 25 }))
+          .selfReferralReviews[0]!;
+        await refund(6000).expect(200);
+        await repo.command(
+          { actorId: member, requestId: key(), idempotencyKey: key() },
+          id,
+          "review",
+          { purchaseId: review.purchaseId, decision: "approve" },
+        );
+        expect((await ledger()).map((r) => r.amount)).toEqual([
+          "3000",
+          "-1500",
+        ]);
+        await refund(12000).expect(200);
+        expect(
+          (await ledger())
+            .map((r) => Number(r.amount))
+            .reduce((a, b) => a + b, 0),
+        ).toBe(0);
+        return;
+      }
+      expect(await ledger()).toEqual([{ kind: "earned", amount: "3000" }]);
+      await refund(6000).expect(200);
+      await refund(6000).expect(200);
+      await dispute().expect(200);
+      await dispute("won").expect(200);
+      expect((await ledger()).map((r) => r.amount)).toEqual([
+        "3000",
+        "-1500",
+        "-1500",
+        "1500",
+      ]);
+    },
+  );
+  it("serializes an external payout against a full refund and permanently preserves its exact allocations", async () => {
+    const repo = app.get(AffiliateRepository),
+      member = key(),
+      id = key(),
+      email = key() + "@example.invalid";
+    await ctx.db
+      .insert(authUsers)
+      .values({ id: member, email, name: "Member", emailVerified: true });
+    await ctx.db.transaction((tx) =>
+      repo.invite(tx, { invitationId: id, email }),
+    );
+    // Seed a member whose agreement predates the settled purchase and its hold period.
+    await ctx.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`insert into app_profiles(user_id,role) values(${member},'affiliate')`,
+      );
+      await tx.execute(
+        sql`insert into affiliate_members(id,user_id,version,code,accepted_at) values(${id},${member},'1',${key()},now()-interval '40 days')`,
+      );
+      await tx.execute(
+        sql`insert into affiliate_acceptances(affiliate_id,version,accepted_at) values(${id},'1',now()-interval '40 days')`,
+      );
+    });
+    const token = await repo.exchange(
+      (await repo.program(member)).referralCode!,
+      "concurrency",
+    );
+    await checkout(key(), token!).expect(201);
+    await deliver(
+      "checkout.session.completed",
+      { id: session.id },
+      undefined,
+      Math.floor(Date.now() / 1000) - 31 * 86400,
+    ).expect(200);
+    const action = (
+      name: "approve" | "payout",
+      payload: Record<string, string>,
+    ) =>
+      repo.command(
+        { actorId: member, requestId: key(), idempotencyKey: key() },
+        id,
+        name,
+        payload,
+      );
+    await action("approve", { currency: "USD" });
+    const [payout, refunded] = await Promise.allSettled([
+      action("payout", {
+        currency: "USD",
+        expectedMinor: "3000",
+        reference: "batch-race",
+        paidOn: "2026-01-01",
+        method: "other",
+      }),
+      refund(12000).expect(200),
+    ]);
+    expect(refunded.status).toBe("fulfilled");
+    const balances = (await repo.history(member, { limit: 25 })).balances;
+    const paid = payout.status === "fulfilled";
+    if (!paid) expect(payout.reason.getStatus()).toBe(409);
+    expect(balances).toEqual([
+      {
+        currency: "USD",
+        pendingMinor: 0,
+        paidMinor: paid ? 3000 : 0,
+        approvedMinor: paid ? -3000 : 0,
+      },
+    ]);
+    const allocations = (
+      await ctx.db.execute(
+        sql`select payout_id from affiliate_allocations a join affiliate_entries e on a.entry_id=e.id where e.affiliate_id=${id}`,
+      )
+    ).rows;
+    expect(allocations).toHaveLength(paid ? 1 : 0);
+    for (const statement of [
+      sql`delete from affiliate_entries where affiliate_id=${id}`,
+      sql`truncate affiliate_entries cascade`,
+      sql`update affiliate_sales set rate_bps=5000 where affiliate_id=${id}`,
+    ]) {
+      await expect(ctx.db.execute(statement)).rejects.toThrow();
+    }
+  });
+  it.each(["click", "coupon"])(
+    "uses the %s evidence and accepted terms in effect when a delayed payment was settled",
+    async (mode) => {
+      const repo = app.get(AffiliateRepository),
+        id = key(),
+        member = key(),
+        email = key() + "@example.invalid";
+      await ctx.db
+        .insert(authUsers)
+        .values({ id: member, email, name: "Member", emailVerified: true });
+      await ctx.db.transaction((tx) =>
+        repo.invite(tx, { invitationId: id, email }),
+      );
+      await repo.claim(
+        member,
+        id,
+        "1",
+        (await repo.invitations(member)).invitation!.claimToken,
+      );
+      const coupon = "coupon_" + key();
+      await checkout(
+        key(),
+        mode === "click"
+          ? (await repo.exchange(
+              (await repo.program(member)).referralCode!,
+              "terms",
+            ))!
+          : undefined,
+      ).expect(201);
+      if (mode === "coupon")
+        session.discounts = [{ coupon, promotion_code: null }];
+      const paidAt = Math.floor(Date.now() / 1000);
+      // Stripe event creation has only second precision. Cross that boundary before acceptance.
+      await delay(1010);
+      await repo.command(
+        { actorId: member, requestId: key(), idempotencyKey: key() },
+        id,
+        "coupon",
+        { coupon },
+      );
+      const offer = await repo.command(
+        { actorId: member, requestId: key(), idempotencyKey: key() },
+        id,
+        "terms",
+        { rateBps: "5000", windowDays: "7" },
+      );
+      await repo.claim(
+        member,
+        id,
+        offer.resultId,
+        (await repo.invitations(member)).invitation!.claimToken,
+      );
+      await deliver(
+        "checkout.session.completed",
+        { id: session.id },
+        undefined,
+        paidAt,
+      ).expect(200);
+      expect(
+        (
+          await ctx.db.execute(
+            sql`select rate_bps,version from affiliate_sales where affiliate_id=${id}`,
+          )
+        ).rows,
+      ).toEqual(mode === "click" ? [{ rate_bps: 3000, version: "1" }] : []);
+    },
+  );
+  it("attributes the last eligible browser click, enforces a unique coupon binding and throttles unknown codes", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://example.invalid");
+    const repo = app.get(AffiliateRepository);
+    const members = await Promise.all(
+      [1, 2].map(async () => {
+        const id = key(),
+          userId = key(),
+          email = key() + "@example.invalid";
+        await ctx.db
+          .insert(authUsers)
+          .values({ id: userId, email, name: "Member", emailVerified: true });
+        await ctx.db.transaction((tx) =>
+          repo.invite(tx, { invitationId: id, email }),
+        );
+        await repo.claim(
+          userId,
+          id,
+          "1",
+          (await repo.invitations(userId)).invitation!.claimToken,
+        );
+        return { id, userId, code: (await repo.program(userId)).referralCode! };
+      }),
+    );
+    const coupon = "coupon_" + key();
+    const bind = (member: (typeof members)[number]) =>
+      repo.command(
+        { actorId: member.userId, requestId: key(), idempotencyKey: key() },
+        member.id,
+        "coupon",
+        { coupon },
+      );
+    await bind(members[0]!);
+    await expect(bind(members[1]!)).rejects.toThrow();
+    const click = (code: string) =>
+      request(app.getHttpServer())
+        .post("/v1/referrals/exchange")
+        .set("Host", "example.invalid")
+        .set("Origin", "https://example.invalid")
+        .send({ code });
+    const first = (await click(members[0]!.code).expect(200))
+      .get("Set-Cookie")![0]!
+      .split(";")[0]!;
+    const second = (
+      await click(members[1]!.code).set("Cookie", first).expect(200)
+    )
+      .get("Set-Cookie")![0]!
+      .split(";")[0]!;
+    expect(
+      (await click("unknown").set("Cookie", second).expect(200)).get(
+        "Set-Cookie",
+      ),
+    ).toBeUndefined();
+    await checkout(key()).set("Cookie", second).expect(201);
+    session.discounts = [{ coupon, promotion_code: null }];
+    await completed().expect(200);
+    expect(
+      (
+        await ctx.db.execute(
+          sql`select affiliate_id,evidence from affiliate_sales`,
+        )
+      ).rows,
+    ).toEqual([{ affiliate_id: members[1]!.id, evidence: "click" }]);
+    for (let i = 3; i < 20; i++) await click("unknown").expect(200);
+    await click("unknown").expect(429);
+  });
+  it("preserves checkout when referral verification fails and logs only the category", async () => {
+    const fail = vi
+      .spyOn(app.get(CheckoutAttribution), "resolve")
+      .mockImplementationOnce(async (tx) => {
+        await tx.execute(sql`select 1 / 0`);
+        return null;
+      });
+    const warn = vi
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => {});
+    try {
+      await checkout(key(), "redacted-sensitive-token").expect(201);
+      expect(checkoutRequest.metadata?.attributionId).toBeUndefined();
+      expect(warn.mock.calls).toContainEqual([
+        "Checkout referral lookup failed.",
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(
+        "redacted-sensitive-token",
+      );
+    } finally {
+      fail.mockRestore();
+      warn.mockRestore();
+    }
+  });
   it("maps exactly one server-owned item, snapshots idempotent attribution and prevents divergent replay", async () => {
     const id = key(),
       token = "opaque-referral-fixture";
@@ -566,6 +924,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     ).rows;
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(token);
+    expect(rows[0]!.request_hash).not.toBe(
+      createHash("sha256")
+        .update(JSON.stringify(["desktop-v1-perpetual", token]))
+        .digest("hex"),
+    );
   });
   it("fulfills a paid mapped item once across event IDs and shares eligible legacy customers", async () => {
     await ctx.commerce.applyLegacyManifest(manifest(), "apply");

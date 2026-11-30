@@ -1,8 +1,9 @@
 import {
   StripeRepository,
   CheckoutAttribution,
-  UnattributedCheckout,
 } from "../database/stripe.repository";
+import { AffiliatesModule } from "../affiliates/affiliates.module";
+import { AffiliateRepository } from "../database/affiliate.repository";
 import { StripeWebhookController } from "./stripe/stripe-webhook.controller";
 import { StripeService } from "./stripe/stripe.service";
 import { StripeClient } from "./stripe/stripe.client";
@@ -15,13 +16,13 @@ import { LemonSqueezySignatureService } from "./lemonsqueezy-signature.service";
 import { LemonSqueezyWebhookController } from "./lemonsqueezy-webhook.controller";
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, AffiliatesModule],
   controllers: [LemonSqueezyWebhookController, StripeWebhookController],
   providers: [
     StripeClient,
     StripeService,
     StripeRepository,
-    { provide: CheckoutAttribution, useClass: UnattributedCheckout },
+    { provide: CheckoutAttribution, useExisting: AffiliateRepository },
     LegacyImportService,
     Configuration,
     LemonSqueezyBridgeService,

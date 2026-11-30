@@ -108,30 +108,38 @@ export class AdminRepository {
     const licenseId = await this.withAudit(
       { ...input, action: "license.issue", targetId: customerId },
       async (tx) => {
-        const [owner] = await tx
-          .select({ id: customers.id })
-          .from(customers)
-          .where(eq(customers.id, customerId))
-          .for("key share");
-        if (!owner) throw new NotFoundException();
-        const [grant] = await tx
-          .insert(entitlements)
-          .values({
-            customerId,
-            code: "desktop_v1",
-            sourceType: "manual",
-            sourceId: randomUUID(),
-            status: "active",
-          })
-          .returning({ id: entitlements.id });
-        return this.createLicense(tx, {
-          customerId,
-          entitlementId: grant!.id,
-          activationLimit,
-        });
+        return this.issueManualLicense(tx, customerId, activationLimit);
       },
     );
     return { licenseId };
+  }
+
+  async issueManualLicense(
+    tx: Transaction,
+    customerId: string,
+    activationLimit: number,
+  ) {
+    const [owner] = await tx
+      .select({ id: customers.id })
+      .from(customers)
+      .where(eq(customers.id, customerId))
+      .for("key share");
+    if (!owner) throw new NotFoundException();
+    const [grant] = await tx
+      .insert(entitlements)
+      .values({
+        customerId,
+        code: "desktop_v1",
+        sourceType: "manual",
+        sourceId: randomUUID(),
+        status: "active",
+      })
+      .returning({ id: entitlements.id });
+    return this.createLicense(tx, {
+      customerId,
+      entitlementId: grant!.id,
+      activationLimit,
+    });
   }
 
   async replaceLicense(input: AdminCommandContext & { licenseId: string }) {

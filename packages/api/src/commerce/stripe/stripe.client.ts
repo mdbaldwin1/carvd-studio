@@ -45,7 +45,7 @@ export class StripeClient {
   }
   async readSession(id: string): Promise<Stripe.Checkout.Session> {
     return this.api.checkout.sessions.retrieve(id, {
-      expand: ["line_items", "payment_intent"],
+      expand: ["line_items", "payment_intent", "discounts.promotion_code"],
     });
   }
   async isCarvdPayment(id: string) {

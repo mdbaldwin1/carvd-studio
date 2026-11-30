@@ -4,6 +4,7 @@ import {
   HttpException,
   Inject,
   Injectable,
+  Logger,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { createHash, createHmac } from "node:crypto";
@@ -17,6 +18,7 @@ import {
   stripeId,
   type PaymentChange,
 } from "../commerce/stripe/stripe-events";
+import type { SettledReferral } from "./affiliate.repository";
 import { AdminRepository } from "./admin.repository";
 import {
   DRIZZLE_DATABASE,
@@ -42,11 +44,10 @@ export abstract class CheckoutAttribution {
     tx: DatabaseTransaction,
     token: string | undefined,
   ): Promise<string | null>;
-}
-export class UnattributedCheckout extends CheckoutAttribution {
-  async resolve(): Promise<null> {
-    return null;
-  }
+  abstract reconcile(
+    tx: DatabaseTransaction,
+    sale: SettledReferral,
+  ): Promise<void>;
 }
 type Intent = typeof intents.$inferSelect;
 type Receipt = {
@@ -59,6 +60,7 @@ type Receipt = {
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 @Injectable()
 export class StripeRepository {
+  private readonly logger = new Logger(StripeRepository.name);
   constructor(
     @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
     @Inject(Configuration) private readonly config: Configuration,
@@ -76,9 +78,14 @@ export class StripeRepository {
     hasExplicitReferral = token !== undefined,
   ) {
     const idempotencyHash = digest(key.toLowerCase());
-    const requestHash = digest(
-      JSON.stringify(["desktop-v1-perpetual", token ?? null]),
-    );
+    const requestInput = JSON.stringify([
+      "desktop-v1-perpetual",
+      token ?? null,
+    ]);
+    const requestHash = createHmac("sha256", this.config.licenseKeyHmacPepper)
+      .update("stripe-checkout-request\0")
+      .update(requestInput)
+      .digest("hex");
     const scope = createHmac("sha256", this.config.licenseKeyHmacPepper)
       .update("checkout-rate\0" + address)
       .digest("hex");
@@ -105,7 +112,12 @@ export class StripeRepository {
       if (prior) {
         // An ambient cookie may change or expire while the buyer is at Stripe. A retry
         // keeps the original attribution; explicit request inputs must still match.
-        if (hasExplicitReferral && prior.requestHash !== requestHash)
+        if (
+          hasExplicitReferral &&
+          prior.requestHash !== requestHash &&
+          (prior.allowPromotionCodes ||
+            prior.requestHash !== digest(requestInput))
+        )
           throw new ConflictException();
         if (prior.offerUnitAmount !== null && prior.offerCurrency !== null)
           return prior;
@@ -126,13 +138,23 @@ export class StripeRepository {
           .returning();
         return upgraded!;
       }
-      const attributionId = await this.attribution.resolve(tx, token);
+      let attributionId: string | null = null;
+      if (token) {
+        try {
+          attributionId = await tx.transaction((referralTx) =>
+            this.attribution.resolve(referralTx, token),
+          );
+        } catch {
+          this.logger.warn("Checkout referral lookup failed.");
+        }
+      }
       const [intent] = await tx
         .insert(intents)
         .values({
           idempotencyHash,
           requestHash,
           attributionId,
+          allowPromotionCodes: true,
           offerPrice: mapping.price,
           offerProduct: mapping.product,
           offerUnitAmount: mapping.unitAmount,
@@ -289,7 +311,21 @@ export class StripeRepository {
         .set(update)
         .where(eq(intents.id, intent.id))
         .returning();
-      if (current!.purchaseId) await this.reconcile(tx, current!);
+      if (current!.purchaseId) {
+        const coupons = !intent.purchaseId
+          ? (session.discounts ?? []).map(
+              ({ coupon, promotion_code: promotion }) =>
+                objectId(coupon) ??
+                (promotion &&
+                typeof promotion !== "string" &&
+                promotion.promotion.type === "coupon"
+                  ? objectId(promotion.promotion.coupon ?? null)
+                  : undefined) ??
+                "",
+            )
+          : [];
+        await this.reconcile(tx, current!, coupons, !intent.purchaseId);
+      }
     });
   }
 
@@ -408,7 +444,12 @@ export class StripeRepository {
     return purchase!.id;
   }
 
-  private async reconcile(tx: DatabaseTransaction, intent: Intent) {
+  private async reconcile(
+    tx: DatabaseTransaction,
+    intent: Intent,
+    couponIds: string[],
+    newPurchase: boolean,
+  ) {
     const disputes = await tx
       .select({ state: stripeDisputes.state })
       .from(stripeDisputes)
@@ -451,5 +492,16 @@ export class StripeRepository {
           isNull(licenses.replacedByLicenseId),
         ),
       );
+    await this.attribution.reconcile(tx, {
+      newPurchase,
+      purchaseId: purchase!.id,
+      attributionId: intent.attributionId,
+      couponIds,
+      currency: intent.currency!,
+      net: intent.netAmount!,
+      total: intent.totalAmount!,
+      refunded: intent.refundedAmount,
+      disputed: open || lost,
+    });
   }
 }

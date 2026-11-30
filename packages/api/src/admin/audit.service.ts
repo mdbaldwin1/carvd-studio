@@ -6,6 +6,17 @@ export interface AdminCommandContext {
   requestId: string;
   idempotencyKey: string;
 }
+export type AffiliateAction =
+  | "approve"
+  | "payout"
+  | "adjust"
+  | "suspend"
+  | "coupon"
+  | "complimentary"
+  | "terms"
+  | "review"
+  | "code"
+  | "note";
 export type AuditCommand = AdminCommandContext & { targetId: string } & (
     | { action: "license.issue" | "license.limit"; activationLimit: number }
     | {
@@ -18,6 +29,7 @@ export type AuditCommand = AdminCommandContext & { targetId: string } & (
           | "license.resend";
       }
     | { action: "affiliate.invite"; emailHmac: string }
+    | { action: `affiliate.${AffiliateAction}`; inputHash: string }
   );
 
 const digest = (value: string) =>
@@ -66,6 +78,23 @@ export class AuditService {
               ? ("customer" as const)
               : ("license" as const),
           payloadHash: digest(JSON.stringify([command.activationLimit])),
+        };
+      case "affiliate.approve":
+      case "affiliate.payout":
+      case "affiliate.adjust":
+      case "affiliate.suspend":
+      case "affiliate.coupon":
+      case "affiliate.review":
+      case "affiliate.code":
+      case "affiliate.note":
+      case "affiliate.terms":
+      case "affiliate.complimentary":
+        if (!/^[a-f0-9]{64}$/.test(command.inputHash))
+          throw new BadRequestException();
+        return {
+          ...common,
+          targetType: "affiliate" as const,
+          payloadHash: command.inputHash,
         };
       case "affiliate.invite":
         if (!/^[a-f0-9]{64}$/.test(command.emailHmac))

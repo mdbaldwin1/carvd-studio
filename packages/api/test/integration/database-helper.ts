@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { neonConfig, Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import * as schema from "../../src/database/schema";
 import { Configuration } from "../../src/config/configuration";
 import { CommerceRepository } from "../../src/database/commerce.repository";
@@ -58,7 +58,31 @@ export async function integrationContext() {
   );
   process.env.LICENSE_KEY_HMAC_PEPPER = "synthetic-key-pepper";
   process.env.DEVICE_ID_HMAC_PEPPER = "synthetic-device-pepper";
+  // Only the disposable database owner can lift the production append-only guards.
+  // Scope the exception to this fixture reset and restore every guard before commit.
+  async function truncateFixture(statement: SQL) {
+    await db.transaction(async (tx) => {
+      const tables = [
+        "affiliate_reviews",
+        "affiliate_acceptances",
+        "affiliate_sales",
+        "affiliate_entries",
+        "affiliate_approvals",
+        "affiliate_allocations",
+      ];
+      for (const table of tables)
+        await tx.execute(
+          sql`alter table ${sql.identifier(table)} disable trigger preserve_affiliate_history`,
+        );
+      await tx.execute(statement);
+      for (const table of tables)
+        await tx.execute(
+          sql`alter table ${sql.identifier(table)} enable trigger preserve_affiliate_history`,
+        );
+    });
+  }
   return {
+    truncateFixture,
     databaseUrl,
     db,
     licenses: new LicenseRepository({ get: () => db }),
@@ -68,7 +92,7 @@ export async function integrationContext() {
       recovery,
     ),
     async reset() {
-      await db.execute(
+      await truncateFixture(
         sql`truncate customers, products, provider_events, admin_command_attempts cascade`,
       );
     },

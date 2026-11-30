@@ -458,7 +458,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     await action("affiliate-invitations", {
       confirm: true,
       email: "new@example.invalid",
-    }).expect(503);
+    }).expect(200);
     const token = randomUUID();
     const resend = () =>
       action(`licenses/${license}/resend`, confirm, token).expect(200);
@@ -649,9 +649,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     const invite = (email: string) =>
       action("affiliate-invitations", { confirm: true, email });
     for (let i = 0; i < 3; i++)
-      await invite("Join@Example.Invalid").expect(503);
+      await invite("Join@Example.Invalid").expect(200);
     await invite("join@example.invalid").expect(429);
-    await invite("other@example.invalid").expect(503);
+    await invite("other@example.invalid").expect(200);
   });
   it.each(["reveal", "resend", "reveal-email"] as const)(
     "throttles fresh %s keys on one target across two application instances",

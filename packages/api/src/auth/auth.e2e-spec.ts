@@ -173,7 +173,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       },
     );
     it("sends an opaque single-use verification link and redirects without personal data", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
       );
       await body("sign-up/email")
@@ -202,7 +202,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       ).toEqual([{ email_verified: true }]);
     });
     it("can retry the original link after a failed account update and verifies exactly once", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
       );
       await body("sign-up/email").send(credentials).expect(200);
@@ -234,7 +234,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       await visit().expect(400);
     });
     it("rejects expired verification links without verifying the account", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
       );
       await body("sign-up/email").send(credentials).expect(200);
@@ -254,7 +254,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       ).toEqual([{ email_verified: false }]);
     });
     it("completes a password reset without caller redirect, revokes the old session and refuses token reuse", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
       );
       await body("sign-up/email").send(credentials).expect(200);
@@ -319,7 +319,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         .expect(401);
       expect(actual.headers["access-control-allow-origin"]).toBe(origin);
       expect(actual.headers.vary).toContain("Origin");
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users,auth_rate_limits cascade`,
       );
       await body("sign-up/email").send(credentials).expect(200);
@@ -369,7 +369,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       "signs up, verifies and signs in with secure host-only %s cookies",
       async (env) => {
         vi.stubEnv("CARVD_DEPLOYMENT_ENV", env);
-        await context.db.execute(
+        await context.truncateFixture(
           sql`truncate auth_users, auth_rate_limits cascade`,
         );
         await body("sign-up/email")
@@ -417,7 +417,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       },
     );
     it("records only successful TOTP on the specific authenticated session, including enrollment and later sign-in", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits cascade`,
       );
       await body("sign-up/email").send(credentials).expect(200);
@@ -514,7 +514,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       expect((await proof()).rows).toHaveLength(2);
     });
     it("enforces a live session, role and TOTP through a guarded Nest controller", async () => {
-      await context.db.execute(
+      await context.truncateFixture(
         sql`truncate auth_users, auth_rate_limits cascade`,
       );
       const read = () =>

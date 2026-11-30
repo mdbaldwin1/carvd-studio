@@ -131,6 +131,9 @@ export class StripeService {
       const session = await this.client.createSession(
         {
           mode: "payment",
+          ...(intent.allowPromotionCodes
+            ? { allow_promotion_codes: true }
+            : {}),
           line_items: [{ price: intent.offerPrice, quantity: 1 }],
           managed_payments: { enabled: true },
           success_url: intent.siteOrigin + "/checkout/success",

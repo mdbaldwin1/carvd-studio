@@ -4,6 +4,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   jsonb,
   index,
   integer,
@@ -312,6 +313,7 @@ export const adminAuditEvents = pgTable(
     or (${t.action} in ('license.reveal','license.revoke') and ${t.targetType} = 'license' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'customer.reveal-email' and ${t.targetType} = 'customer' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'device.deactivate' and ${t.targetType} = 'device' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} in ('affiliate.approve','affiliate.payout','affiliate.adjust','affiliate.suspend','affiliate.coupon','affiliate.complimentary','affiliate.terms','affiliate.review','affiliate.code','affiliate.note') and ${t.targetType} = 'affiliate' and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'affiliate.invite' and ${t.targetType} = 'affiliate_invitation' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
     or (${t.action} = 'license.resend' and ${t.targetType} = 'license' and ${t.metadata} = '{}'::jsonb)
   ) is true`,
@@ -434,6 +436,9 @@ export const stripePurchaseIntents = pgTable(
     attributionId: uuid("attribution_id"),
     offerPrice: text("offer_price").notNull(),
     offerProduct: text("offer_product").notNull(),
+    allowPromotionCodes: boolean("allow_promotion_codes")
+      .notNull()
+      .default(false),
     offerUnitAmount: integer("offer_unit_amount"),
     offerCurrency: text("offer_currency"),
     adjustmentVersion: integer("adjustment_version").notNull().default(0),
@@ -528,3 +533,219 @@ export const deliveryOutbox = pgTable(
       .where(sql`${t.status} in ('pending','leased')`),
   ],
 );
+
+const identifier = () => uuid("id").primaryKey().defaultRandom();
+const createdAt = () => time("created_at").notNull().defaultNow();
+export const affiliateTerms = pgTable(
+  "affiliate_terms",
+  {
+    version: text("version").primaryKey(),
+    agreement: text("agreement").notNull(),
+    disclosure: text("disclosure").notNull(),
+    rateBps: integer("rate_bps").notNull(),
+    windowDays: integer("window_days").notNull(),
+    holdDays: integer("hold_days").notNull(),
+    basis: text("basis").notNull(),
+  },
+  (t) => [
+    check(
+      "affiliate_terms_bounds",
+      sql`${t.rateBps} between 0 and 10000 and ${t.windowDays} between 1 and 365 and ${t.holdDays} between 0 and 365`,
+    ),
+  ],
+);
+export const affiliateInvitations = pgTable("affiliate_invitations", {
+  id: identifier(),
+  emailHash: text("email_hash").notNull(),
+  claimHash: text("claim_hash"),
+  version: text("version")
+    .notNull()
+    .references(() => affiliateTerms.version),
+  createdAt: createdAt(),
+});
+export const affiliateMembers = pgTable("affiliate_members", {
+  id: uuid("id")
+    .primaryKey()
+    .references(() => affiliateInvitations.id),
+  userId: text("user_id")
+    .notNull()
+    .unique()
+    .references(() => authUsers.id),
+  version: text("version")
+    .notNull()
+    .references(() => affiliateTerms.version),
+  acceptedAt: time("accepted_at").notNull().defaultNow(),
+  offeredVersion: text("offered_version").references(
+    () => affiliateTerms.version,
+  ),
+  code: text("code").unique(),
+  note: text("note"),
+  complimentaryLicenseId: uuid("complimentary_license_id").references(
+    () => licenses.id,
+  ),
+});
+export const affiliateTokens = pgTable(
+  "affiliate_tokens",
+  {
+    id: identifier(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    tokenHash: text("token_hash").notNull().unique(),
+    issuedAt: time("issued_at").notNull().defaultNow(),
+    expiresAt: time("expires_at").notNull(),
+    revokedAt: time("revoked_at"),
+  },
+  (t) => [
+    index("affiliate_token_expiry").on(t.expiresAt),
+    index("affiliate_token_member").on(t.affiliateId),
+  ],
+);
+export const affiliateClicks = pgTable(
+  "affiliate_clicks",
+  {
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    day: text("day").notNull(),
+    count: integer("count").notNull(),
+  },
+  (t) => [unique("affiliate_click_day").on(t.affiliateId, t.day)],
+);
+export const affiliateCoupons = pgTable("affiliate_coupons", {
+  boundAt: time("bound_at").notNull().defaultNow(),
+  coupon: text("coupon").primaryKey(),
+  affiliateId: uuid("affiliate_id")
+    .notNull()
+    .references(() => affiliateMembers.id),
+});
+export const affiliateSales = pgTable(
+  "affiliate_sales",
+  {
+    purchaseId: uuid("purchase_id")
+      .primaryKey()
+      .references(() => purchases.id),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    version: text("version")
+      .notNull()
+      .references(() => affiliateTerms.version),
+    rateBps: integer("rate_bps").notNull(),
+    windowDays: integer("window_days").notNull(),
+    holdDays: integer("hold_days").notNull(),
+    basis: text("basis").notNull(),
+    currency: text("currency").notNull(),
+    exponent: integer("exponent").notNull(),
+    net: bigint("net", { mode: "bigint" }).notNull(),
+    total: bigint("total", { mode: "bigint" }).notNull(),
+    evidence: text("evidence").notNull(),
+    eligibility: text("eligibility").notNull(),
+    maturesAt: time("matures_at").notNull(),
+  },
+  (t) => [
+    index("affiliate_sale_member").on(t.affiliateId),
+    check(
+      "affiliate_sale_snapshot",
+      sql`${t.currency} ~ '^[A-Z]{3}$' and ${t.exponent} between 0 and 3 and ${t.net} between 0 and ${t.total} and ${t.total}>0 and ${t.evidence} in ('click','coupon') and ${t.eligibility} in ('self_review','eligible')`,
+    ),
+  ],
+);
+export const affiliateEntries = pgTable(
+  "affiliate_entries",
+  {
+    id: identifier(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    purchaseId: uuid("purchase_id").references(() => affiliateSales.purchaseId),
+    kind: text("kind").notNull(),
+    currency: text("currency").notNull(),
+    amount: bigint("amount", { mode: "bigint" }).notNull(),
+    reason: text("reason"),
+    reference: text("reference"),
+    payoutMethod: text("payout_method"),
+    paidOn: date("paid_on"),
+    maturesAt: time("matures_at").notNull(),
+    createdAt: time("created_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    index("affiliate_entry_member").on(t.affiliateId, t.currency),
+    index("affiliate_entry_purchase").on(t.purchaseId),
+    uniqueIndex("affiliate_earned_purchase")
+      .on(t.purchaseId)
+      .where(sql`${t.kind}='earned'`),
+    check(
+      "affiliate_payout_fields",
+      sql`case when ${t.kind}='payout' then ${t.paidOn} is not null and ${t.payoutMethod} is not null and ${t.payoutMethod} in ('bank_transfer','check','payment_service','other') and ${t.reference} ~ '^batch-[a-zA-Z0-9_-]{1,48}$' else ${t.paidOn} is null and ${t.payoutMethod} is null end`,
+    ),
+    check("affiliate_entry_currency", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    uniqueIndex("affiliate_batch_reference")
+      .on(t.affiliateId, t.currency, t.reference)
+      .where(sql`${t.kind}='payout'`),
+    check(
+      "affiliate_entry_contract",
+      sql`(${t.kind}='earned' and ${t.amount}>0 and ${t.purchaseId} is not null and ${t.reason} is null and ${t.reference} is null)
+    or (${t.kind}='refund_adjustment' and ${t.amount}<>0 and ${t.purchaseId} is not null and ${t.reason} is null and ${t.reference} is null)
+    or (${t.kind}='manual_adjustment' and ${t.amount}<>0 and ${t.purchaseId} is null and ${t.reason} in ('rounding_correction','sale_correction','payout_correction','contract_correction') and ${t.reason} is not null and ${t.reference} is null)
+    or (${t.kind}='payout' and ${t.amount}<0 and ${t.purchaseId} is null and ${t.reason} is null and ${t.reference} is not null)`,
+    ),
+  ],
+);
+export const affiliateApprovals = pgTable("affiliate_approvals", {
+  entryId: uuid("entry_id")
+    .primaryKey()
+    .references(() => affiliateEntries.id),
+  createdAt: createdAt(),
+});
+export const affiliateAllocations = pgTable("affiliate_allocations", {
+  entryId: uuid("entry_id")
+    .primaryKey()
+    .references(() => affiliateApprovals.entryId),
+  payoutId: uuid("payout_id")
+    .notNull()
+    .references(() => affiliateEntries.id),
+});
+
+export const affiliateAcceptances = pgTable(
+  "affiliate_acceptances",
+  {
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    version: text("version")
+      .notNull()
+      .references(() => affiliateTerms.version),
+    acceptedAt: time("accepted_at").notNull().defaultNow(),
+  },
+  (t) => [unique("affiliate_acceptance_version").on(t.affiliateId, t.version)],
+);
+
+export const affiliateReviews = pgTable(
+  "affiliate_reviews",
+  {
+    purchaseId: uuid("purchase_id")
+      .primaryKey()
+      .references(() => affiliateSales.purchaseId),
+    decision: text("decision").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check(
+      "affiliate_review_decision",
+      sql`${t.decision} in ('approve','decline')`,
+    ),
+  ],
+);
+
+export const customerAccounts = pgTable("customer_accounts", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => authUsers.id),
+  customerId: uuid("customer_id")
+    .notNull()
+    .unique()
+    .references(() => customers.id),
+});

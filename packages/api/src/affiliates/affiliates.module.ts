@@ -1,18 +1,26 @@
 import { Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module";
-import { AffiliatesController } from "./affiliates.controller";
+import { AffiliateRepository } from "../database/affiliate.repository";
+import { Configuration } from "../config/configuration";
 import {
-  AFFILIATE_PROGRAM,
-  AffiliatesService,
-  pendingAffiliateProgram,
-} from "./affiliates.service";
+  AffiliateAdminController,
+  ReferralController,
+} from "./program.controller";
+import { AffiliatesController } from "./affiliates.controller";
+import { AFFILIATE_PROGRAM, AffiliatesService } from "./affiliates.service";
 @Module({
   imports: [AuthModule],
   providers: [
+    Configuration,
+    AffiliateRepository,
     AffiliatesService,
-    { provide: AFFILIATE_PROGRAM, useValue: pendingAffiliateProgram },
+    { provide: AFFILIATE_PROGRAM, useExisting: AffiliateRepository },
   ],
-  controllers: [AffiliatesController],
-  exports: [AFFILIATE_PROGRAM],
+  controllers: [
+    AffiliatesController,
+    AffiliateAdminController,
+    ReferralController,
+  ],
+  exports: [AFFILIATE_PROGRAM, AffiliateRepository],
 })
 export class AffiliatesModule {}
