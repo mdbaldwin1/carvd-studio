@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly requiresRecentTotp = false,
+    readonly reconciliationPending = false,
   ) {
     super(`Request failed (${status})`);
   }
@@ -24,6 +25,9 @@ export async function apiRequest<T>(
       response.status,
       response.status === 403 &&
         response.headers.get("Carvd-Auth-Challenge") === "recent-totp",
+      response.status === 409 &&
+        response.headers.get("Carvd-Affiliate-Action") ===
+          "reconciliation-pending",
     );
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

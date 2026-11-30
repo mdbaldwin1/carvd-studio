@@ -13,6 +13,7 @@ import App from "../App";
 const client = vi.hoisted(() => ({
   useSession: vi.fn(),
   signIn: { email: vi.fn() },
+  signUp: { email: vi.fn() },
   twoFactor: { verifyTotp: vi.fn() },
   signOut: vi.fn(),
   requestPasswordReset: vi.fn(),
@@ -273,4 +274,28 @@ it("applies the same access-denied boundary when the administrator overview read
     }),
   ).toBeVisible();
   expect(screen.queryByRole("navigation")).toBeNull();
+});
+
+it("lets a new invitee register their matching address before discovering an invitation", async () => {
+  client.signUp.email.mockResolvedValue({ error: null });
+  open("/sign-in");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Create an account" }),
+  );
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Member" },
+  });
+  fireEvent.change(screen.getByLabelText("Email"), {
+    target: { value: "invited@example.invalid" },
+  });
+  fireEvent.change(screen.getByLabelText("New password"), {
+    target: { value: "fixture-password" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Register" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(/verify/i);
+  expect(client.signUp.email).toHaveBeenCalledWith({
+    name: "Member",
+    email: "invited@example.invalid",
+    password: "fixture-password",
+  });
 });

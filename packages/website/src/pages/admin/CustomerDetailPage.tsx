@@ -1,3 +1,4 @@
+import AttributionEvidence from "../../components/admin/AttributionEvidence";
 import { Link, useParams } from "react-router-dom";
 import type {
   Customer,
@@ -64,17 +65,37 @@ function Detail({ id }: { id: string }) {
                   empty="No purchases."
                 >
                   {(purchase) => (
-                    <RecordFields
-                      fields={[
-                        ["Order ID", purchase.providerOrderId],
-                        ["Provider", purchase.provider],
-                        ["Status", purchase.status],
-                        ["Purchased", when(purchase.purchasedAt)],
-                        ["Refunded", when(purchase.refundedAt)],
-                        ["Purchase ID", purchase.id],
-                        ["Plan ID", purchase.planId],
-                      ]}
-                    />
+                    <>
+                      <RecordFields
+                        fields={[
+                          ["Order ID", purchase.providerOrderId],
+                          ["Provider", purchase.provider],
+                          ["Status", purchase.status],
+                          ["Purchased", when(purchase.purchasedAt)],
+                          ["Refunded", when(purchase.refundedAt)],
+                          ["Purchase ID", purchase.id],
+                          ["Plan ID", purchase.planId],
+                        ]}
+                      />
+                      {purchase.affiliateAttribution && (
+                        <>
+                          <AttributionEvidence
+                            attribution={purchase.affiliateAttribution}
+                            digits={
+                              purchase.affiliateAttribution.currencyExponent
+                            }
+                          />
+                          <Link
+                            to={
+                              "/admin/commissions/" +
+                              purchase.affiliateAttribution.affiliateId
+                            }
+                          >
+                            View affiliate commissions
+                          </Link>
+                        </>
+                      )}
+                    </>
                   )}
                 </SupportRecords>
                 <SupportRecords<Entitlement>

@@ -40,6 +40,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
       status = exception.getStatus();
       if (exception instanceof CheckoutConflict)
         response.setHeader("Carvd-Checkout-Action", exception.action);
+      if (
+        status === 409 &&
+        exception.message === "affiliate_reconciliation_pending"
+      )
+        response.setHeader("Carvd-Affiliate-Action", "reconciliation-pending");
       if (exception instanceof RecentAdminAuthRequired)
         response.setHeader("Carvd-Auth-Challenge", "recent-totp");
       code = status >= 500 ? "internal_error" : "invalid_request";

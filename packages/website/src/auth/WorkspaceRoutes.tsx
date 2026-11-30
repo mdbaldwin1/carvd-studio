@@ -23,6 +23,20 @@ const AffiliateDashboardPage = lazy(
   () => import("../pages/affiliate/AffiliateDashboardPage"),
 );
 
+const AffiliateProgramPage = lazy(
+  () => import("../pages/affiliate/AffiliateProgramPage"),
+);
+const AffiliateSalesPage = lazy(
+  () => import("../pages/affiliate/AffiliateSalesPage"),
+);
+const AffiliatePayoutsPage = lazy(
+  () => import("../pages/affiliate/AffiliatePayoutsPage"),
+);
+const AffiliatesPage = lazy(() => import("../pages/admin/AffiliatesPage"));
+const AffiliateDetailPage = lazy(
+  () => import("../pages/admin/AffiliateDetailPage"),
+);
+const CommissionsPage = lazy(() => import("../pages/admin/CommissionsPage"));
 export default function WorkspaceRoutes() {
   const missing = <h1>Page not found</h1>;
   return (
@@ -37,13 +51,26 @@ export default function WorkspaceRoutes() {
             <Route path="customers" element={<CustomersPage />} />
             <Route path="customers/:id" element={<CustomerDetailPage />} />
             <Route path="licenses" element={<LicensesPage />} />
+            <Route path="affiliates" element={<AffiliatesPage />} />
+            <Route path="affiliates/:id" element={<AffiliateDetailPage />} />
+            <Route path="commissions" element={<CommissionsPage />} />
+            <Route path="commissions/:id" element={<CommissionsPage />} />
             <Route path="audit" element={<AuditPage />} />
             <Route path="*" element={missing} />
           </Route>
         </Route>
+        <Route element={<ProtectedRoute role="invitee" />}>
+          <Route
+            path="affiliate/invitation"
+            element={<AffiliateProgramPage invitee />}
+          />
+        </Route>
         <Route element={<ProtectedRoute role="affiliate" />}>
           <Route path="affiliate" element={<AffiliateLayout />}>
             <Route index element={<AffiliateDashboardPage />} />
+            <Route path="program" element={<AffiliateProgramPage />} />
+            <Route path="sales" element={<AffiliateSalesPage />} />
+            <Route path="payouts" element={<AffiliatePayoutsPage />} />
             <Route path="*" element={missing} />
           </Route>
         </Route>

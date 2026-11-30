@@ -44,12 +44,16 @@ const TroubleshootingPage = lazy(
 );
 const FaqPage = lazy(() => import("./pages/docs/FaqPage"));
 
-export default function PublicRoutes() {
+export default function PublicRoutes({
+  metrics = true,
+}: {
+  metrics?: boolean;
+}) {
   const { pathname } = useLocation();
   return (
     <>
       <ScrollToHash />
-      <PostHogPageviews />
+      {metrics && <PostHogPageviews />}
       <Suspense fallback={null}>
         <Routes>
           <Route path="/" element={<HomePage />} />
@@ -93,8 +97,10 @@ export default function PublicRoutes() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>
-      <Analytics path={pathname} route={pathname} beforeSend={publicMetric} />
-      <SpeedInsights route={pathname} beforeSend={publicMetric} />
+      {metrics && (
+        <Analytics path={pathname} route={pathname} beforeSend={publicMetric} />
+      )}
+      {metrics && <SpeedInsights route={pathname} beforeSend={publicMetric} />}
     </>
   );
 }

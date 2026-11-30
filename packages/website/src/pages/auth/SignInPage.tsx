@@ -5,14 +5,16 @@ import { Card } from "../../components/ui/card";
 import { authClient } from "../../auth/auth-client";
 import { AccessUnavailable, workspaceFor } from "../../auth/ProtectedRoute";
 
-type Mode = "signIn" | "forgot" | "reset" | "totp";
+type Mode = "register" | "signIn" | "forgot" | "reset" | "totp";
 const titles = {
+  register: "Create an account",
   signIn: "Sign in",
   forgot: "Forgot password",
   reset: "Reset password",
   totp: "Verify your sign-in",
 };
 const actions = {
+  register: "Register",
   signIn: "Sign in",
   forgot: "Send reset link",
   reset: "Reset password",
@@ -55,6 +57,19 @@ export default function SignInPage() {
     const field = (key: string) => String(fields.get(key) ?? "");
     try {
       switch (mode) {
+        case "register": {
+          const result = await authClient.signUp.email({
+            name: field("name"),
+            email: field("email"),
+            password: field("password"),
+          });
+          if (result.error) throw new Error();
+          changeMode("signIn");
+          setMessage(
+            "Check your email to verify the account, then sign in with your invited address.",
+          );
+          break;
+        }
         case "forgot": {
           const response = await authClient.requestPasswordReset({
             email: field("email"),
@@ -104,6 +119,8 @@ export default function SignInPage() {
     } catch {
       setError(
         {
+          register:
+            "Registration could not be confirmed. Check your email or try again.",
           signIn:
             "Sign-in failed. Check your email and password, then try again.",
           forgot: "The reset request failed. Please try again.",
@@ -118,6 +135,12 @@ export default function SignInPage() {
   }
   if (mode === "signIn" && !session.error && session.data) {
     const workspace = session.data.user && workspaceFor(session.data.user);
+    if (
+      session.data.user?.role === "customer" &&
+      session.data.user.emailVerified === true &&
+      session.data.user.suspended === false
+    )
+      return <Navigate to="/affiliate/invitation" replace />;
     return workspace ? (
       <Navigate to={"/" + workspace} replace />
     ) : (
@@ -126,7 +149,7 @@ export default function SignInPage() {
   }
   return (
     <main className="account-panel">
-      <title>{titles[mode]} | Carvd Studio</title>
+      <title>{titles[mode] + " | Carvd Studio"}</title>
       <img
         src="/branding/CarvdStudio-Horizontal-WHT.svg"
         width="166"
@@ -136,7 +159,21 @@ export default function SignInPage() {
       <Card className="account-card">
         <h1>{titles[mode]}</h1>
         <form key={mode} onSubmit={submit}>
-          {(mode === "signIn" || mode === "forgot") && (
+          {mode === "register" && (
+            <>
+              <p>Use the email address on your affiliate invitation.</p>
+              <label>
+                Name
+                <input
+                  name="name"
+                  autoComplete="name"
+                  required
+                  maxLength={100}
+                />
+              </label>
+            </>
+          )}
+          {(mode === "signIn" || mode === "forgot" || mode === "register") && (
             <label>
               Email
               <input
@@ -147,16 +184,16 @@ export default function SignInPage() {
               />
             </label>
           )}
-          {(mode === "signIn" || mode === "reset") && (
+          {(mode === "signIn" || mode === "reset" || mode === "register") && (
             <label>
-              {mode === "reset" ? "New password" : "Password"}
+              {mode !== "signIn" ? "New password" : "Password"}
               <input
                 name="password"
                 type="password"
                 autoComplete={
-                  mode === "reset" ? "new-password" : "current-password"
+                  mode !== "signIn" ? "new-password" : "current-password"
                 }
-                minLength={mode === "reset" ? 8 : undefined}
+                minLength={mode !== "signIn" ? 8 : undefined}
                 required
               />
             </label>
@@ -187,6 +224,15 @@ export default function SignInPage() {
             onClick={() => changeMode("forgot")}
           >
             Forgot password?
+          </Button>
+        )}
+        {mode === "signIn" && (
+          <Button
+            variant="link"
+            disabled={pending}
+            onClick={() => changeMode("register")}
+          >
+            Create an account
           </Button>
         )}
         {mode !== "signIn" && (

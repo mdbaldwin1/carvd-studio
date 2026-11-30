@@ -12,7 +12,7 @@ export default function WorkspaceLayout({
 }) {
   return (
     <div className="workspace">
-      <title>{title} | Carvd Studio</title>
+      <title>{title + " | Carvd Studio"}</title>
       <a className="workspace-skip" href="#workspace-content">
         Skip to content
       </a>
@@ -35,16 +35,18 @@ export default function WorkspaceLayout({
           >
             Overview
           </NavLink>
-          {role === "admin" &&
-            ["Customers", "Licenses", "Audit"].map((label) => (
-              <NavLink
-                key={label}
-                to={"/admin/" + label.toLowerCase()}
-                className={buttonVariants({ variant: "outline" })}
-              >
-                {label}
-              </NavLink>
-            ))}
+          {(role === "admin"
+            ? ["Customers", "Licenses", "Affiliates", "Commissions", "Audit"]
+            : ["Program", "Sales", "Payouts"]
+          ).map((label) => (
+            <NavLink
+              key={label}
+              to={"/" + role + "/" + label.toLowerCase()}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              {label}
+            </NavLink>
+          ))}
         </nav>
         <main id="workspace-content" tabIndex={-1}>
           <Outlet />

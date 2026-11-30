@@ -476,6 +476,10 @@
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
+.affiliate-sections {
+  display: grid;
+  gap: 2rem;
+}
 .support-section,
 .support-search,
 .support-dialog form {

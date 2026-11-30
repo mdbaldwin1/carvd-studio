@@ -25,7 +25,11 @@ export function AccessUnavailable() {
     </main>
   );
 }
-export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
+export default function ProtectedRoute({
+  role,
+}: {
+  role: WorkspaceRole | "invitee";
+}) {
   const { data, error, isPending, isRefetching, refetch } =
     authClient.useSession();
   const [wasVerified, setWasVerified] = useState(false);
@@ -49,7 +53,22 @@ export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
       </main>
     );
   if (!data) return <Navigate to="/sign-in" replace />;
-  if (!data.user || workspaceFor(data.user) !== role)
+  const invitee =
+    data.user?.role === "customer" &&
+    data.user.emailVerified === true &&
+    data.user.suspended === false;
+  if (role === "affiliate" && invitee)
+    return <Navigate to="/affiliate/invitation" replace />;
+  if (
+    role === "invitee" &&
+    data.user &&
+    workspaceFor(data.user) === "affiliate"
+  )
+    return <Navigate to="/affiliate/program" replace />;
+  if (
+    !data.user ||
+    (role === "invitee" ? !invitee : workspaceFor(data.user) !== role)
+  )
     return <AccessUnavailable />;
   return <Outlet key={JSON.stringify([data.user.id, data.session?.id])} />;
 }

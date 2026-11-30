@@ -1,3 +1,4 @@
+import { currencyExponent } from "./commission.service";
 import { Inject, Injectable } from "@nestjs/common";
 import type { DatabaseTransaction } from "../database/database.provider";
 import type { PageDto } from "../admin/dto/support.dto";
@@ -99,6 +100,7 @@ export class AffiliatesService {
       balances: balances.map(
         ({ currency, pendingMinor, approvedMinor, paidMinor }) => ({
           currency,
+          minorUnitDigits: currencyExponent(currency),
           pendingMinor,
           approvedMinor,
           paidMinor,

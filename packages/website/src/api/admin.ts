@@ -29,6 +29,12 @@ export interface License {
   createdAt: string;
 }
 export interface Purchase {
+  affiliateAttribution?:
+    | (NonNullable<import("./affiliates").LedgerItem["attribution"]> & {
+        affiliateId: string;
+        currencyExponent: number;
+      })
+    | null;
   id: string;
   planId: string;
   provider: Provider;

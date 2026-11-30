@@ -2,6 +2,8 @@ import { lazy, Suspense, useLayoutEffect, useState } from "react";
 import { BrowserRouter, useLocation } from "react-router-dom";
 import { isProtectedPath } from "./analytics/route-privacy";
 
+import ReferralCapture from "./referrals/ReferralCapture";
+
 const PublicRoutes = lazy(() => import("./PublicRoutes"));
 const WorkspaceRoutes = lazy(() => import("./auth/WorkspaceRoutes"));
 
@@ -17,7 +19,13 @@ function DocumentRoutes() {
   if (protectedRoute !== protectedDocument) return null;
   return (
     <Suspense fallback={<main aria-busy="true">Loading…</main>}>
-      {protectedRoute ? <WorkspaceRoutes /> : <PublicRoutes />}
+      {protectedRoute ? (
+        <WorkspaceRoutes />
+      ) : (
+        <ReferralCapture>
+          {(metrics) => <PublicRoutes metrics={metrics} />}
+        </ReferralCapture>
+      )}
     </Suspense>
   );
 }

@@ -47,6 +47,7 @@ import {
   affiliateMembers,
   affiliateTerms,
   authUsers,
+  appProfiles,
   customers,
 } from "./schema";
 
@@ -630,16 +631,19 @@ export class AffiliateRepository implements AffiliateProgramPort {
     };
   }
   async review(id: string, page: Page) {
-    const [member] = await this.access
+    const [record] = await this.access
       .get()
-      .select()
+      .select({ member: affiliateMembers, suspended: appProfiles.suspended })
       .from(affiliateMembers)
+      .innerJoin(appProfiles, eq(appProfiles.userId, affiliateMembers.userId))
       .where(eq(affiliateMembers.id, id));
-    if (!member) throw new NotFoundException();
+    if (!record) throw new NotFoundException();
+    const { member, suspended } = record;
     const flags = await this.access.get().execute<{
       purchase_id: string;
       currency: string;
-    }>(sql`select purchase_id,currency from affiliate_sales where affiliate_id=${id} and eligibility='self_review' and not exists(select 1 from affiliate_reviews r where r.purchase_id=affiliate_sales.purchase_id) order by purchase_id limit 100`);
+      customer_id: string;
+    }>(sql`select purchase_id,currency,p.customer_id from affiliate_sales join purchases p on p.id=purchase_id where affiliate_id=${id} and eligibility='self_review' and not exists(select 1 from affiliate_reviews r where r.purchase_id=affiliate_sales.purchase_id) order by purchase_id limit 100`);
     const [account] = await this.access
       .get()
       .select()
@@ -678,6 +682,11 @@ export class AffiliateRepository implements AffiliateProgramPort {
     }>(sql`select b.id,b.currency,b.amount::text,array(select entry_id from affiliate_payout_selection where batch_id=b.id order by entry_id) as entry_ids from affiliate_payout_batches b where b.affiliate_id=${id} and b.state='reserved' order by b.currency`);
     return {
       ...history,
+      suspended,
+      balances: history.balances.map((balance) => ({
+        ...balance,
+        minorUnitDigits: currencyExponent(balance.currency),
+      })),
       reservedBatches: reservations.rows.map((b) => ({
         batchId: b.id,
         currency: b.currency,
@@ -702,6 +711,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
       customerId: account?.customerId ?? null,
       selfReferralReviews: flags.rows.map((r) => ({
         purchaseId: r.purchase_id,
+        customerId: r.customer_id,
         currency: r.currency,
       })),
     };

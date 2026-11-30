@@ -1165,6 +1165,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
         ).not.toMatch(/buyer|review|pi_test/i);
         const review = (await repo.review(id, { limit: 25 }))
           .selfReferralReviews[0]!;
+        expect(review).toHaveProperty("customerId", expect.any(String));
         await refund(6000).expect(200);
         await repo.command(
           { actorId: member, requestId: key(), idempotencyKey: key() },

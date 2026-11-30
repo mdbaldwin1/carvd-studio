@@ -1,3 +1,4 @@
+import { ConflictException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { AffiliateRepository } from "../database/affiliate.repository";
@@ -151,7 +152,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           reason: "sale_correction",
           bankAccount: "forbidden",
         }).expect(400);
+        await change("adjust", {
+          currency: "MGA",
+          amountMinor: "10",
+          reason: "sale_correction",
+        }).expect(200);
         await change("status", { status: "suspended" }).expect(200);
+        const detail = await s
+          .api("get", `admin/affiliates/${id}`)
+          .set("Cookie", adminCookie)
+          .expect(200);
+        expect(detail.body.suspended).toBe(true);
+        expect(detail.body.balances).toContainEqual(
+          expect.objectContaining({ currency: "MGA", minorUnitDigits: 2 }),
+        );
         expect(
           (await exchange(program.referralCode).expect(200)).get("Set-Cookie"),
         ).toBeUndefined();
@@ -163,6 +177,30 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             repo.resolve(tx, cookie.split(";")[0]!.split("=")[1]),
           ),
         ).toBeNull();
+      }
+    });
+    it("marks only the pending reconciliation reservation conflict for a safe refresh", async () => {
+      await s.as("admin");
+      const command = vi.spyOn(s.app.get(AffiliateRepository), "command");
+      try {
+        for (const [message, expected] of [
+          ["affiliate_reconciliation_pending", "reconciliation-pending"],
+          ["private message", undefined],
+        ] as const) {
+          command.mockRejectedValueOnce(new ConflictException(message));
+          const result = await s
+            .signed(
+              "post",
+              `admin/affiliates/${randomUUID()}/payout-reservations`,
+            )
+            .set("Idempotency-Key", randomUUID())
+            .send({ confirm: true, currency: "USD", expectedMinor: "10" })
+            .expect(409);
+          expect(result.headers["carvd-affiliate-action"]).toBe(expected);
+          expect(JSON.stringify(result.body)).not.toContain(message);
+        }
+      } finally {
+        command.mockRestore();
       }
     });
     it("scopes history to the authenticated owner and projects only public affiliate fields", async () => {
@@ -251,6 +289,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           balances: [
             {
               currency: "USD",
+              minorUnitDigits: 2,
               pendingMinor: 350,
               approvedMinor: 0,
               paidMinor: 0,

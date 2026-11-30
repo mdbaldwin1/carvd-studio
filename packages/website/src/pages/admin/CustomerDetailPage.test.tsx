@@ -208,3 +208,40 @@ it("keeps a late reveal out of a closed dialog", async () => {
   expect(screen.queryByText("late-private-value")).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("shows the member and sale-time evidence alongside an attributed purchase", async () => {
+  fetchMock.mockImplementation(async (path) =>
+    response(
+      path.endsWith("/purchases")
+        ? page([
+            {
+              id: did,
+              provider: "stripe",
+              purchasedAt: "2026-10-01",
+              affiliateAttribution: {
+                affiliateId: cid,
+                version: "sale-version",
+                evidence: "coupon",
+                details: { couponId: "shop-coupon" },
+                basis: "net",
+                rateBps: 3000,
+                holdDays: 30,
+                windowDays: 30,
+                currency: "MGA",
+                currencyExponent: 2,
+                netMinor: "100",
+                totalMinor: "105",
+                eligibility: "self_review",
+              },
+            },
+          ])
+        : fixture(path),
+    ),
+  );
+  open(detail);
+  expect(await screen.findByText("shop-coupon")).toBeVisible();
+  expect(screen.getByText("sale-version")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "View affiliate commissions" }),
+  ).toHaveAttribute("href", "/admin/commissions/" + cid);
+});
