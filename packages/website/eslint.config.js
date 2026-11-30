@@ -34,6 +34,7 @@ export default [
         HTMLFormElement: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
+        HTMLDialogElement: "readonly",
         HTMLElement: "readonly",
         HTMLDivElement: "readonly",
         HTMLSpanElement: "readonly",

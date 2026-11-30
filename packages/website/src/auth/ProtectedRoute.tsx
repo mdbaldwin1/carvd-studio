@@ -51,5 +51,5 @@ export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
   if (!data) return <Navigate to="/sign-in" replace />;
   if (!data.user || workspaceFor(data.user) !== role)
     return <AccessUnavailable />;
-  return <Outlet />;
+  return <Outlet key={JSON.stringify([data.user.id, data.session?.id])} />;
 }

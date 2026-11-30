@@ -10,6 +10,12 @@ const AffiliateLayout = lazy(
 const AdminDashboardPage = lazy(
   () => import("../pages/admin/AdminDashboardPage"),
 );
+const CustomersPage = lazy(() => import("../pages/admin/CustomersPage"));
+const CustomerDetailPage = lazy(
+  () => import("../pages/admin/CustomerDetailPage"),
+);
+const LicensesPage = lazy(() => import("../pages/admin/LicensesPage"));
+const AuditPage = lazy(() => import("../pages/admin/AuditPage"));
 const AffiliateDashboardPage = lazy(
   () => import("../pages/affiliate/AffiliateDashboardPage"),
 );
@@ -22,6 +28,10 @@ export default function WorkspaceRoutes() {
       <Route element={<ProtectedRoute role="admin" />}>
         <Route path="admin" element={<AdminLayout />}>
           <Route index element={<AdminDashboardPage />} />
+          <Route path="customers" element={<CustomersPage />} />
+          <Route path="customers/:id" element={<CustomerDetailPage />} />
+          <Route path="licenses" element={<LicensesPage />} />
+          <Route path="audit" element={<AuditPage />} />
           <Route path="*" element={missing} />
         </Route>
       </Route>

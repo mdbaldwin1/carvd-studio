@@ -3,11 +3,14 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { authClient } from "./auth-client";
 
+export const signOutStartedEvent = "carvd:sign-out-started";
+
 export default function SignOutButton() {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
   async function signOut() {
+    window.dispatchEvent(new window.Event(signOutStartedEvent));
     setPending(true);
     setFailed(false);
     try {

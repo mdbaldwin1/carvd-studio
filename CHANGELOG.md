@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Administrators and affiliates can sign in to their own website workspace, sign out, and recover a forgotten password. Public analytics run only on the public website. After a failed session check, the workspace stays closed until verification succeeds.
 
+- The website administration workspace now includes a customer directory, license and device actions, temporary private reveals, and an audit history. Replacement and revocation confirmations explain continued offline access.
 - Support administrators can search for customers, inspect purchases and devices, and use audited, rate-limited actions to recover or manage licenses. Support lists and searches hide legacy suffixes that could disclose the entire key.
 - Administrator and affiliate sign-in supports single-use email verification links that can be retried after a database interruption, and password recovery that signs out existing sessions. Sensitive administrator actions require a recent authenticator code.
 - The licensing API can issue complimentary licenses and replace active keys with an auditable history. Existing offline certificates remain valid after replacement.

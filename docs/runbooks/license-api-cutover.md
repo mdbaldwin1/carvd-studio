@@ -6,6 +6,12 @@ Tasks 1–7 implement and locally qualify the Nest API, schema, import/reconcili
 
 Follow [AGENTS.md](../../AGENTS.md) for workflow and release gates. Use reviewed PRs to `develop`, then the established release process to `main`. The [API README](../../packages/api/README.md) lists every runtime variable and local command. This runbook does not authorize a release by itself.
 
+## Website support console
+
+Open **Administration → Customers** to find a customer by exact email, internal customer ID, or provider and order ID. Add a four-character license suffix to narrow a search. The customer record has separate pages for purchases, entitlements, licenses, devices, and audit activity. **Licenses** and **Audit** also provide workspace-wide lists.
+
+Confirm the customer or license ID before issuing a complimentary license, resending delivery, changing a limit, replacing or revoking a license, or deactivating a device. Replacement and revocation preserve already-issued perpetual offline certificates. Private email and key reveals close after 30 seconds. If recent verification is required, sign out and sign in with the authenticator. After an uncertain network outcome, retry in the same confirmation dialog to reuse the command receipt. Check audit activity before starting a new command. A successful resend queues a delivery. Until the delivery outbox is configured the API reports an unavailable result.
+
 ## Task 8: provision and establish trust
 
 1. Confirm the intended Vercel team and independent API project. Set project Root Directory to `packages/api`, retain zero-config NestJS detection/default Node runtime, and verify deployment output contains exactly **one** Function. Do not add per-route entrypoints or custom rewrites. Keep the website project separate. Select a reviewed exact Vercel CLI version and use its supported commands.

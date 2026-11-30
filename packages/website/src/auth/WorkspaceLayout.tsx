@@ -35,6 +35,16 @@ export default function WorkspaceLayout({
           >
             Overview
           </NavLink>
+          {role === "admin" &&
+            ["Customers", "Licenses", "Audit"].map((label) => (
+              <NavLink
+                key={label}
+                to={"/admin/" + label.toLowerCase()}
+                className={buttonVariants({ variant: "outline" })}
+              >
+                {label}
+              </NavLink>
+            ))}
         </nav>
         <main id="workspace-content" tabIndex={-1}>
           <Outlet />
