@@ -82,7 +82,7 @@ export class StripeService {
     key: string | undefined,
     token: string | undefined,
     address: string,
-    ambientReferral = false,
+    hasExplicitReferral = token !== undefined,
   ) {
     validateKey(key);
     try {
@@ -91,7 +91,7 @@ export class StripeService {
         token,
         address,
         this.config.stripeOffering,
-        ambientReferral,
+        hasExplicitReferral,
       );
       if (intent.purchaseId) throw new CheckoutConflict("observe");
       // After Stripe's idempotency window, an unbound creation may have reached

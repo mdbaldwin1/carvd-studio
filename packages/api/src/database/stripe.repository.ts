@@ -73,7 +73,7 @@ export class StripeRepository {
     token: string | undefined,
     address: string,
     mapping: Configuration["stripeOffering"],
-    ambientReferral = false,
+    hasExplicitReferral = token !== undefined,
   ) {
     const idempotencyHash = digest(key.toLowerCase());
     const requestHash = digest(
@@ -103,9 +103,9 @@ export class StripeRepository {
         .from(intents)
         .where(eq(intents.idempotencyHash, idempotencyHash));
       if (prior) {
-        // An ambient cookie may change while the buyer is at Stripe. A retry
+        // An ambient cookie may change or expire while the buyer is at Stripe. A retry
         // keeps the original attribution; explicit request inputs must still match.
-        if (!ambientReferral && prior.requestHash !== requestHash)
+        if (hasExplicitReferral && prior.requestHash !== requestHash)
           throw new ConflictException();
         if (prior.offerUnitAmount !== null && prior.offerCurrency !== null)
           return prior;

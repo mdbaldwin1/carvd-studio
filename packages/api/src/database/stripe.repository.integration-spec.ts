@@ -1,4 +1,5 @@
 import { randomUUID, createHmac } from "node:crypto";
+import { CheckoutAttribution } from "./stripe.repository";
 import { Logger } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 import request from "supertest";
@@ -464,6 +465,47 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     await checkout(attempt, "different")
       .set("Cookie", "carvd_referral=invalid@cookie")
       .expect(409);
+  });
+  it("resumes the same payable session and original attribution after the referral cookie expires", async () => {
+    const attempt = key(),
+      attribution = key();
+    const resolve = vi
+      .spyOn(app.get(CheckoutAttribution), "resolve")
+      .mockResolvedValue(attribution);
+    const snapshot = async () =>
+      (
+        await ctx.db.execute(
+          sql`select id,session_id,attribution_id,request_hash from stripe_purchase_intents`,
+        )
+      ).rows;
+    const initialCreates = vi.mocked(client.createSession).mock.calls.length;
+    try {
+      const opened = await checkout(attempt)
+        .set("Cookie", "carvd_referral=original")
+        .expect(201);
+      const original = await snapshot();
+      expect(original).toEqual([
+        expect.objectContaining({
+          session_id: session.id,
+          attribution_id: attribution,
+        }),
+      ]);
+      expect(checkoutRequest.metadata?.attributionId).toBe(attribution);
+      session.status = "open";
+      session.payment_status = "unpaid";
+      expect((await checkout(attempt).expect(201)).body).toEqual(opened.body);
+      await checkout(attempt, "different").expect(409);
+      await checkout(attempt, "different")
+        .set("Cookie", "carvd_referral=original")
+        .expect(400);
+      expect(await snapshot()).toEqual(original);
+      expect(vi.mocked(client.createSession)).toHaveBeenCalledTimes(
+        initialCreates + 1,
+      );
+      expect(resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      resolve.mockRestore();
+    }
   });
   it.each(["ring", "pepper"])(
     "preserves all delivery attempts during a global recovery %s outage",

@@ -51,7 +51,7 @@ export class StripeWebhookController {
       key,
       cookie ?? body.referralToken,
       trustedClientAddress(req) ?? "unknown",
-      cookies.length > 0 && body.referralToken === undefined,
+      body.referralToken !== undefined,
     );
   }
   @Get("checkout/status")
