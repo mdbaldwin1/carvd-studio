@@ -520,12 +520,14 @@ export class CommerceRepository {
           code: "association_conflict",
           recordId: safeId(row.id),
         });
+      const normalizedKey = normalizeLicenseKey(row.key);
       const candidate = {
         id: existingSource?.id ?? sourceId("license", row.id),
         customerId: purchase.customerId,
         entitlementId: grant.id,
         keyHmac,
-        keyLastFour: normalizeLicenseKey(row.key).slice(-4),
+        keyLastFour: normalizedKey.slice(-4),
+        keySuffixSafe: normalizedKey.length > 4,
         activationLimit:
           existingSource?.adminActivationLimit ?? row.activationLimit,
         status:
@@ -545,7 +547,6 @@ export class CommerceRepository {
           customerId: existingSource.customerId,
           entitlementId: existingSource.entitlementId,
           keyHmac: existingSource.keyHmac,
-          keyLastFour: existingSource.keyLastFour,
           activationLimit: existingSource.activationLimit,
           status:
             purchase.status === "paid"
@@ -856,6 +857,8 @@ export class CommerceRepository {
           set: {
             status: row.status,
             activationLimit: row.activationLimit,
+            keyLastFour: row.keyLastFour,
+            keySuffixSafe: row.keySuffixSafe,
             createdAt: row.createdAt,
             sourceUpdatedAt: row.sourceUpdatedAt,
             updatedAt: new Date(),

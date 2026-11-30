@@ -129,6 +129,7 @@ export const licenses = pgTable(
     keyHmac: text("key_hmac").notNull().unique(),
     keyFormatVersion: integer("key_format_version"),
     keyLastFour: text("key_last_four").notNull(),
+    keySuffixSafe: boolean("key_suffix_safe").notNull().default(false),
     activationLimit: integer("activation_limit").notNull(),
     status: licenseStatus("status").notNull(),
     source: provider("source").notNull(),
@@ -245,6 +246,27 @@ export const licenseSecrets = pgTable("license_secrets", {
     .references(() => licenses.id, { onDelete: "cascade" }),
   ...encryptedColumns(),
 });
+
+// Short-lived sliding-window entries are separate from immutable successful-command receipts.
+export const adminCommandAttempts = pgTable(
+  "admin_command_attempts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: text("actor_id").notNull(),
+    action: text("action").notNull(),
+    targetScope: text("target_scope"),
+    attemptedAt: time("attempted_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    index("admin_attempt_actor_window").on(t.actorId, t.action, t.attemptedAt),
+    index("admin_attempt_target_window")
+      .on(t.targetScope, t.action, t.attemptedAt)
+      .where(sql`${t.targetScope} is not null`),
+    index("admin_attempt_expiry").on(t.attemptedAt),
+  ],
+);
 
 // A committed audit event is also the receipt for its scoped idempotency key.
 export const adminAuditEvents = pgTable(

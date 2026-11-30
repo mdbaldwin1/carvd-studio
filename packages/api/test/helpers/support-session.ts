@@ -24,11 +24,12 @@ export async function supportSession() {
   vi.stubEnv("AUTH_EMAIL_FROM", "accounts@example.invalid");
   const app = await createApp();
   await app.init();
-  const http = request(app.getHttpServer());
-  const api = (method: "get" | "post", path: string) =>
-    http[method]("/v1/" + path)
+  const api = (method: "get" | "post", path: string, instance = app) => {
+    const http = request(instance.getHttpServer());
+    return http[method]("/v1/" + path)
       .set("Host", host)
       .set("Origin", origin);
+  };
   const credentials = {
     name: "Support fixture",
     email: randomUUID() + "@example.invalid",
@@ -66,8 +67,8 @@ export async function supportSession() {
         sql`update auth_users set two_factor_enabled=true where id=${userId}`,
       );
     },
-    signed: (method: "get" | "post", path: string) =>
-      api(method, path).set("Cookie", cookie),
+    signed: (method: "get" | "post", path: string, instance = app) =>
+      api(method, path, instance).set("Cookie", cookie),
     close: async () => {
       await app.close();
       await context.close();

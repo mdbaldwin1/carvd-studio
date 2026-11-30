@@ -10,6 +10,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { createApp } from "../main";
 import { supportSession } from "../../test/helpers/support-session";
 import { manifest } from "../../test/integration/database-helper";
 import { activations, customers, licenses } from "../database/schema";
@@ -527,6 +528,155 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     } finally {
       invite.mockRestore();
       enqueue.mockRestore();
+    }
+  });
+  it("keeps restored legacy keys private when the HMAC pepper is misconfigured", async () => {
+    const short = "s" + randomUUID().slice(0, 3);
+    const snapshot = manifest(short);
+    snapshot.licenses[0]!.id = "short-restored";
+    await s.context.commerce.applyLegacyManifest(snapshot, "apply");
+    const issued = (
+      await action(`customers/${customer}/licenses`, {
+        confirm: true,
+        activationLimit: 1,
+      }).expect(200)
+    ).body.licenseId;
+    const nativeSuffix = (
+      await s.context.db
+        .select({ suffix: licenses.keyLastFour })
+        .from(licenses)
+        .where(eq(licenses.id, issued))
+    )[0]!.suffix;
+    const original = process.env.LICENSE_KEY_HMAC_PEPPER!;
+    vi.stubEnv("LICENSE_KEY_HMAC_PEPPER", randomUUID());
+    const restored = await createApp();
+    try {
+      await restored.init();
+      for (const path of ["licenses", `customers/${customer}/licenses`]) {
+        const rows = (
+          await s.signed("get", "admin/" + path, restored).expect(200)
+        ).body.items;
+        const suffixes = rows.map(
+          (row: { keyLastFour: string | null }) => row.keyLastFour,
+        );
+        expect.soft(suffixes.includes(short)).toBe(false);
+        expect(suffixes).toContain(key.slice(-4));
+        expect(suffixes).toContain(nativeSuffix);
+      }
+      const find = (suffix: string) =>
+        s
+          .signed("post", "admin/customers/search", restored)
+          .send({ customerId: customer, licenseSuffix: suffix })
+          .expect(200);
+      expect((await find(short)).body.items).toHaveLength(0);
+      expect((await find(key.slice(-4))).body.items).toHaveLength(1);
+    } finally {
+      await restored.close();
+      vi.stubEnv("LICENSE_KEY_HMAC_PEPPER", original);
+    }
+  });
+  it("keeps pre-migration imported suffixes hidden until a verified apply", async () => {
+    await s.context.db.update(licenses).set({ keySuffixSafe: false });
+    const list = async () =>
+      (await read("licenses").expect(200)).body.items[0].keyLastFour;
+    const find = async () =>
+      (
+        await search({
+          customerId: customer,
+          licenseSuffix: key.slice(-4),
+        }).expect(200)
+      ).body.items;
+    expect(await list()).toBeNull();
+    expect(await find()).toEqual([]);
+    await s.context.commerce.applyLegacyManifest(manifest(key), "dry-run");
+    expect(await list()).toBeNull();
+    const wrong = manifest(randomUUID());
+    await expect(
+      s.context.commerce.applyLegacyManifest(wrong, "apply"),
+    ).resolves.toMatchObject({
+      ok: false,
+      conflicts: expect.arrayContaining([
+        expect.objectContaining({ code: "key_collision" }),
+      ]),
+    });
+    expect(await list()).toBeNull();
+    await s.context.commerce.applyLegacyManifest(manifest(key), "apply");
+    expect(await list()).toBe(key.slice(-4));
+    expect(await find()).toHaveLength(1);
+  });
+  it("limits repeated invitations by recipient even when the creation key changes", async () => {
+    const invite = (email: string) =>
+      action("affiliate-invitations", { confirm: true, email });
+    for (let i = 0; i < 3; i++)
+      await invite("Join@Example.Invalid").expect(503);
+    await invite("join@example.invalid").expect(429);
+    await invite("other@example.invalid").expect(503);
+  });
+  it.each(["reveal", "resend", "reveal-email"] as const)(
+    "throttles fresh %s keys on one target across two application instances",
+    async (method) => {
+      const second = await createApp();
+      await second.init();
+      const servers = [s.app, second];
+      const path =
+        method === "reveal-email"
+          ? `customers/${customer}/reveal-email`
+          : `licenses/${license}/${method}`;
+      try {
+        const responses = await Promise.all(
+          Array.from({ length: 6 }, (_, i) =>
+            s
+              .signed("post", "admin/" + path, servers[i % 2])
+              .set("Idempotency-Key", randomUUID())
+              .send(confirm),
+          ),
+        );
+        expect(responses.filter((r) => r.status === 429)).toHaveLength(3);
+        expect(
+          responses.filter(
+            (r) => r.status === (method === "resend" ? 503 : 200),
+          ),
+        ).toHaveLength(3);
+      } finally {
+        await second.close();
+      }
+    },
+  );
+  it("limits actor actions across distinct targets while allowing completed retries", async () => {
+    const second = await createApp();
+    await second.init();
+    const servers = [s.app, second];
+    const path = `licenses/${license}/activation-limit`,
+      token = randomUUID(),
+      body = { confirm: true, activationLimit: 2 };
+    try {
+      const first = (await action(path, body, token).expect(200)).body;
+      const responses = await Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          s
+            .signed(
+              "post",
+              `admin/licenses/${randomUUID()}/activation-limit`,
+              servers[i % 2],
+            )
+            .set("Idempotency-Key", randomUUID())
+            .send(body),
+        ),
+      );
+      expect(responses.filter((r) => r.status === 429)).toHaveLength(1);
+      expect(responses.filter((r) => r.status === 404)).toHaveLength(11);
+      expect((await action(path, body, token).expect(200)).body).toEqual(first);
+      await action(path, { confirm: true, activationLimit: 4 }, token).expect(
+        409,
+      );
+      await action(path, body).expect(429);
+      await action(`licenses/${license}/reveal`).expect(200);
+      await s.context.db.execute(
+        sql`update admin_command_attempts set attempted_at=clock_timestamp()-interval '61 seconds' where actor_id=${s.userId}`,
+      );
+      await action(path, body).expect(200);
+    } finally {
+      await second.close();
     }
   });
 });

@@ -63,6 +63,10 @@ npm --silent run legacy:import --workspace=@carvd/api -- --apply < "$CARVD_MANIF
 
 Both dry-run and apply require a configured active encryption version and key ring, including when the manifest and database are empty. The recovery counts in the CLI report cover all stored customers and licenses, including records outside the input manifest. A nonzero count fails the release gate. Reapply the archived manifest to backfill missing values whose HMACs match. Investigate authentication or HMAC mismatches before retrying; these abort the transaction. A partial backfill can commit its matching rows while the gate still reports gaps elsewhere.
 
+Migration 0008 records which license suffixes are safe for support to display and search. After upgrading a database with imported licenses, apply the verified archived manifest to restore suffixes for keys longer than four characters. Imported suffixes stay hidden until this check succeeds. Carvd-issued version 1 licenses retain their visible suffix through the migration.
+
+PostgreSQL admits up to 12 new sensitive commands of each kind per administrator in a rolling minute. Key and email reveal, resend, complimentary issuance and affiliate invitation also allow three attempts per target and action across administrators. An invitation targets the normalized recipient address. Business failures consume an attempt. Reusing a completed idempotency receipt consumes no additional capacity. A new request over a limit returns HTTP 429.
+
 ## Tests and disposable database policy
 
 ```sh

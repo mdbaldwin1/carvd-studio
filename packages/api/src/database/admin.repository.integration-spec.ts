@@ -387,6 +387,21 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       expect(await events()).toHaveLength(3);
       expect(await counts()).toEqual({ licenses: 5, grants: 4, secrets: 5 });
     });
+    it("shares a complimentary issuance limit across administrators for the same customer", async () => {
+      for (let i = 0; i < 3; i++)
+        await admin.issueLicense({ ...issue(), actorId: randomUUID() });
+      const fourth = { ...issue(), actorId: randomUUID() };
+      await expect(admin.issueLicense(fourth)).rejects.toMatchObject({
+        status: 429,
+      });
+      const [other] = await c.db
+        .insert(customers)
+        .values({ emailHash: "d".repeat(64), displayName: "Other customer" })
+        .returning({ id: customers.id });
+      await expect(
+        admin.issueLicense({ ...fourth, customerId: other!.id }),
+      ).resolves.toMatchObject({ licenseId: expect.any(String) });
+    });
     it("retries only actual key collisions and rolls back cleanly on exhaustion without returning key material", async () => {
       const duplicate = generator.generate();
       const distinct = generator.generate();

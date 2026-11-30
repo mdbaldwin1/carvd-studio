@@ -4,8 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, eq, exists, gt, ne, sql, type SQL } from "drizzle-orm";
-import { licenseKeyHmac } from "../security/license-key.service";
+import { and, eq, exists, gt, sql, type SQL } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
 import {
   DRIZZLE_DATABASE,
@@ -35,7 +34,9 @@ const licenseColumns = {
   id: licenses.id,
   customerId: licenses.customerId,
   entitlementId: licenses.entitlementId,
-  keyLastFour: licenses.keyLastFour,
+  keyLastFour: sql<
+    string | null
+  >`case when ${licenses.keySuffixSafe} then ${licenses.keyLastFour} end`,
   activationLimit: licenses.activationLimit,
   status: licenses.status,
   source: licenses.source,
@@ -93,10 +94,7 @@ export class SupportQueries {
         ? and(
             eq(licenses.customerId, customers.id),
             eq(licenses.keyLastFour, licenseSuffix),
-            ne(
-              licenses.keyHmac,
-              licenseKeyHmac(licenseSuffix, this.config.licenseKeyHmacPepper),
-            ),
+            eq(licenses.keySuffixSafe, true),
           )
         : undefined;
       if (provider && providerOrderId) {
@@ -162,7 +160,7 @@ export class SupportQueries {
     const limit = page.limit ?? 25;
     const rows = await this.access
       .get()
-      .select({ ...licenseColumns, lookupHmac: licenses.keyHmac })
+      .select(licenseColumns)
       .from(licenses)
       .where(
         and(
@@ -172,17 +170,7 @@ export class SupportQueries {
       )
       .orderBy(licenses.id)
       .limit(limit + 1);
-    // A short legacy key can be identical to the entire stored suffix. Compare without decrypting.
-    const items = rows.map(({ lookupHmac, keyLastFour, ...license }) => ({
-      ...license,
-      keyLastFour:
-        keyLastFour.length === 4 &&
-        licenseKeyHmac(keyLastFour, this.config.licenseKeyHmacPepper) !==
-          lookupHmac
-          ? keyLastFour
-          : null,
-    }));
-    return pageOf(items, limit);
+    return pageOf(rows, limit);
   }
   async audit(page: PageDto, customerId?: string) {
     const db = this.access.get(),

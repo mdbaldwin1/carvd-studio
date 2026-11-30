@@ -11,6 +11,7 @@ import {
   type AdminCommandContext,
   type AuditCommand,
 } from "../admin/audit.service";
+import { admitAdminCommand } from "../admin/command-rate-limit";
 import { LicenseKeyGenerator } from "../licensing/license-key-generator";
 import { LicenseKeyService } from "../security/license-key.service";
 import { isEntitlementActive } from "./contracts";
@@ -51,7 +52,7 @@ export class AdminRepository {
       receipt.targetId,
       receipt.idempotencyHash,
     ]);
-    return this.access.get().transaction(async (tx) => {
+    const outcome = await this.access.get().transaction(async (tx) => {
       // Wait for the original transaction before reading its immutable receipt.
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended(${scope}, 0))`,
@@ -74,16 +75,27 @@ export class AdminRepository {
       if (prior) {
         if (prior.payloadHash !== receipt.payloadHash)
           throw new ConflictException("idempotency_conflict");
-        return prior.resultId;
+        return { resultId: prior.resultId };
       }
-      const resultId = await mutation(tx);
-      await tx.insert(adminAuditEvents).values({
-        ...receipt,
-        resultId,
-        metadata: this.audit.metadata(command, resultId),
-      });
-      return resultId;
+      await admitAdminCommand(tx, receipt);
+      try {
+        const resultId = await tx.transaction(async (commandTx) => {
+          const id = await mutation(commandTx);
+          await commandTx.insert(adminAuditEvents).values({
+            ...receipt,
+            resultId: id,
+            metadata: this.audit.metadata(command, id),
+          });
+          return id;
+        });
+        return { resultId };
+      } catch (error) {
+        // Roll back both the effect and its receipt. Commit the admitted attempt even on failure.
+        return { error };
+      }
     });
+    if ("error" in outcome) throw outcome.error;
+    return outcome.resultId;
   }
 
   async issueLicense(
@@ -183,6 +195,7 @@ export class AdminRepository {
           keyFormatVersion: 1,
           keyHmac: this.keys.licenseKeyHmac(key),
           keyLastFour: key.slice(-4),
+          keySuffixSafe: true,
           status: "active",
           source: "manual",
         })

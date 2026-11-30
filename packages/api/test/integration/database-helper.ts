@@ -69,7 +69,7 @@ export async function integrationContext() {
     ),
     async reset() {
       await db.execute(
-        sql`truncate customers, products, provider_events cascade`,
+        sql`truncate customers, products, provider_events, admin_command_attempts cascade`,
       );
     },
     async close() {
