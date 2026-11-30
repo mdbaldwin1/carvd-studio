@@ -24,19 +24,21 @@ function privateDocumentSource(name: string) {
   });
   return "/(" + segments.join("") + "(?:/.*)?)";
 }
-const protectedHeaders = ["admin", "affiliate", "sign-in"].map((name) => ({
-  source: privateDocumentSource(name),
-  headers: [
-    { key: "Referrer-Policy", value: "no-referrer" },
-    { key: "Cache-Control", value: "no-store" },
-    { key: "X-Robots-Tag", value: "noindex, nofollow" },
-    {
-      key: "Content-Security-Policy",
-      value:
-        "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-    },
-  ],
-}));
+const protectedHeaders = ["admin", "affiliate", "sign-in", "checkout"].map(
+  (name) => ({
+    source: privateDocumentSource(name),
+    headers: [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "Cache-Control", value: "no-store" },
+      { key: "X-Robots-Tag", value: "noindex, nofollow" },
+      {
+        key: "Content-Security-Policy",
+        value:
+          "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      },
+    ],
+  }),
+);
 export const config = {
   git: {
     deploymentEnabled: {

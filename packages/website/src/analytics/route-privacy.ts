@@ -1,8 +1,10 @@
 import { matchRoutes } from "react-router-dom";
 
-const privateRoutes = ["sign-in", "admin", "affiliate"].map((name) => ({
-  path: "/" + name + "/*",
-}));
+const privateRoutes = ["sign-in", "admin", "affiliate", "checkout"].map(
+  (name) => ({
+    path: "/" + name + "/*",
+  }),
+);
 
 export function isProtectedPath(pathname: string) {
   return matchRoutes(privateRoutes, pathname) !== null;

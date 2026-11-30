@@ -488,3 +488,43 @@ export const stripeCheckoutLimits = pgTable(
   },
   (t) => [index("stripe_checkout_limit_expiry").on(t.windowStart)],
 );
+
+export const deliveryOutbox = pgTable(
+  "delivery_outbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    licenseId: uuid("license_id")
+      .notNull()
+      .references(() => licenses.id),
+    recipientHash: text("recipient_hash").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    availableAt: time("available_at").notNull().defaultNow(),
+    leaseId: uuid("lease_id"),
+    createdAt: time("created_at").notNull().defaultNow(),
+    finishedAt: time("finished_at"),
+    messageId: text("message_id"),
+  },
+  (t) => [
+    check(
+      "delivery_status",
+      sql`${t.status} in ('pending','leased','sent','failed')`,
+    ),
+    check(
+      "delivery_lease",
+      sql`(${t.status}='leased')=(${t.leaseId} is not null)`,
+    ),
+    check(
+      "delivery_terminal",
+      sql`(${t.status} in ('sent','failed'))=(${t.finishedAt} is not null)`,
+    ),
+    check("delivery_attempts", sql`${t.attempts} between 0 and 8`),
+    check(
+      "delivery_recipient_hash",
+      sql`${t.recipientHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+    index("delivery_due")
+      .on(t.availableAt, t.id)
+      .where(sql`${t.status} in ('pending','leased')`),
+  ],
+);

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  NotFoundException,
   ConflictException,
   HttpException,
   Inject,
@@ -22,6 +23,10 @@ import {
 export const desktopOffering = "desktop-v1-perpetual";
 const digest = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
+function validateKey(key: string | undefined): asserts key is string {
+  if (!key || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key))
+    throw new BadRequestException();
+}
 @Injectable()
 export class StripeService {
   constructor(
@@ -29,13 +34,18 @@ export class StripeService {
     @Inject(StripeRepository) private readonly repo: StripeRepository,
     @Inject(StripeClient) private readonly client: StripeClient,
   ) {}
+  async status(key: string | undefined) {
+    validateKey(key);
+    const row = await this.repo.checkoutStatus(key);
+    if (!row) throw new NotFoundException();
+    return row;
+  }
   async checkout(
     key: string | undefined,
     token: string | undefined,
     address: string,
   ) {
-    if (!key || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key))
-      throw new BadRequestException();
+    validateKey(key);
     try {
       const intent = await this.repo.reserve(
         key,

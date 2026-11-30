@@ -3,6 +3,8 @@ import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./ProtectedRoute";
 import { SignOutBoundary } from "./SignOutButton";
 
+const CheckoutSuccessPage = lazy(() => import("../pages/CheckoutSuccessPage"));
+const CheckoutCancelPage = lazy(() => import("../pages/CheckoutCancelPage"));
 const SignInPage = lazy(() => import("../pages/auth/SignInPage"));
 const AdminLayout = lazy(() => import("../pages/admin/AdminLayout"));
 const AffiliateLayout = lazy(
@@ -26,6 +28,8 @@ export default function WorkspaceRoutes() {
   return (
     <SignOutBoundary>
       <Routes>
+        <Route path="checkout/success" element={<CheckoutSuccessPage />} />
+        <Route path="checkout/cancel" element={<CheckoutCancelPage />} />
         <Route path="sign-in/*" element={<SignInPage />} />
         <Route element={<ProtectedRoute role="admin" />}>
           <Route path="admin" element={<AdminLayout />}>

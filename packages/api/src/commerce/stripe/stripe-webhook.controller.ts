@@ -1,5 +1,7 @@
 import { trustedClientAddress } from "../../common/client-address";
 import {
+  BadRequestException,
+  Get,
   Body,
   Controller,
   Headers,
@@ -28,11 +30,28 @@ export class StripeWebhookController {
     @Headers("idempotency-key") key: string | undefined,
     @Req() req: Request,
   ) {
+    const cookies = (req.headers.cookie ?? "")
+      .split(";")
+      .map((pair) => pair.trim())
+      .filter((pair) => pair.startsWith("carvd_referral="))
+      .map((pair) => pair.slice("carvd_referral=".length));
+    const cookie = cookies[0];
+    if (
+      cookies.length > 1 ||
+      (cookie !== undefined &&
+        (!/^[A-Za-z0-9._~-]{1,512}$/.test(cookie) ||
+          (body.referralToken && cookie !== body.referralToken)))
+    )
+      throw new BadRequestException();
     return this.stripe.checkout(
       key,
-      body.referralToken,
+      cookie ?? body.referralToken,
       trustedClientAddress(req) ?? "unknown",
     );
+  }
+  @Get("checkout/status")
+  status(@Headers("idempotency-key") key: string | undefined) {
+    return this.stripe.status(key);
   }
   @Post("webhooks/stripe")
   @HttpCode(200)

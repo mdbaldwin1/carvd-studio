@@ -26,6 +26,7 @@ import {
 import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
 import {
   customers,
+  deliveryOutbox,
   entitlements,
   licenses,
   plans,
@@ -137,6 +138,14 @@ export class StripeRepository {
         .returning();
       return intent!;
     });
+  }
+  async checkoutStatus(key: string) {
+    const [intent] = await this.access
+      .get()
+      .select({ status: intents.status })
+      .from(intents)
+      .where(eq(intents.idempotencyHash, digest(key.toLowerCase())));
+    return intent;
   }
   async bindSession(id: string, sessionId: string) {
     const rows = await this.access
@@ -384,11 +393,14 @@ export class StripeRepository {
         status: "active",
       })
       .returning({ id: entitlements.id });
-    await this.issuance.issuePurchasedLicense(
+    const licenseId = await this.issuance.issuePurchasedLicense(
       tx,
       { customerId: owner!.id, entitlementId: grant!.id, activationLimit: 3 },
       purchase!.id,
     );
+    await tx
+      .insert(deliveryOutbox)
+      .values({ licenseId, recipientHash: emailHash });
     return purchase!.id;
   }
 

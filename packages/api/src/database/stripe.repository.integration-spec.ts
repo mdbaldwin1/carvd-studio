@@ -17,8 +17,11 @@ import {
 import { createApp } from "../main";
 import { LicenseKeyGenerator } from "../licensing/license-key-generator";
 import type Stripe from "stripe";
+import { RecoveryRepository, customerEmailHmac } from "./recovery.repository";
 import { StripeClient } from "../commerce/stripe/stripe.client";
 
+const smtp = vi.hoisted(() => ({ sendMail: vi.fn() }));
+vi.mock("nodemailer", () => ({ default: { createTransport: () => smtp } }));
 describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
   let ctx: Awaited<ReturnType<typeof integrationContext>>,
     app: Awaited<ReturnType<typeof createApp>>;
@@ -207,6 +210,176 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     await ctx?.close();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+  const cronSecret = "synthetic-cron-bearer-for-integration-tests";
+  const runCron = (value = cronSecret) =>
+    request(app.getHttpServer())
+      .get("/v1/cron/license-delivery")
+      .set("Authorization", "Bearer " + value);
+  const observe = (id: string) =>
+    request(app.getHttpServer())
+      .get("/v1/checkout/status")
+      .set("Idempotency-Key", id);
+  function configureMail() {
+    vi.stubEnv("CRON_SECRET", cronSecret);
+    vi.stubEnv("AUTH_SMTP_URL", "smtps://test.invalid");
+    vi.stubEnv("AUTH_EMAIL_FROM", "delivery@example.invalid");
+    smtp.sendMail
+      .mockReset()
+      .mockResolvedValue({ accepted: ["Buyer@Example.invalid"] });
+  }
+  it("observes only this attempt and atomically queues one message independent of SMTP", async () => {
+    configureMail();
+    const attempt = key();
+    await checkout(attempt).expect(201);
+    expect((await observe(attempt).expect(200)).body).toEqual({
+      status: "pending",
+    });
+    expect(await states()).toEqual([]);
+    await completed().expect(200);
+    await completed().expect(200);
+    expect((await observe(attempt).expect(200)).body).toEqual({
+      status: "fulfilled",
+    });
+    await observe(key()).expect(404);
+    expect(smtp.sendMail).not.toHaveBeenCalled();
+    const rows = (await ctx.db.execute(sql`select * from delivery_outbox`))
+      .rows;
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toMatch(/buyer@|CARVD1-/i);
+    await runCron("wrong").expect(401);
+    expect((await runCron().expect(200)).body).toMatchObject({
+      claimed: 1,
+      sent: 1,
+    });
+    expect(smtp.sendMail.mock.calls[0]?.[0]).toMatchObject({
+      text: expect.stringMatching(/CARVD1-/i),
+    });
+    expect((await runCron().expect(200)).body.claimed).toBe(0);
+  });
+  it("rolls back the paid grant and receipt if enqueue fails", async () => {
+    await checkout(key()).expect(201);
+    await ctx.db.execute(
+      sql`alter table delivery_outbox add constraint fixture_fail_queue check(false) not valid`,
+    );
+    try {
+      await completed().expect(503);
+      expect(await states()).toEqual([]);
+      expect(
+        (await ctx.db.execute(sql`select id from provider_events`)).rows,
+      ).toEqual([]);
+    } finally {
+      await ctx.db.execute(
+        sql`alter table delivery_outbox drop constraint fixture_fail_queue`,
+      );
+    }
+    await completed().expect(200);
+  });
+  it("backs off transient failures, redacts provider errors and permanently fails rejected recipients", async () => {
+    configureMail();
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    smtp.sendMail.mockRejectedValueOnce(
+      new Error("private recipient Buyer@Example.invalid"),
+    );
+    expect((await runCron().expect(200)).body).toMatchObject({ retry: 1 });
+    expect((await runCron().expect(200)).body.claimed).toBe(0);
+    await ctx.db.execute(sql`update delivery_outbox set available_at=now()`);
+    smtp.sendMail.mockRejectedValueOnce(
+      Object.assign(new Error("private recipient"), {
+        responseCode: 550,
+        command: "RCPT TO",
+      }),
+    );
+    expect((await runCron().expect(200)).body).toMatchObject({ failed: 1 });
+    expect((await runCron().expect(200)).body.claimed).toBe(0);
+    const rows = (await ctx.db.execute(sql`select * from delivery_outbox`))
+      .rows;
+    expect(JSON.stringify(rows)).not.toMatch(
+      /private recipient|buyer@|CARVD1-/i,
+    );
+  });
+  it("never delivers a queued license to a changed email during recovery reads", async () => {
+    configureMail();
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    const recovery = app.get(RecoveryRepository);
+    const original = recovery.prepareReveal.bind(recovery);
+    const spy = vi
+      .spyOn(recovery, "prepareReveal")
+      .mockImplementationOnce(async (tx, kind, id) => {
+        const address = "changed@example.invalid";
+        await ctx.db.transaction(async (other) => {
+          await other.execute(
+            sql`update customers set email_hash=${customerEmailHmac(address, process.env.LICENSE_KEY_HMAC_PEPPER!)} where id=${id}`,
+          );
+          await recovery.store(other, "customer", id, address);
+        });
+        return original(tx, kind, id);
+      });
+    try {
+      await runCron().expect(200);
+      expect(smtp.sendMail.mock.calls.map((c) => c[0].to)).not.toContain(
+        "changed@example.invalid",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("bounds concurrent claims and fences an expired worker", async () => {
+    configureMail();
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    await ctx.db.execute(
+      sql`insert into delivery_outbox(license_id,recipient_hash) select license_id,recipient_hash from delivery_outbox cross join generate_series(1,5)`,
+    );
+    let unblock!: () => void, entered!: () => void;
+    const waiting = new Promise<void>((r) => (unblock = r)),
+      sending = new Promise<void>((r) => (entered = r));
+    smtp.sendMail.mockImplementationOnce(async () => {
+      entered();
+      await waiting;
+      throw Error("old worker");
+    });
+    const first = runCron().then((r) => r.body);
+    try {
+      await sending;
+      expect((await runCron().expect(200)).body).toMatchObject({
+        claimed: 1,
+        sent: 1,
+      });
+      await ctx.db.execute(
+        sql`update delivery_outbox set available_at=now() where status='leased'`,
+      );
+      expect((await runCron().expect(200)).body.sent).toBe(1);
+    } finally {
+      unblock();
+      await first;
+    }
+    expect(
+      (
+        await ctx.db.execute(
+          sql`select count(*)::int as n from delivery_outbox where status='sent'`,
+        )
+      ).rows[0]?.n,
+    ).toBe(6);
+  });
+  it("refuses missing or malformed cron configuration before a claim", async () => {
+    for (const value of ["", "tiny", "x".repeat(32) + " "]) {
+      vi.stubEnv("CRON_SECRET", value);
+      await runCron().expect(503);
+    }
+  });
+  it("takes opaque attribution from the first-party cookie without forwarding it to Stripe", async () => {
+    const attempt = key();
+    await checkout(attempt)
+      .set("Cookie", "carvd_referral=opaqueCookieValue")
+      .expect(201);
+    expect(JSON.stringify(checkoutRequest)).not.toContain("opaqueCookieValue");
+    await checkout(attempt, "opaqueCookieValue").expect(201);
+    await checkout(attempt, "different")
+      .set("Cookie", "carvd_referral=opaqueCookieValue")
+      .expect(400);
   });
   it("maps exactly one server-owned item, snapshots idempotent attribution and prevents divergent replay", async () => {
     const id = key(),

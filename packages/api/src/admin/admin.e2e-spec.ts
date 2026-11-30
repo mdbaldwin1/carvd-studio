@@ -454,16 +454,27 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     );
     expect(events.rows).toHaveLength(3);
   });
-  it("reports unavailable invitation and delivery persistence without creating successful receipts", async () => {
+  it("queues an idempotent resend and audits only available commands", async () => {
     await action("affiliate-invitations", {
       confirm: true,
       email: "new@example.invalid",
     }).expect(503);
-    await action(`licenses/${license}/resend`).expect(503);
+    const token = randomUUID();
+    const resend = () =>
+      action(`licenses/${license}/resend`, confirm, token).expect(200);
+    const first = (await resend()).body;
+    expect((await resend()).body).toEqual(first);
+    expect(
+      (
+        await s.context.db.execute(
+          sql`select id from delivery_outbox where license_id=${license}`,
+        )
+      ).rows,
+    ).toEqual([{ id: first.deliveryId }]);
     const receipts = await s.context.db.execute(
-      sql`select count(*)::int as count from admin_audit_events where actor_id=${s.userId} and action in ('affiliate.invite','license.resend')`,
+      sql`select count(*)::int as count from admin_audit_events where actor_id=${s.userId} and idempotency_hash=encode(sha256(convert_to(${token},'UTF8')),'hex') and action in ('affiliate.invite','license.resend')`,
     );
-    expect(receipts.rows[0]!.count).toBe(0);
+    expect(receipts.rows[0]!.count).toBe(1);
   });
   it("writes invitation and resend adapter effects and receipts in one transaction, including retry after audit failure", async () => {
     const affiliate = s.app.get<
@@ -550,7 +561,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       ).toEqual([{ id: delivery.deliveryId }]);
       const audits = (
         await s.context.db.execute(
-          sql`select * from admin_audit_events where actor_id=${s.userId} and action in ('affiliate.invite','license.resend')`,
+          sql`select * from admin_audit_events where actor_id=${s.userId} and idempotency_hash=encode(sha256(convert_to(${token},'UTF8')),'hex') and action in ('affiliate.invite','license.resend')`,
         )
       ).rows;
       expect(audits).toHaveLength(2);
@@ -662,11 +673,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
           ),
         );
         expect(responses.filter((r) => r.status === 429)).toHaveLength(3);
-        expect(
-          responses.filter(
-            (r) => r.status === (method === "resend" ? 503 : 200),
-          ),
-        ).toHaveLength(3);
+        expect(responses.filter((r) => r.status === 200)).toHaveLength(3);
       } finally {
         await second.close();
       }

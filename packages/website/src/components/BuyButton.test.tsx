@@ -194,3 +194,39 @@ describe("BuyButton", () => {
     });
   });
 });
+
+describe("Stripe cutover", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+  });
+  it("retries the same UUID with the first-party cookie and only the mapped offering", async () => {
+    vi.stubEnv("VITE_CHECKOUT_PROVIDER", "stripe");
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(
+        Response.json({ url: "https://untrusted.invalid/checkout" }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    renderWithRouter(<BuyButton />);
+    const buy = screen.getByRole("button", { name: /buy license/i });
+    fireEvent.click(buy);
+    await screen.findByRole("alert");
+    fireEvent.click(buy);
+    await screen.findByRole("alert");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const [url, opts] = fetcher.mock.calls[0]!;
+    expect(url).toBe("/v1/checkout/sessions");
+    expect(opts).toMatchObject({
+      method: "POST",
+      credentials: "same-origin",
+      body: JSON.stringify({ offering: "desktop-v1-perpetual" }),
+    });
+    const id = opts.headers["Idempotency-Key"];
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fetcher.mock.calls[1]![1].headers["Idempotency-Key"]).toBe(id);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+});

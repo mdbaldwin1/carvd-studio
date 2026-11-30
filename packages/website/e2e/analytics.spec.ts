@@ -67,6 +67,10 @@ test.describe("explicit website analytics", () => {
     });
     await page.route("**/*", async (route) => {
       const request = route.request();
+      if (request.url().endsWith("/v1/checkout/sessions"))
+        return route.fulfill({
+          json: { url: "https://checkout.stripe.com/c/pay/fixture" },
+        });
       if (
         request.method() === "POST" &&
         request.url().startsWith("http://localhost:4173/")
@@ -83,7 +87,7 @@ test.describe("explicit website analytics", () => {
       await route.continue();
     });
     await context.route("https://github.com/**", (route) => route.abort());
-    await context.route("https://store.example.test/**", (route) =>
+    await context.route("https://checkout.stripe.com/**", (route) =>
       route.fulfill({ status: 200, body: "checkout" }),
     );
 
@@ -120,13 +124,11 @@ test.describe("explicit website analytics", () => {
       )
       .toBe(true);
     await page.goto("/pricing");
-    const popupPromise = page.waitForEvent("popup");
     await page
-      .getByRole("link", { name: /buy license/i })
+      .getByRole("button", { name: /buy license/i })
       .first()
       .click();
-    const popup = await popupPromise;
-    await expect(popup).toHaveURL(/store\.example\.test/);
+    await expect(page).toHaveURL("https://checkout.stripe.com/c/pay/fixture");
 
     await expect
       .poll(

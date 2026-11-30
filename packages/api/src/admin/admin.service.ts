@@ -3,7 +3,6 @@ import {
   Inject,
   Injectable,
   NotFoundException,
-  ServiceUnavailableException,
 } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
@@ -25,12 +24,6 @@ export const DELIVERY_OUTBOX = "CARVD_DELIVERY_OUTBOX";
 export interface DeliveryOutboxPort {
   enqueueResend(tx: DatabaseTransaction, licenseId: string): Promise<string>;
 }
-export const pendingDeliveryOutbox: DeliveryOutboxPort = {
-  async enqueueResend() {
-    throw new ServiceUnavailableException();
-  },
-};
-
 @Injectable()
 export class AdminService {
   constructor(
