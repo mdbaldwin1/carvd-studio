@@ -691,4 +691,80 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       license: "active",
     });
   });
+  it.each(["pending", "requires_action"])(
+    "retries a signed terminal refund when the live refund is %s",
+    async (pending) => {
+      await checkout(key()).expect(201);
+      await completed().expect(200);
+      refunds = [refundRow(12000, pending)];
+      const id = "evt_refund_success";
+      const notification = { ...refunds[0]!, status: "succeeded" };
+      const redeliver = () => deliver("refund.updated", notification, id);
+      await redeliver().expect(503);
+      expect(
+        (
+          await ctx.db.execute(
+            sql`select id from provider_events where event_fingerprint=${id}`,
+          )
+        ).rows,
+      ).toHaveLength(0);
+      expect(await states()).toEqual([
+        { purchase: "paid", grant: "active", license: "active", refund: 0 },
+      ]);
+      refunds[0]!.status = "succeeded";
+      await redeliver().expect(200);
+      expect(
+        (
+          await ctx.db.execute(
+            sql`select id from provider_events where event_fingerprint=${id}`,
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(await states()).toEqual([
+        {
+          purchase: "refunded",
+          grant: "revoked",
+          license: "revoked",
+          refund: 12000,
+        },
+      ]);
+    },
+  );
+  it("retries a signed terminal dispute while the live dispute is under review", async () => {
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    currentDispute.status = "under_review";
+    await dispute().expect(200);
+    const id = "evt_dispute_loss";
+    const notification = { ...currentDispute, status: "lost" };
+    const redeliver = () => deliver("charge.dispute.closed", notification, id);
+    await redeliver().expect(503);
+    expect(
+      (
+        await ctx.db.execute(
+          sql`select id from provider_events where event_fingerprint=${id}`,
+        )
+      ).rows,
+    ).toHaveLength(0);
+    expect(await states()).toEqual([
+      {
+        purchase: "disputed",
+        grant: "suspended",
+        license: "disabled",
+        refund: 0,
+      },
+    ]);
+    currentDispute.status = "lost";
+    await redeliver().expect(200);
+    expect(
+      (
+        await ctx.db.execute(
+          sql`select id from provider_events where event_fingerprint=${id}`,
+        )
+      ).rows,
+    ).toHaveLength(1);
+    expect(await states()).toEqual([
+      { purchase: "disputed", grant: "revoked", license: "revoked", refund: 0 },
+    ]);
+  });
 });

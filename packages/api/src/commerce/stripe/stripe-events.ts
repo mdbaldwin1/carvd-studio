@@ -40,7 +40,7 @@ export type PaymentNotice =
   | (Adjustment &
       (
         | { kind: "refund"; refundId?: string; notifiedStatus?: string | null }
-        | { kind: "dispute"; dispute: string; notifiedWon: boolean }
+        | { kind: "dispute"; dispute: string; notifiedStatus: string }
       ));
 export type PaymentChange =
   | CheckoutChange
@@ -117,7 +117,7 @@ export function translate(
         change: {
           kind: "dispute",
           dispute: stripeId(d.id),
-          notifiedWon: d.status === "won",
+          notifiedStatus: d.status,
           charge: stripeId(objectId(d.charge)),
           payment: stripeId(objectId(d.payment_intent)),
         },
@@ -143,7 +143,7 @@ export async function currentAdjustment(
     )
       throw new BadRequestException();
     const state: string = d.status;
-    if (notice.notifiedWon && state !== "won")
+    if (notice.notifiedStatus === "won" && state !== "won")
       throw new ServiceUnavailableException();
     switch (state) {
       case "won":
@@ -158,6 +158,12 @@ export async function currentAdjustment(
       case "warning_under_review":
       case "appeal_needs_response":
       case "appeal_under_review":
+        if (
+          ["lost", "won", "warning_closed", "prevented"].includes(
+            notice.notifiedStatus,
+          )
+        )
+          throw new ServiceUnavailableException();
         return { ...notice, state: "open", version };
       default:
         throw new ServiceUnavailableException();
@@ -177,13 +183,13 @@ export async function currentAdjustment(
     )
       throw new BadRequestException();
     ids.add(id);
-    // A failure/cancellation supersedes a prior success. If the signed terminal
-    // notice leads the read API, keep the event retryable until both agree.
+    // Failed and canceled are final corrections to an earlier successful refund.
     if (
       id === notice.refundId &&
       (notice.notifiedStatus === "failed" ||
         notice.notifiedStatus === "canceled") &&
-      refund.status !== notice.notifiedStatus
+      refund.status !== "failed" &&
+      refund.status !== "canceled"
     )
       throw new ServiceUnavailableException();
     switch (refund.status) {
@@ -193,6 +199,9 @@ export async function currentAdjustment(
         break;
       case "pending":
       case "requires_action":
+        if (id === notice.refundId && notice.notifiedStatus === "succeeded")
+          throw new ServiceUnavailableException();
+        break;
       case "failed":
       case "canceled":
         break;
