@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import {
   afterAll,
@@ -141,12 +141,101 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           action: "license.issue",
           target_type: "customer",
           target_id: customerId,
-          request_id: input.requestId,
+          request_id: createHash("sha256")
+            .update("admin-request-id\0" + input.requestId)
+            .digest("hex"),
           created_at: expect.anything(),
           metadata: { licenseId: license.id, activationLimit: 3 },
         },
       ]);
     });
+    it("correlates requests without persisting a legacy license key supplied as a request ID", async () => {
+      const legacyKey = randomUUID();
+      const key = manifest(legacyKey);
+      key.licenses[0]!.id = "legacy-for-correlation";
+      await c.commerce.applyLegacyManifest(key, "apply");
+      for (let i = 0; i < 2; i++)
+        await admin.issueLicense({ ...issue(), requestId: legacyKey });
+      const rows = await events();
+      expect(rows).toHaveLength(2);
+      expect(JSON.stringify(rows).includes(legacyKey)).toBe(false);
+      expect(rows[0]!.request_id).toEqual(rows[1]!.request_id);
+    });
+    it.each(["disabled", "revoked"] as const)(
+      "propagates a fresh provider %s restriction along the replaced key's chain only",
+      async (status) => {
+        const initial = manifest();
+        const source = initial.licenses[0]!;
+        source.sourceUpdatedAt = "2026-11-02T01:00:00Z";
+        const sibling = { ...source, id: "sibling", key: randomUUID() };
+        initial.licenses.push(sibling);
+        await c.commerce.applyLegacyManifest(initial, "apply");
+        const middle = await admin.replaceLicense(replace());
+        const current = await admin.replaceLicense({
+          ...replace(),
+          licenseId: middle.licenseId,
+        });
+        const activate = (keyHmac: string) =>
+          c.licenses.activateInstallation({
+            keyHmac,
+            deviceIdHash: "a".repeat(64),
+            deviceName: "Workbench",
+            at: new Date(),
+          });
+        const row = (await allLicenses()).find(
+          (r) => r.id === current.licenseId,
+        )!;
+        const event = async (version: string) => {
+          const update = manifest();
+          Object.assign(update.licenses[0]!, {
+            status,
+            sourceUpdatedAt: version,
+          });
+          await c.commerce.applyProviderEvent({
+            provider: "lemonsqueezy",
+            eventType: "license_key_updated",
+            resourceId: source.id,
+            receivedAt: new Date(),
+            payloadSha256: "f".repeat(64),
+            eventFingerprint: randomUUID(),
+            mutation: { type: "upsert", manifest: update },
+          });
+        };
+        await event("2026-11-02T00:00:00Z");
+        await expect(activate(row.keyHmac)).resolves.toMatchObject({
+          licenseId: current.licenseId,
+        });
+        const preview = manifest();
+        Object.assign(preview.licenses[0]!, {
+          status,
+          sourceUpdatedAt: "2026-11-02T02:00:00Z",
+        });
+        const dryRun = await c.commerce.applyLegacyManifest(preview, "dry-run");
+        expect.soft(dryRun.updated.licenses).toBe(2);
+        expect((await allLicenses()).find((r) => r.id === row.id)?.status).toBe(
+          "active",
+        );
+        await event("2026-11-02T02:00:00Z");
+        await expect
+          .soft(activate(row.keyHmac))
+          .rejects.toThrow(
+            status === "disabled" ? "license_disabled" : "license_revoked",
+          );
+        const stored = await allLicenses();
+        expect.soft(stored.find((r) => r.id === row.id)?.status).toBe(status);
+        expect(
+          stored
+            .filter((r) => [middle.licenseId, legacyId].includes(r.id))
+            .map((r) => r.status),
+        ).toEqual(["revoked", "revoked"]);
+        await expect(
+          activate(keys.licenseKeyHmac(sibling.key)),
+        ).resolves.toMatchObject({ customerId });
+        expect(await c.db.select().from(entitlements)).toMatchObject([
+          { status: "active" },
+        ]);
+      },
+    );
     it("replaces an imported license once, retains activation history and the offline limitation across import replay", async () => {
       const [before] = await allLicenses();
       await c.db.insert(activations).values({

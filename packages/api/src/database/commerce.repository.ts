@@ -738,13 +738,45 @@ export class CommerceRepository {
         .filter((grant) => grant.status === "revoked")
         .map((grant) => grant.id),
     );
-    const withdrawnSiblings = existingLicenses.filter(
-      (license) =>
-        withdrawnGrants.has(license.entitlementId) &&
-        license.status !== "revoked" &&
-        !licenseRows.some((row) => row.id === license.id),
+    const restrictions: Record<"disabled" | "revoked", string[]> = {
+      disabled: [],
+      revoked: [],
+    };
+    const incomingIds = new Set(licenseRows.map((row) => row.id));
+    const freshStatuses = new Map(
+      manifest.licenses
+        .filter((row) => !staleIds.has(row.id))
+        .map((row) => [row.id, row.status]),
     );
-    report.updated.licenses += withdrawnSiblings.length;
+    const predecessors = new Map(
+      existingLicenses.flatMap((row) =>
+        row.replacedByLicenseId
+          ? [[row.replacedByLicenseId, row] as const]
+          : [],
+      ),
+    );
+    for (const current of existingLicenses) {
+      if (incomingIds.has(current.id) || current.status === "revoked") continue;
+      if (withdrawnGrants.has(current.entitlementId)) {
+        restrictions.revoked.push(current.id);
+        continue;
+      }
+      // All siblings are locked. A terminal license has exactly one path back
+      // to its provider key because the successor FK is unique.
+      let root = predecessors.get(current.id);
+      if (current.replacedByLicenseId || !root) continue;
+      while (predecessors.has(root.id)) root = predecessors.get(root.id)!;
+      if (root.source !== manifest.provider || !root.sourceLicenseId) continue;
+      const restriction = freshStatuses.get(root.sourceLicenseId);
+      if (
+        restriction &&
+        restriction !== "active" &&
+        restriction !== current.status
+      )
+        restrictions[restriction].push(current.id);
+    }
+    report.updated.licenses +=
+      restrictions.disabled.length + restrictions.revoked.length;
     // Reconcile provider snapshots only until Carvd takes ownership of the instance.
     count("activations", providerOwnedActivations, existingActivations);
     report.ok = true;
@@ -828,13 +860,14 @@ export class CommerceRepository {
       await this.recovery.store(tx, "license", row.id, row.plaintext);
     report.recovery.missingCustomerEmails -= emailRecovery.backfills;
     report.recovery.missingLicenseKeys -= keyRecovery.backfills;
-    if (withdrawnSiblings.length)
-      await tx
-        .update(licenses)
-        .set({ status: "revoked", updatedAt: new Date() })
-        .where(
-          sql`${licenses.id} in (${uuidValues(withdrawnSiblings.map((row) => row.id))})`,
-        );
+    for (const status of ["disabled", "revoked"] as const) {
+      const ids = restrictions[status];
+      if (ids.length)
+        await tx
+          .update(licenses)
+          .set({ status, updatedAt: new Date() })
+          .where(sql`${licenses.id} in (${uuidValues(ids)})`);
+    }
     for (const row of providerOwnedActivations.filter((row) =>
       writes.has(`activations:${row.id}`),
     )) {

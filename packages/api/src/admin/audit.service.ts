@@ -36,7 +36,8 @@ export class AuditService {
     const common = {
       action: command.action,
       actorId: command.actorId,
-      requestId: command.requestId,
+      // The caller may put a legacy key in the external correlation header.
+      requestId: digest("admin-request-id\0" + command.requestId),
       targetId: command.targetId.toLowerCase(),
       idempotencyHash: digest(command.idempotencyKey),
     };
