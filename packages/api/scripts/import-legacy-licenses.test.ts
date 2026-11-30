@@ -79,6 +79,24 @@ describe("streamed legacy importer", () => {
       expect(opened).toBe(false);
     }
   });
+  it("rejects test-mode input for production before opening persistence", async () => {
+    const output = io();
+    let opened = false;
+    expect(
+      await runImport(
+        ["--apply"],
+        Readable.from([input()]),
+        { LEGACY_TEST_MODE: "true", CARVD_DEPLOYMENT_ENV: "production" },
+        output,
+        async () => {
+          opened = true;
+          throw new Error("must not initialize");
+        },
+      ),
+    ).toBe(1);
+    expect(opened).toBe(false);
+    expect(output.out).toEqual([]);
+  });
   it("redacts database failures and closes the service context", async () => {
     const output = io();
     let closed = false;

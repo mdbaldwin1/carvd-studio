@@ -316,6 +316,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       });
     });
 
+    it("keeps a released legacy instance inactive when it arrives after deactivation", async () => {
+      expect(
+        (
+          await post("deactivate", {
+            ...identity,
+            legacyInstanceId: "late-legacy-instance",
+          }).expect(200)
+        ).body,
+      ).toEqual({ deactivated: true });
+      const source = manifest();
+      source.instances = [
+        {
+          id: "late-legacy-instance",
+          licenseId: "license-1",
+          deviceName: "Late Provider Device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: null,
+        },
+      ];
+      await context.commerce.applyLegacyManifest(source, "apply");
+
+      expect(
+        await context.db.execute(
+          sql`select deactivated_at is not null as released, carvd_deactivated_at is not null as authoritative from activations where legacy_instance_id = 'late-legacy-instance'`,
+        ),
+      ).toMatchObject({
+        rows: [{ released: true, authoritative: true }],
+        rowCount: 1,
+      });
+      expect(
+        await context.db.execute(
+          sql`select migration_replacement_used_at from licenses`,
+        ),
+      ).toMatchObject({
+        rows: [{ migration_replacement_used_at: null }],
+        rowCount: 1,
+      });
+    });
+
     it("allows one migration replacement and preserves the consumed allowance after deactivation", async () => {
       const source = manifest();
       source.instances = [

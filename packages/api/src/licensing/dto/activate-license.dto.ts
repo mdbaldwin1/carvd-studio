@@ -29,13 +29,13 @@ export class ActivateLicenseDto
 {
   @IsString()
   @MaxLength(128)
-  @Matches(/\S/)
+  @Matches(/^(?=[\s\S]*\S)[^\0]*$/)
   deviceName!: string;
 
   @ValidateIf((_object, value: unknown) => value !== undefined)
   @IsString()
   @MaxLength(256)
-  @Matches(/\S/)
+  @Matches(/^(?=[\s\S]*\S)[^\0]*$/)
   legacyInstanceId?: string;
 
   @ValidateIf((_object, value: unknown) => value !== undefined)

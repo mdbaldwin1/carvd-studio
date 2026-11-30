@@ -8,6 +8,7 @@ import { licenseKeyHmac } from "../security/license-key.service";
 import { activations } from "./schema";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { clearTimeout, setTimeout } from "node:timers";
 import { invalidLegacyInputs } from "../../test/fixtures/invalid-legacy-inputs";
 import type { LegacyLicenseManifest } from "./contracts";
 
@@ -77,6 +78,52 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ).toBe(false);
       },
     );
+    it("does not lock an unrelated license while reconciling a scoped manifest", async () => {
+      const first = manifest("First-Key");
+      const second = manifest("Second-Key");
+      second.customers[0]!.id = "customer-2";
+      second.customers[0]!.email = "second@example.invalid";
+      second.orders[0]!.id = "order-2";
+      second.orders[0]!.customerId = "customer-2";
+      second.licenses[0]!.id = "license-2";
+      second.licenses[0]!.orderId = "order-2";
+      await context.commerce.applyLegacyManifest(first, "apply");
+      await context.commerce.applyLegacyManifest(second, "apply");
+      second.customers[0]!.displayName = "Updated Second Buyer";
+
+      let unlock!: () => void;
+      let locked!: () => void;
+      const release = new Promise<void>((resolve) => {
+        unlock = resolve;
+      });
+      const acquired = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      const holder = context.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select id from licenses where source_license_id = 'license-1' for update`,
+        );
+        locked();
+        await release;
+      });
+      await acquired;
+      const reconciliation = context.commerce.applyLegacyManifest(
+        second,
+        "apply",
+      );
+      let blockedTimer!: ReturnType<typeof setTimeout>;
+      const outcome = await Promise.race([
+        reconciliation.then(() => "completed" as const),
+        new Promise<"blocked">((resolve) => {
+          blockedTimer = setTimeout(() => resolve("blocked"), 2_000);
+        }),
+      ]);
+      clearTimeout(blockedTimer);
+      unlock();
+      await holder;
+      await reconciliation;
+      expect(outcome).toBe("completed");
+    });
     it("rejects year zero in the direct complete-export boundary", async () => {
       const source = manifest();
       source.instanceSnapshot = {

@@ -2,7 +2,12 @@ import { Inject, Injectable } from "@nestjs/common";
 import { and, eq, isNull, or } from "drizzle-orm";
 import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
 import { DRIZZLE_DATABASE, type DatabaseAccess } from "./database.provider";
-import { activations, entitlements, licenses } from "./schema";
+import {
+  activations,
+  entitlements,
+  legacyActivationReleases,
+  licenses,
+} from "./schema";
 import {
   isEntitlementActive,
   type ActivationMutation,
@@ -201,7 +206,6 @@ export class LicenseRepository implements EntitlementReader {
               : eq(activations.deviceIdHash, input.deviceIdHash),
           ),
         );
-      if (!matching.length) return false;
       const deviceMatches = matching.filter(
         (row) => row.deviceIdHash === input.deviceIdHash,
       );
@@ -212,6 +216,21 @@ export class LicenseRepository implements EntitlementReader {
         !deviceMatches.some((row) => row.deactivatedAt === null)
       )
         return true;
+      if (!deviceMatches.length && input.legacyInstanceId)
+        await tx
+          .insert(legacyActivationReleases)
+          .values({
+            licenseId: license.id,
+            legacyInstanceId: input.legacyInstanceId,
+            releasedAt: input.at,
+          })
+          .onConflictDoNothing({
+            target: [
+              legacyActivationReleases.licenseId,
+              legacyActivationReleases.legacyInstanceId,
+            ],
+          });
+      if (!matching.length) return Boolean(input.legacyInstanceId);
       const legacyMatches = matching.filter(
         (row) =>
           input.legacyInstanceId !== undefined &&

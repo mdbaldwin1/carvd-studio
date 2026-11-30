@@ -134,6 +134,7 @@ describe("global HTTP protections", () => {
     { ...input, unexpected: "private-data" },
     { ...input, deviceName: "a".repeat(129) },
     { ...input, deviceName: "  " },
+    { ...input, deviceName: "Workbench\0Private" },
     { ...input, installationId: null },
     { ...input, client: { version: "2.0.0", platform: "darwin" } },
     { ...input, client: { version: "1.3.0", platform: "darwin", extra: true } },
@@ -141,6 +142,7 @@ describe("global HTTP protections", () => {
     { ...input, legacyInstanceId: null },
     { ...input, client: { version: "1.3.0" } },
     { ...input, legacyInstanceId: "x".repeat(257) },
+    { ...input, legacyInstanceId: "legacy\0instance" },
   ])(
     "rejects missing, unknown, unbounded, or unsupported fields: %j",
     async (body) => {

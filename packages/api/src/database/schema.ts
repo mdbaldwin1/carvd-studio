@@ -174,6 +174,23 @@ export const activations = pgTable(
     check("activation_device_hash", sql`${t.deviceIdHash} ~ '^[a-f0-9]{64}$'`),
   ],
 );
+export const legacyActivationReleases = pgTable(
+  "legacy_activation_releases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    licenseId: uuid("license_id")
+      .notNull()
+      .references(() => licenses.id),
+    legacyInstanceId: text("legacy_instance_id").notNull(),
+    releasedAt: time("released_at").notNull(),
+  },
+  (t) => [
+    unique("legacy_activation_release_identity").on(
+      t.licenseId,
+      t.legacyInstanceId,
+    ),
+  ],
+);
 export const providerEvents = pgTable(
   "provider_events",
   {

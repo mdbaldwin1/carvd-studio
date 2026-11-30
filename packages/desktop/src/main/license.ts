@@ -1,5 +1,6 @@
 /** Perpetual local certificates, with a one-way compatibility path for pre-upgrade paid caches. */
 import Store from 'electron-store';
+import { app } from 'electron';
 import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense, LicenseApiError } from './license-api';
 import { validateStoredCertificate } from './license-certificate';
 import { getInstallationId } from './installation-id';
@@ -43,6 +44,7 @@ export interface LicenseVerificationResult {
 function isDevTestKey(key: string): boolean {
   return (
     key === DEV_LICENSE_KEY &&
+    !app.isPackaged &&
     (process.env.NODE_ENV === 'development' ||
       (process.env.NODE_ENV === 'test' && process.argv.includes('--test-mode')))
   );

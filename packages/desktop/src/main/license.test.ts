@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { app } from 'electron';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense, LicenseApiError } from './license-api';
 import {
@@ -76,6 +77,7 @@ describe('certificate-first license lifecycle', () => {
     state.persisted.clear();
     vi.clearAllMocks();
     vi.stubEnv('NODE_ENV', 'production');
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
     state.persisted.set('license_installation_id', id);
     vi.mocked(activateRemoteLicense).mockResolvedValue({
       licenseId: 'license-id',
@@ -319,6 +321,17 @@ describe('certificate-first license lifecycle', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
     expect(await verifyLicense('DEV-TEST-LICENSE-KEY')).toMatchObject({ valid: false });
+  });
+
+  it('never accepts the development test key from a packaged build', async () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
+    expect(await activateLicenseKey('DEV-TEST-LICENSE-KEY')).toMatchObject({
+      valid: false,
+      error: 'License key was not recognized.'
+    });
+    expect(activateRemoteLicense).toHaveBeenCalled();
   });
 
   it('never treats a development test-key cache as a paid migration cache in production', async () => {
