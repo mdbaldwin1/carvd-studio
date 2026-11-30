@@ -1,3 +1,4 @@
+import { operationalSummary } from "./operational-summary";
 import {
   BadRequestException,
   Inject,
@@ -53,24 +54,8 @@ export class SupportQueries {
     @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
     @Inject(Configuration) private readonly config: Configuration,
   ) {}
-  async summary() {
-    const counts = await this.access.get().execute<{
-      customers: number;
-      purchases: number;
-      activeLicenses: number;
-      revokedLicenses: number;
-      activeDevices: number;
-      missingLicenseKeys: number;
-      missingCustomerEmails: number;
-    }>(sql`select
-      (select count(*)::int from customers) as customers,
-      (select count(*)::int from purchases) as purchases,
-      (select count(*)::int from licenses where status='active') as "activeLicenses",
-      (select count(*)::int from licenses where status='revoked') as "revokedLicenses",
-      (select count(*)::int from activations where deactivated_at is null) as "activeDevices",
-      (select count(*)::int from licenses l where not exists(select 1 from license_secrets s where s.license_id=l.id)) as "missingLicenseKeys",
-      (select count(*)::int from customers c where not exists(select 1 from customer_secrets s where s.customer_id=c.id)) as "missingCustomerEmails"`);
-    return counts.rows[0]!;
+  summary() {
+    return operationalSummary(this.access.get());
   }
   async customers(page: PageDto, search?: CustomerSearchDto) {
     const db = this.access.get(),

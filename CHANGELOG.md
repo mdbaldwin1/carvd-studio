@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The administration overview shows license recovery gaps, delivery failures, Stripe fulfillment, affiliate reviews and payout balances by currency.
+
 - Invited affiliates can accept their agreement, share a referral link, and track sales, adjustments and payouts by currency. Administrators can manage members, review commissions and reserve a batch before recording an external payment.
 
 - Fully discounted Stripe orders can issue a license. Affiliate accounting retries independently of license delivery, and administrators can reserve a payout before transferring funds.

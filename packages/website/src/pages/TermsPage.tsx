@@ -20,7 +20,7 @@ export default function TermsPage() {
               Terms of Service
             </h1>
             <p className="mb-16 text-text-muted max-md:mb-12 max-sm:mb-8">
-              Last updated: February 2026
+              Last updated: November 30, 2026
             </p>
 
             <div className="grid gap-12 max-md:gap-8">
@@ -146,6 +146,45 @@ export default function TermsPage() {
                   </a>{" "}
                   with your order number. Refunds are typically processed within
                   5-7 business days.
+                </p>
+              </section>
+
+              <section>
+                <h2 className="mb-4 text-2xl font-bold">
+                  Checkout and license delivery
+                </h2>
+                <p className="mb-4 text-text-muted">
+                  The hosted checkout identifies the payment provider for your
+                  order. Stripe Managed Payments handles purchases through
+                  Stripe Checkout when enabled. Lemon Squeezy handles orders
+                  made through its checkout. For a Stripe order, Carvd issues
+                  your license after the provider confirms completion and queues
+                  an email to the address used at checkout. Returning to the
+                  website lets you check the order status.
+                </p>
+                <p className="text-text-muted">
+                  A full product refund revokes the associated license for
+                  future online activation. A partial refund preserves access.
+                  An open Stripe dispute suspends online access. A lost dispute
+                  revokes it. A favorable resolution can restore access subject
+                  to other refunds, disputes and independent license
+                  restrictions.
+                </p>
+              </section>
+
+              <section>
+                <h2 className="mb-4 text-2xl font-bold">
+                  Affiliate participation
+                </h2>
+                <p className="text-text-muted">
+                  Participation requires an invitation, a verified account and
+                  acceptance of the agreement and disclosure shown in the
+                  affiliate workspace. The accepted version specifies the
+                  commission rate, attribution window, hold period and
+                  disclosure. Refunds and disputes can adjust commissions.
+                  Approved earnings are paid manually by currency. Affiliates
+                  must clearly disclose their financial relationship when
+                  sharing referral links.
                 </p>
               </section>
 

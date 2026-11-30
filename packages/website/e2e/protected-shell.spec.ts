@@ -72,7 +72,13 @@ test("uses the same-origin session to sign in and sign out without storing crede
       });
     if (path === "/v1/admin/summary")
       return route.fulfill({
-        json: { customers: 5, activeDevices: 8, activeLicenses: 6 },
+        json: {
+          customers: 5,
+          activeDevices: 8,
+          activeLicenses: 6,
+          deliveryFailed: 2,
+          balances: [],
+        },
       });
     return route.fulfill({ status: 404 });
   });
@@ -84,10 +90,10 @@ test("uses the same-origin session to sign in and sign out without storing crede
     page.getByRole("heading", { name: "Administration overview" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("term").filter({ hasText: "Customers" }),
+    page.getByRole("term").filter({ hasText: /^Customers$/ }),
   ).toBeVisible();
   await expect(
-    page.getByRole("definition").filter({ hasText: "5" }),
+    page.getByRole("definition").filter({ hasText: /^5$/ }),
   ).toBeVisible();
   const stored = await page.evaluate(() =>
     JSON.stringify([localStorage, sessionStorage]),

@@ -255,9 +255,11 @@ test("refreshes reconciliation, reserves an exact batch and records its external
   await expect(page.getByRole("dialog")).toContainText("USD 5.00");
   await privateScreen(page);
   await page.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText(
-    "Record external payout confirmed",
-  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Record external payout confirmed" }),
+  ).toBeVisible();
   expect(recorded).toBe(true);
 });
 test("opens referral capture in a fresh document after public analytics already mounted", async ({

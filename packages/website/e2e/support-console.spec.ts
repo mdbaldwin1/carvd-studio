@@ -3,6 +3,16 @@ import { expect, test } from "@playwright/test";
 test("reveals a masked key with the keyboard, dismisses it and opens its customer", async ({
   page,
 }) => {
+  let publicAnalyticsRequests = 0;
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      /^\/(?:assets\/(?:PublicRoutes|analytics)-|_vercel\/(?:insights|speed-insights)|i\/v0\/e\/|e\/|flags\/)/.test(
+        path,
+      )
+    )
+      publicAnalyticsRequests++;
+  });
   const id = "00000000-0000-4000-8000-000000000001";
   const key = "synthetic-support-reveal";
   await page.route("**/v1/**", async (route) => {
@@ -80,6 +90,7 @@ test("reveals a masked key with the keyboard, dismisses it and opens its custome
     page.getByRole("heading", { name: "Workshop member" }),
   ).toBeVisible();
   await expect(page.getByText(key)).toHaveCount(0);
+  expect(publicAnalyticsRequests).toBe(0);
 });
 
 test("keeps the workspace closed during sign-out and requires a fresh session after failure", async ({

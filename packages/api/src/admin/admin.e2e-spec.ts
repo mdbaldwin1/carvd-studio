@@ -255,6 +255,104 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
         .body.items,
     ).toEqual([]);
   });
+  it("returns a fixed empty operations overview without claiming manifest verification", async () => {
+    await s.context.reset();
+    const { body } = await read("summary").expect(200);
+    expect(body).toEqual({
+      customers: 0,
+      purchases: 0,
+      totalLicenses: 0,
+      activeLicenses: 0,
+      revokedLicenses: 0,
+      activeDevices: 0,
+      expiredDeliveryLeases: 0,
+      deliveryRetrying: 0,
+      unsupportedCommissionRows: 0,
+      unsupportedPayoutRows: 0,
+      missingCustomerEmails: 0,
+      missingLicenseKeys: 0,
+      deliveryPending: 0,
+      deliveryLeased: 0,
+      deliveryFailed: 0,
+      deliverySent: 0,
+      stripeEvents: 0,
+      stripePending: 0,
+      stripeFulfilled: 0,
+      stripeFailed: 0,
+      reconciliationPending: 0,
+      reconciliationRetried: 0,
+      refundedPurchases: 0,
+      partialRefunds: 0,
+      disputedPurchases: 0,
+      openDisputes: 0,
+      inactiveDevices: 0,
+      activeAffiliates: 0,
+      suspendedAffiliates: 0,
+      outstandingTerms: 0,
+      pendingReviews: 0,
+      reservedBatches: 0,
+      recordedBatches: 0,
+      balances: [],
+    });
+  });
+  it("aggregates a large queue and exact separate currency balances without private identifiers", async () => {
+    const db = s.context.db,
+      affiliate = randomUUID();
+    await db.execute(
+      sql`insert into affiliate_invitations(id,email_hash,version) values (${affiliate},'fixture-digest','1')`,
+    );
+    await db.execute(
+      sql`insert into affiliate_members(id,user_id,version,note) values (${affiliate},${s.userId},'1','fixture-sensitive-note')`,
+    );
+    await db.execute(sql`insert into affiliate_entries(affiliate_id,kind,currency,amount,reason,matures_at,source)
+      values (${affiliate},'manual_adjustment','USD',9007199254740993,'sale_correction',now(),'{"category":"manual_adjustment","resource":"fixture-sensitive"}'),
+             (${affiliate},'manual_adjustment','JPY',-37,'rounding_correction',now(),'{"category":"manual_adjustment","resource":"fixture-sensitive"}')`);
+    await db.execute(
+      sql`insert into affiliate_approvals(entry_id) select id from affiliate_entries where affiliate_id=${affiliate} and currency='JPY'`,
+    );
+    await db.execute(sql`insert into delivery_outbox(license_id,recipient_hash,status,finished_at,message_id)
+      select ${license},repeat('c',64),'failed',now(),'private-mail-'||i from generate_series(1,1200) i`);
+    await db.execute(sql`insert into provider_events(provider,event_fingerprint,event_type,resource_id,payload_sha256,processed_at)
+      select 'stripe','evt_'||i,'sensitive-event-'||i,'private-resource',repeat('b',64),now() from generate_series(1,1200) i`);
+    const response = await read("summary").expect(200);
+    expect(response.body).toMatchObject({
+      deliveryFailed: 1200,
+      stripeEvents: 1200,
+      balances: [
+        {
+          currency: "JPY",
+          minorUnitDigits: 0,
+          pendingMinor: "0",
+          approvedMinor: "-37",
+          paidMinor: "0",
+          reservedMinor: "0",
+        },
+        {
+          currency: "USD",
+          minorUnitDigits: 2,
+          pendingMinor: "9007199254740993",
+          approvedMinor: "0",
+          paidMinor: "0",
+          reservedMinor: "0",
+        },
+      ],
+    });
+    expect(response.text.length).toBeLessThan(2400);
+    for (const privateValue of [
+      customer,
+      license,
+      affiliate,
+      key,
+      "example.invalid",
+      "private-mail",
+      "sensitive-event",
+      "private-resource",
+      "fixture-sensitive",
+      "fixture-digest",
+      "b".repeat(64),
+    ])
+      expect(response.text).not.toContain(privateValue);
+  });
   it("projects customer, license, activation and audit details and aggregate counts without private columns", async () => {
     const other = await s.context.db
       .insert(customers)
@@ -270,6 +368,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     }).expect(200);
     expect((await read("summary").expect(200)).body).toMatchObject({
       customers: 2,
+      totalLicenses: 2,
       purchases: 1,
       activeLicenses: 2,
       revokedLicenses: 0,

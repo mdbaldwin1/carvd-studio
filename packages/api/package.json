@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run src",
-    "test:e2e": "vitest run test/app-bootstrap.e2e-spec.ts",
+    "test:e2e": "vitest run e2e-spec.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "bootstrap-admin": "tsx src/auth/bootstrap-admin.ts",
     "db:generate": "drizzle-kit generate",
@@ -57,6 +57,7 @@
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "yaml": "^2.8.3"
   }
 }

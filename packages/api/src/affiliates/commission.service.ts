@@ -9,6 +9,9 @@ const exponents = new Map<string, number>(
     codes.split(" ").map((code) => [code, Number(exponent)] as const),
   ),
 );
+export const settlementCurrencies = Object.freeze(
+  Array.from(exponents.keys(), (code) => code.toUpperCase()),
+);
 export const currencyExponent = (currency: string) =>
   exponents.get(currency.toLowerCase());
 

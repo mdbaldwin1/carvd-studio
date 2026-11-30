@@ -1,3 +1,4 @@
+import { operationalSummary } from "../admin/operational-summary";
 import { settlementIdentityHmac } from "../affiliates/referral-token.service";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -269,6 +270,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       const batchId = (
         await act("reserve", { currency: "JPY", expectedMinor: "55" })
       ).resultId;
+      expect(await operationalSummary(ctx.db)).toMatchObject({
+        reservedBatches: 1,
+        recordedBatches: 0,
+        balances: expect.arrayContaining([
+          {
+            currency: "JPY",
+            minorUnitDigits: 0,
+            pendingMinor: "0",
+            approvedMinor: "55",
+            reservedMinor: "55",
+            paidMinor: "0",
+          },
+        ]),
+      });
       await expect(
         act("payout", {
           currency: "JPY",
@@ -307,6 +322,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ),
       ]);
       expect(paid[0]).toEqual(paid[1]);
+      expect(await operationalSummary(ctx.db)).toMatchObject({
+        reservedBatches: 0,
+        recordedBatches: 1,
+        balances: expect.arrayContaining([
+          {
+            currency: "JPY",
+            minorUnitDigits: 0,
+            pendingMinor: "0",
+            approvedMinor: "0",
+            reservedMinor: "0",
+            paidMinor: "55",
+          },
+        ]),
+      });
       expect(
         (
           await ctx.db.execute(

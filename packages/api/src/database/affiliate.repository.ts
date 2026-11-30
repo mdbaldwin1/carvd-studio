@@ -1,3 +1,4 @@
+import { exactInteger } from "./exact-integer";
 import {
   BadRequestException,
   ConflictException,
@@ -88,10 +89,6 @@ type SaleSnapshot = {
 };
 type Member = typeof affiliateMembers.$inferSelect;
 type Page = { limit: number; cursor?: string };
-const publicAmount = (amount: string): number | string => {
-  const n = Number(amount);
-  return Number.isSafeInteger(n) ? n : amount;
-};
 const entryState = sql`case when e.kind='payout' or allocation.entry_id is not null then 'paid' when approval.entry_id is not null then 'approved' else 'pending' end`;
 const entryJoins = sql`from affiliate_entries e
   left join affiliate_approvals approval on approval.entry_id=e.id
@@ -360,7 +357,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
             kind: r.kind,
             occurredAt: new Date(r.occurred_at).toISOString(),
             currency: r.currency,
-            amountMinor: publicAmount(r.amount),
+            amountMinor: exactInteger(r.amount),
             status: r.status,
             ...(r.paid_on && r.method
               ? { paidOn: r.paid_on, method: r.method }
@@ -370,9 +367,9 @@ export class AffiliateRepository implements AffiliateProgramPort {
             items.rows.length > page.limit ? visible.at(-1)!.id : null,
           balances: balances.rows.map((r) => ({
             currency: r.currency,
-            pendingMinor: publicAmount(r.pending),
-            approvedMinor: publicAmount(r.approved),
-            paidMinor: publicAmount(r.paid),
+            pendingMinor: exactInteger(r.pending),
+            approvedMinor: exactInteger(r.approved),
+            paidMinor: exactInteger(r.paid),
           })),
         };
       },

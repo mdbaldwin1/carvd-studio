@@ -60,6 +60,8 @@ jobs:
         run: npm test --workspace=@carvd/api
       - name: Run API integration suite
         run: npm run test:integration --workspace=@carvd/api
+      - name: Run API HTTP end-to-end suite
+        run: npm run test:e2e --workspace=@carvd/api
 
   unit-tests:
     name: Unit & Integration Tests
@@ -314,3 +316,25 @@ jobs:
           name: website-playwright-report
           path: packages/website/playwright-report/
           retention-days: 7
+
+  website-commerce-privacy:
+    name: Website Commerce & Privacy Boundary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - run: npm ci
+      - name: Install Chromium
+        working-directory: packages/website
+        run: npx playwright install --with-deps chromium
+      - name: Verify the built website on mobile Chromium
+        # Playwright builds with synthetic analytics, checkout and auth fixtures, then serves Vite preview.
+        run: >-
+          npm run test:e2e --workspace=@carvd/website --
+          analytics.spec.ts protected-shell.spec.ts support-console.spec.ts checkout.spec.ts affiliate-portals.spec.ts
+          --project="Mobile Chrome"
+        env:
+          CI: true
