@@ -87,7 +87,7 @@ export class StripeRepository {
     const scope = createHmac("sha256", this.config.licenseKeyHmacPepper)
       .update("checkout-rate\0" + address)
       .digest("hex");
-    return this.access.get().transaction(async (tx) => {
+    const reserved = await this.access.get().transaction(async (tx) => {
       const admitted = await tx.execute(sql`
         insert into stripe_checkout_limits(scope,window_start,attempts) values (${scope},statement_timestamp(),1)
         on conflict(scope) do update set
@@ -116,7 +116,7 @@ export class StripeRepository {
           (prior.allowPromotionCodes ||
             prior.requestHash !== digest(requestInput))
         )
-          throw new ConflictException();
+          return null;
         if (prior.offerUnitAmount !== null && prior.offerCurrency !== null)
           return prior;
         // Intents created before 0010 have no amount snapshot. Backfill only from
@@ -125,7 +125,7 @@ export class StripeRepository {
           prior.offerPrice !== mapping.price ||
           prior.offerProduct !== mapping.product
         )
-          throw new ConflictException();
+          return null;
         const [upgraded] = await tx
           .update(intents)
           .set({
@@ -162,6 +162,9 @@ export class StripeRepository {
         .returning();
       return intent!;
     });
+    // The admission counter commits even when the request conflicts with a prior intent.
+    if (!reserved) throw new ConflictException();
+    return reserved;
   }
   async checkoutStatus(key: string) {
     const [intent] = await this.access

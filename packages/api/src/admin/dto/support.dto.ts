@@ -7,7 +7,6 @@ import {
   IsInt,
   IsString,
   IsUUID,
-  Length,
   Matches,
   Max,
   MaxLength,
@@ -57,8 +56,8 @@ export class CustomerSearchDto extends PageDto {
 
   @optional()
   @IsString()
-  @Length(4, 4)
-  @Matches(/^[^\0]+$/)
+  // Imported suffixes come from String.slice(-4), which counts UTF-16 units.
+  @Matches(/^[^\0]{4}$/)
   licenseSuffix?: string;
 }
 

@@ -5,13 +5,14 @@ import { Card } from "../../components/ui/card";
 import { authClient } from "../../auth/auth-client";
 import { AccessUnavailable, workspaceFor } from "../../auth/ProtectedRoute";
 
-type Mode = "register" | "signIn" | "forgot" | "reset" | "totp";
+type Mode = "register" | "signIn" | "forgot" | "reset" | "totp" | "session";
 const titles = {
   register: "Create an account",
   signIn: "Sign in",
   forgot: "Forgot password",
   reset: "Reset password",
   totp: "Verify your sign-in",
+  session: "Verify your session",
 };
 const actions = {
   register: "Register",
@@ -19,6 +20,7 @@ const actions = {
   forgot: "Send reset link",
   reset: "Reset password",
   totp: "Verify code",
+  session: "Try again",
 };
 
 export default function SignInPage() {
@@ -46,6 +48,11 @@ export default function SignInPage() {
     setMode(next);
     setError("");
     setMessage("");
+  }
+  async function checkSession() {
+    changeMode("session");
+    // Better Auth reports refresh failures through useSession, and resolves refetch().
+    await session.refetch();
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -92,13 +99,15 @@ export default function SignInPage() {
           setMessage("Password updated. Sign in with your new password.");
           break;
         }
+        case "session":
+          await checkSession();
+          break;
         case "totp": {
           const response = await authClient.twoFactor.verifyTotp({
             code: field("code"),
           });
           if (response.error) throw new Error();
-          changeMode("signIn");
-          await session.refetch();
+          await checkSession();
           break;
         }
         case "signIn": {
@@ -112,7 +121,7 @@ export default function SignInPage() {
             response.data.twoFactorRedirect
           )
             changeMode("totp");
-          else await session.refetch();
+          else await checkSession();
           break;
         }
       }
@@ -127,13 +136,19 @@ export default function SignInPage() {
           reset:
             "The password could not be reset. You can request another reset link.",
           totp: "Could not verify that code. Please try again.",
+          session: "Your session could not be verified.",
         }[mode],
       );
     } finally {
       setPending(false);
     }
   }
-  if (mode === "signIn" && !session.error && session.data) {
+  const checkingSession = pending || session.isPending || session.isRefetching;
+  if (
+    (mode === "signIn" || (mode === "session" && !checkingSession)) &&
+    !session.error &&
+    session.data
+  ) {
     const workspace = session.data.user && workspaceFor(session.data.user);
     if (
       session.data.user?.role === "customer" &&
@@ -211,12 +226,24 @@ export default function SignInPage() {
               />
             </label>
           )}
-          <Button disabled={pending} type="submit">
+          {mode === "session" &&
+            (checkingSession ? (
+              <p role="status">Checking your session…</p>
+            ) : (
+              <p role="alert">
+                Your session could not be verified. Try again to open your
+                workspace.
+              </p>
+            ))}
+          <Button
+            disabled={pending || (mode === "session" && checkingSession)}
+            type="submit"
+          >
             {actions[mode]}
           </Button>
         </form>
         {message && <p role="status">{message}</p>}
-        {error && <p role="alert">{error}</p>}
+        {error && mode !== "session" && <p role="alert">{error}</p>}
         {(mode === "signIn" || mode === "reset") && (
           <Button
             disabled={pending}

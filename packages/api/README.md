@@ -38,7 +38,7 @@ Run dev and start separately. `PORT` optionally selects the local listener. Plai
 
 Mapping schema is `[{"productId":"provider-product-id","variantId":"provider-variant-id","productCode":"carvd-studio","planCode":"desktop-v1-perpetual"}]`; replace identifiers with reviewed provider IDs. No credential or production value belongs in this README.
 
-Set `CARVD_DEPLOYMENT_ENV=preview` and `LEGACY_TEST_MODE=true` for an isolated preview rehearsal, including when the hosted runtime uses `NODE_ENV=production`. Set `CARVD_DEPLOYMENT_ENV=production` and `LEGACY_TEST_MODE=false` for production. Outside hosting, explicitly choose `development` or `test`; there is no fallback to `NODE_ENV`. The bridge may use the platform's validated [VERCEL_ENV](https://vercel.com/docs/environment-variables/system-environment-variables#vercel_env) when the explicit variable is absent. Missing, invalid, or conflicting deployment settings return unavailable for supported webhooks; authenticated unsupported events remain configuration-independent no-ops. Matching test/live mode is required in every deployment; production deployments reject test mode entirely. Health remains lazy and does not establish configuration readiness.
+Set `CARVD_DEPLOYMENT_ENV=preview` and `LEGACY_TEST_MODE=true` for an isolated preview rehearsal, including when the hosted runtime uses `NODE_ENV=production`. Set `CARVD_DEPLOYMENT_ENV=production` and `LEGACY_TEST_MODE=false` for production. Outside hosting, explicitly choose `development` or `test`; there is no fallback to `NODE_ENV`. The bridge may use the platform's validated [VERCEL_ENV](https://vercel.com/docs/environment-variables/system-environment-variables#VERCEL_ENV) when the explicit variable is absent. Missing, invalid, or conflicting deployment settings return unavailable for supported webhooks; authenticated unsupported events remain configuration-independent no-ops. Matching test/live mode is required in every deployment; production deployments reject test mode entirely. Health remains lazy and does not establish configuration readiness.
 
 ## Stripe Checkout
 
@@ -94,12 +94,13 @@ npm run lint --workspace=@carvd/api
 npm run typecheck --workspace=@carvd/api
 npm test --workspace=@carvd/api -- --run
 npm run test:integration --workspace=@carvd/api
+npm run test:e2e --workspace=@carvd/api
 npm run test:e2e --workspace=@carvd/desktop -- tests/e2e/license-trial-lifecycle.spec.ts tests/e2e/data-license-matrix.spec.ts --workers=1
 ```
 
 `npm run test:license --workspace=@carvd/desktop` is the focused licensing/data-flow shortcut using the same fixture.
 
-API integration suites require `TEST_DATABASE_URL`; without it they skip and do not establish database coverage. They truncate tables. The helper rejects every remote host and every non-`_test` database. Never point tests at Neon, customer data, or an existing local database. Create a new loopback cluster, apply the committed SQL with `psql -v ON_ERROR_STOP=1 -f`, run tests, then stop/remove that exact cluster. Run API unit/integration suites serially when they share a cluster.
+Set `TEST_DATABASE_URL` to a migrated disposable PostgreSQL database for the full API, integration and HTTP end-to-end commands. The integration command requires it at startup. The other two skip database-backed cases when it is absent. Database tests truncate tables. The helper rejects every remote host and every non-`_test` database. Never point tests at Neon, customer data, or an existing local database. Create a new loopback cluster, apply the committed SQL with `psql -v ON_ERROR_STOP=1 -f`, run tests, then stop/remove that exact cluster. Run API unit/integration suites serially when they share a cluster.
 
 CI runs API lint, type checking, build, the full suite, and the integration suite against a disposable loopback PostgreSQL service with synthetic credentials. The test-only WebSocket helper proxies only to that validated local target. Each licensing Playwright attempt allocates fresh synthetic customer/order/license/instance identities, so retries, repeats, and parallel workers cannot inherit another attempt's revocation, outage mode, counters, or activation history.
 

@@ -16,5 +16,9 @@ export function requestIdMiddleware(
   res.setHeader("X-Request-ID", id);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
   next();
 }

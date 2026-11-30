@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Sign-in can retry a session check after credentials or an authenticator code are accepted. Support confirmations keep keyboard focus in the workspace, and checkout can retry within the page when browser storage is unavailable.
 - Public website analytics omit URL queries and referral details. Administration shows recent commerce failures and payout amounts due per currency without offsetting one affiliate’s balance against another’s debt.
 
 - Opening another referral link on the same page updates attribution to the latest eligible code. If access expires during agreement acceptance, the portal clears private details. A revised offer asks for fresh acceptance.

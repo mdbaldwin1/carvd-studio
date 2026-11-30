@@ -147,6 +147,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     ]) {
       expect(response.headers["cache-control"]).toBe("no-store");
       expect(response.headers["referrer-policy"]).toBe("no-referrer");
+      expect(response.headers["content-security-policy"]).toBe(
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      );
     }
   });
   it("pages customer rows with stable bounded cursors and rejects other inputs", async () => {
@@ -180,6 +183,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       { email: "a@example.invalid" },
     ])
       await read("customers").query(query).expect(400);
+  });
+  it("searches the four UTF-16 units displayed for an imported license", async () => {
+    const snapshot = manifest("long-license-🪵AB");
+    snapshot.licenses[0]!.id = "unicode-import";
+    await s.context.commerce.applyLegacyManifest(snapshot, "apply");
+    expect(
+      (await read("licenses").expect(200)).body.items.map(
+        (row: { keyLastFour: string }) => row.keyLastFour,
+      ),
+    ).toContain("🪵AB");
+    expect(
+      (
+        await search({ customerId: customer, licenseSuffix: "🪵AB" }).expect(
+          200,
+        )
+      ).body.items,
+    ).toHaveLength(1);
+    await search({ customerId: customer, licenseSuffix: "🪵ABC" }).expect(400);
   });
   it("searches by exact normalized email, provider order, UUID, and disambiguated suffix", async () => {
     await s.context.db

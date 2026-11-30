@@ -299,3 +299,54 @@ it("lets a new invitee register their matching address before discovering an inv
     password: "fixture-password",
   });
 });
+
+it.each([false, true])(
+  "retries the session without resubmitting accepted credentials (TOTP %s)",
+  async (totp) => {
+    const refetch = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        client.useSession.mockReturnValue({
+          data: null,
+          error: { status: 503 },
+          isPending: false,
+          refetch,
+        });
+      })
+      .mockImplementationOnce(async () => {
+        client.useSession.mockReturnValue(session("affiliate"));
+      });
+    client.useSession.mockReturnValue({
+      data: null,
+      error: null,
+      isPending: false,
+      refetch,
+    });
+    client.signIn.email.mockResolvedValue({
+      data: { twoFactorRedirect: totp },
+      error: null,
+    });
+    client.twoFactor.verifyTotp.mockResolvedValue({ error: null });
+    open("/sign-in");
+    fireEvent.change(await screen.findByLabelText("Email"), {
+      target: { value: "member@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "test-password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    if (totp) {
+      fireEvent.change(await screen.findByLabelText("Authenticator code"), {
+        target: { value: "123456" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Verify code" }));
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent(/session/i);
+    fireEvent.click(screen.getByRole("button", { name: /retry|try again/i }));
+    expect(
+      await screen.findByRole("navigation", { name: /workspace/i }),
+    ).toBeVisible();
+    expect(client.signIn.email).toHaveBeenCalledTimes(1);
+    expect(client.twoFactor.verifyTotp).toHaveBeenCalledTimes(totp ? 1 : 0);
+  },
+);

@@ -245,3 +245,27 @@ it("shows the member and sale-time evidence alongside an attributed purchase", a
     screen.getByRole("link", { name: "View affiliate commissions" }),
   ).toHaveAttribute("href", "/admin/commissions/" + cid);
 });
+
+it("focuses the success message after the selected device is deactivated", async () => {
+  let deactivated = false;
+  fetchMock.mockImplementation(async (path) => {
+    if (path.endsWith("/deactivate")) {
+      deactivated = true;
+      return response({ deviceId: did, deactivated });
+    }
+    if (path.endsWith("/devices") && deactivated)
+      return response(page([{ ...device, deactivatedAt: "2026-11-01" }]));
+    return response(fixture(path));
+  });
+  open(detail);
+  const trigger = await screen.findByRole("button", {
+    name: "Deactivate device",
+  });
+  trigger.focus();
+  confirm(await dialogFor("Deactivate device"));
+  await screen.findByText("Inactive");
+  expect(
+    screen.queryByRole("button", { name: "Deactivate device" }),
+  ).toBeNull();
+  expect(screen.getByText("Device deactivated.")).toHaveFocus();
+});

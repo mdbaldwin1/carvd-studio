@@ -3,9 +3,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type FormEvent,
 } from "react";
+import { cycleDialogFocus } from "./dialog-focus";
 import { flushSync } from "react-dom";
 import { ApiError } from "../../api/request";
 import {
@@ -114,22 +114,6 @@ function readReceipt(
       break;
   }
   throw new Error("Unrecognized support response");
-}
-
-function cycleFocus(event: KeyboardEvent<HTMLDialogElement>) {
-  if (event.key !== "Tab") return;
-  const controls = event.currentTarget.querySelectorAll<HTMLElement>(
-    "button:enabled, input:enabled",
-  );
-  const first = controls[0],
-    last = controls[controls.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first.focus();
-  }
 }
 
 export default function ConfirmAdminAction({
@@ -241,7 +225,7 @@ export default function ConfirmAdminAction({
     <dialog
       className="support-dialog"
       ref={dialog}
-      onKeyDown={cycleFocus}
+      onKeyDown={cycleDialogFocus}
       aria-labelledby="support-dialog-title"
       onCancel={(event) => {
         event.preventDefault();

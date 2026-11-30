@@ -1731,6 +1731,18 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     session.payment_status = "unpaid";
     await checkout(id).expect(201);
   });
+  it("retains the database attempt count when checkout inputs conflict", async () => {
+    const id = key();
+    await checkout(id).expect(201);
+    await checkout(id, "a".repeat(48)).expect(409);
+    expect(
+      (await ctx.db.execute(sql`select attempts from stripe_checkout_limits`))
+        .rows,
+    ).toEqual([{ attempts: 2 }]);
+    const retry = await checkout(id).expect(409);
+    expect(retry.headers["carvd-checkout-action"]).toBe("observe");
+    expect(await ctx.db.select().from(stripePurchaseIntents)).toHaveLength(1);
+  });
   it("retries ambiguous provider failures with the original intent, price and idempotency key", async () => {
     const id = key(),
       keys: string[] = [];

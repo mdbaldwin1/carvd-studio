@@ -15,6 +15,8 @@ import {
 import { ApiError } from "../../api/request";
 import { Button } from "../ui/button";
 
+import { cycleDialogFocus } from "./dialog-focus";
+
 type Values = Record<string, string | number | boolean>;
 interface Command {
   label: string;
@@ -134,6 +136,7 @@ function Confirmation({
     <dialog
       className="support-dialog"
       ref={dialog}
+      onKeyDown={cycleDialogFocus}
       aria-labelledby={title}
       onCancel={(event) => {
         event.preventDefault();

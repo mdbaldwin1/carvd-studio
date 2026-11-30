@@ -77,3 +77,49 @@ it("ignores a delayed response for a superseded attempt", async () => {
   await first;
   expect(currentAttempt()).toBe(replacement);
 });
+
+it.each(["getItem", "setItem"] as const)(
+  "retains a page-local checkout when storage %s fails",
+  async (method) => {
+    vi.resetModules();
+    const checkout = await import("./checkout");
+    const unavailable = vi
+      .spyOn(window.Storage.prototype, method)
+      .mockImplementation(() => {
+        throw new Error("Storage unavailable");
+      });
+    try {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(Response.json({ status: "fulfilled" }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      vi.stubGlobal("fetch", fetcher);
+      await expect(checkout.startCheckout()).rejects.toThrow(
+        "checkout_unavailable",
+      );
+      const attempt = checkout.currentAttempt()!;
+      expect(attempt).toMatch(/^[a-f0-9-]{36}$/);
+      await expect(checkout.startCheckout()).rejects.toThrow(
+        "checkout_unavailable",
+      );
+      expect(fetcher.mock.calls[1]![1].headers["Idempotency-Key"]).toBe(
+        attempt,
+      );
+      expect(
+        await checkout.readCheckoutStatus(
+          attempt,
+          new window.AbortController().signal,
+        ),
+      ).toBe("fulfilled");
+      expect(checkout.currentAttempt()).toBe(attempt);
+      await expect(checkout.startCheckout()).rejects.toThrow(
+        "checkout_unavailable",
+      );
+      expect(checkout.currentAttempt()).not.toBe(attempt);
+    } finally {
+      unavailable.mockRestore();
+    }
+  },
+);

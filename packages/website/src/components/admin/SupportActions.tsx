@@ -1,4 +1,11 @@
-import { useCallback, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import ConfirmAdminAction, { type Action } from "./ConfirmAdminAction";
 
 interface Controls {
@@ -13,6 +20,10 @@ export default function SupportActions({
 }) {
   const [action, setAction] = useState<Action>();
   const [notice, setNotice] = useState("");
+  const noticeElement = useRef<ComponentRef<"p">>(null);
+  useLayoutEffect(() => {
+    if (notice) noticeElement.current?.focus();
+  }, [notice]);
   const [revision, setRevision] = useState(0);
   const [auditRevision, setAuditRevision] = useState(0);
   const kind = action?.kind;
@@ -34,7 +45,12 @@ export default function SupportActions({
   return (
     <>
       {notice && (
-        <p role="status" className="support-notice">
+        <p
+          ref={noticeElement}
+          tabIndex={-1}
+          role="status"
+          className="support-notice"
+        >
           {notice}
         </p>
       )}

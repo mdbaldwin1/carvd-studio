@@ -1,20 +1,38 @@
 const storageKey = "carvd.checkout.attempt";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-export function currentAttempt() {
-  try {
-    const value = window.sessionStorage
-      .getItem(storageKey)
-      ?.replace(/^settled:/, "");
-    return value && uuid.test(value) ? value : null;
-  } catch {
-    return null;
+let memoryAttempt: string | null = null;
+let storageAvailable = true;
+
+function readAttempt() {
+  if (storageAvailable) {
+    try {
+      memoryAttempt = window.sessionStorage.getItem(storageKey);
+    } catch {
+      storageAvailable = false;
+    }
+  }
+  return memoryAttempt;
+}
+function writeAttempt(value: string | null) {
+  memoryAttempt = value;
+  if (storageAvailable) {
+    try {
+      if (value === null) window.sessionStorage.removeItem(storageKey);
+      else window.sessionStorage.setItem(storageKey, value);
+    } catch {
+      storageAvailable = false;
+    }
   }
 }
+export function currentAttempt() {
+  const value = readAttempt()?.replace(/^settled:/, "");
+  return value && uuid.test(value) ? value : null;
+}
 export async function startCheckout() {
-  const previous = window.sessionStorage.getItem(storageKey);
+  const previous = readAttempt();
   const key =
     previous && uuid.test(previous) ? previous : window.crypto.randomUUID();
-  window.sessionStorage.setItem(storageKey, key);
+  writeAttempt(key);
   const response = await fetch("/v1/checkout/sessions", {
     method: "POST",
     credentials: "same-origin",
@@ -24,10 +42,10 @@ export async function startCheckout() {
     body: JSON.stringify({ offering: "desktop-v1-perpetual" }),
     signal: window.AbortSignal.timeout(15000),
   });
-  if (window.sessionStorage.getItem(storageKey) !== key) return;
+  if (readAttempt() !== key) return;
   if (response.status === 409) {
     if (response.headers.get("Carvd-Checkout-Action") === "restart") {
-      window.sessionStorage.removeItem(storageKey);
+      writeAttempt(null);
       throw new Error("checkout_expired");
     }
     window.location.assign("/checkout/success");
@@ -60,7 +78,7 @@ export async function readCheckoutStatus(
   const { status } = await response.json();
   if (status !== "pending" && status !== "failed" && status !== "fulfilled")
     throw new Error("status_unavailable");
-  if (status !== "pending" && window.sessionStorage.getItem(storageKey) === key)
-    window.sessionStorage.setItem(storageKey, "settled:" + key);
+  if (status !== "pending" && readAttempt() === key)
+    writeAttempt("settled:" + key);
   return status;
 }
