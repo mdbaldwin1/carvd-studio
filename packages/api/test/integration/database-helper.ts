@@ -20,6 +20,9 @@ export async function integrationContext() {
     throw new Error(
       "Integration tests require a disposable loopback *_test database",
     );
+  // Startup options apply to every helper and application pool connection.
+  target.searchParams.set("options", "-c timezone=UTC");
+  const databaseUrl = target.toString();
   const server = createServer();
   const proxy = new WebSocketServer({ server });
   proxy.on("connection", (socket) => {
@@ -37,12 +40,13 @@ export async function integrationContext() {
   neonConfig.useSecureWebSocket = false;
   neonConfig.pipelineTLS = false;
   neonConfig.pipelineConnect = false;
-  const pool = new Pool({ connectionString: url, ssl: false });
+  const pool = new Pool({ connectionString: databaseUrl, ssl: false });
   const db = drizzle(pool, { schema });
   const configuration = new Configuration();
   process.env.LICENSE_KEY_HMAC_PEPPER = "synthetic-key-pepper";
   process.env.DEVICE_ID_HMAC_PEPPER = "synthetic-device-pepper";
   return {
+    databaseUrl,
     db,
     licenses: new LicenseRepository({ get: () => db }),
     commerce: new CommerceRepository({ get: () => db }, configuration),

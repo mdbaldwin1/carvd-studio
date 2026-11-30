@@ -13,6 +13,10 @@ import {
 } from "vitest";
 import { createApp } from "../main";
 import {
+  DRIZZLE_DATABASE,
+  type DatabaseAccess,
+} from "../database/database.provider";
+import {
   integrationContext,
   manifest,
 } from "../../test/integration/database-helper";
@@ -40,7 +44,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     let app: INestApplication;
     beforeAll(async () => {
       context = await integrationContext();
-      vi.stubEnv("DATABASE_URL", process.env.TEST_DATABASE_URL);
+      vi.stubEnv("DATABASE_URL", context.databaseUrl);
       vi.stubEnv("LICENSE_SIGNING_KEY_ID", "integration-key");
       vi.stubEnv(
         "LICENSE_SIGNING_PRIVATE_KEY",
@@ -180,10 +184,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       "rejects the license's %s entitlement even when another grant is active",
       async (scenario) => {
         await post("activate", input).expect(200);
-        if (scenario === "expired")
+        if (scenario === "expired") {
+          const database = app.get<DatabaseAccess>(DRIZZLE_DATABASE).get();
+          expect((await database.execute(sql`show timezone`)).rows).toEqual([
+            { TimeZone: "UTC" },
+          ]);
           await context.db.execute(
-            sql`update entitlements set ends_at = '2026-01-01'`,
+            sql`update entitlements set ends_at = '2026-01-02T00:00:00Z'`,
           );
+        }
         if (scenario === "revoked" || scenario === "unrelated-grant")
           await context.db.execute(
             sql`update entitlements set status = 'revoked'`,

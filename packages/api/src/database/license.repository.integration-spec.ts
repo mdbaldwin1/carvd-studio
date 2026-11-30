@@ -97,21 +97,33 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     it("enforces revoked and date-bounded entitlements within the activation transaction", async () => {
       const license = await context.licenses.findLicenseForValidation(keyHmac);
       const service = new EntitlementsService(context.licenses);
+      const at = activation("a".repeat(64)).at;
+      await context.db.transaction(async (first) => {
+        expect((await first.execute(sql`show timezone`)).rows).toEqual([
+          { TimeZone: "UTC" },
+        ]);
+        // Holding the first connection forces a second pooled session.
+        await context.db.transaction(async (second) => {
+          expect((await second.execute(sql`show timezone`)).rows).toEqual([
+            { TimeZone: "UTC" },
+          ]);
+        });
+      });
       expect(
         await service.hasActiveEntitlement(
           license!.customerId,
           "desktop_v1",
-          new Date(),
+          at,
         ),
       ).toBe(true);
       await context.db.execute(
-        sql`update entitlements set ends_at = '2026-01-01'`,
+        sql`update entitlements set ends_at = '2026-01-02T00:00:00Z'`,
       );
       expect(
         await service.hasActiveEntitlement(
           license!.customerId,
           "desktop_v1",
-          new Date(),
+          at,
         ),
       ).toBe(false);
       await expect(

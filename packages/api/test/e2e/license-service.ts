@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 
 async function main() {
   const context = await integrationContext();
+  process.env.DATABASE_URL = context.databaseUrl;
   const importer = new LegacyImportService(context.commerce);
   const manifest = JSON.parse(
     fs.readFileSync(

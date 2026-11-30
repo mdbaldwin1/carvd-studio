@@ -121,7 +121,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     let providerResources: Record<string, unknown>;
     beforeAll(async () => {
       context = await integrationContext();
-      vi.stubEnv("DATABASE_URL", process.env.TEST_DATABASE_URL);
+      vi.stubEnv("DATABASE_URL", context.databaseUrl);
       vi.stubEnv("LEMONSQUEEZY_WEBHOOK_SECRET", secret);
       vi.stubEnv("LEMON_SQUEEZY_API_KEY", "synthetic-api-key");
       vi.stubEnv("LEGACY_TEST_MODE", "true");
