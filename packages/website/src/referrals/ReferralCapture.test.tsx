@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { expect, it, vi, afterEach } from "vitest";
 import { render, waitFor, screen } from "@testing-library/react";
 import App from "../App";
@@ -29,7 +30,11 @@ it.each([
       ok ? Response.json({ accepted: true }) : Promise.reject(new Error()),
     );
     vi.stubGlobal("fetch", fetcher);
-    render(<App />);
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
     await waitFor(() =>
       expect(fetcher).toHaveBeenCalledWith(
         "/v1/referrals/exchange",

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { apiRequest } from "../../api/request";
 import {
   useMemberRead,
+  memberRequest,
   type Invitation,
   type Program,
 } from "../../api/affiliates";
@@ -29,7 +29,7 @@ function Offer({
     setPending(true);
     setError("");
     try {
-      const result = await apiRequest<{ affiliateId: string }>(
+      const result = await memberRequest<{ affiliateId: string }>(
         "/v1/affiliate/claim",
         {
           method: "POST",

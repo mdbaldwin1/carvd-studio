@@ -3,6 +3,7 @@ import { Navigate, Outlet } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { authClient } from "./auth-client";
 import SignOutButton from "./SignOutButton";
+import AffiliateAccessBoundary from "./AffiliateAccessBoundary";
 
 export type WorkspaceRole = "admin" | "affiliate";
 export function workspaceFor(user: {
@@ -70,5 +71,12 @@ export default function ProtectedRoute({
     (role === "invitee" ? !invitee : workspaceFor(data.user) !== role)
   )
     return <AccessUnavailable />;
-  return <Outlet key={JSON.stringify([data.user.id, data.session?.id])} />;
+  const sessionKey = JSON.stringify([data.user.id, data.session?.id]);
+  return role === "admin" ? (
+    <Outlet key={sessionKey} />
+  ) : (
+    <AffiliateAccessBoundary key={sessionKey}>
+      <Outlet />
+    </AffiliateAccessBoundary>
+  );
 }

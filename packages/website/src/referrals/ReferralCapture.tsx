@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api/request";
 import { hasReferral } from "../analytics/route-privacy";
@@ -10,51 +10,62 @@ export default function ReferralCapture({
 }: {
   children: (metrics: boolean) => ReactNode;
 }) {
-  const loc = useLocation(),
+  const location = useLocation(),
     navigate = useNavigate();
-  const capture = hasReferral(loc);
+  const capture = hasReferral(location);
   const [startedWithReferral] = useState(capture);
-  const exchange = useRef<{ key: string; finished: Promise<unknown> } | null>(
-    null,
-  );
-  useLayoutEffect(() => {
+  const [pending, setPending] = useState(false);
+  const latest = useRef<Promise<void> | null>(null);
+  useEffect(() => {
     if (!capture) return;
     if (!startedWithReferral) {
       window.location.reload();
       return;
     }
-    const query = new URLSearchParams(loc.search),
-      fragment = new URLSearchParams(loc.hash.slice(1));
-    const codes = [...query.getAll("ref"), ...fragment.getAll("ref")];
-    query.delete("ref");
-    const cleanedHash = fragment.has("ref") ? "" : loc.hash;
-    const clean =
-      loc.pathname + (query.size ? "?" + query.toString() : "") + cleanedHash;
-    window.history.replaceState(window.history.state, "", clean);
-    if (exchange.current?.key !== loc.key) {
-      const code = codes.length === 1 ? codes[0] : "";
-      const eligible =
-        /^\/(?:pricing\/?)?$/i.test(loc.pathname) &&
-        /^[a-zA-Z0-9_-]{1,64}$/.test(code);
-      const finished = eligible
-        ? apiRequest("/v1/referrals/exchange", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code }),
-            signal: window.AbortSignal.timeout(2500),
-          }).catch(() => undefined)
-        : Promise.resolve();
-      exchange.current = { key: loc.key, finished };
-    }
-    let current = true;
-    void exchange.current.finished.then(() => {
-      if (current) void navigate(clean, { replace: true });
-    });
-    return () => {
-      current = false;
+    // Consume the actual address once. Native fragment entries can reuse a router
+    // key; StrictMode can run this effect twice for the very same entry.
+    const url = new URL(window.location.href);
+    if (!hasReferral(url)) return;
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    const codes = [
+      ...url.searchParams.getAll("ref"),
+      ...fragment.getAll("ref"),
+    ];
+    url.searchParams.delete("ref");
+    if (fragment.has("ref")) url.hash = "";
+    const clean = url.pathname + url.search + url.hash;
+    void navigate(clean, { replace: true });
+    const code = codes.length === 1 ? codes[0] : "";
+    if (
+      !/^\/(?:pricing\/?)?$/i.test(url.pathname) ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(code)
+    )
+      return;
+    // Complete earlier exchanges first so a slower Set-Cookie response cannot
+    // overwrite the newest eligible click. Invalid exchanges preserve that cookie.
+    const exchange = async () => {
+      try {
+        await apiRequest("/v1/referrals/exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+          signal: window.AbortSignal.timeout(2500),
+        });
+      } catch {
+        /* A failed referral must still open the purchase path. */
+      }
     };
-  }, [capture, startedWithReferral, loc, navigate]);
-  return capture ? (
+    const request = latest.current ? latest.current.then(exchange) : exchange();
+    latest.current = request;
+    setPending(true);
+    void request.then(() => {
+      if (latest.current === request) {
+        latest.current = null;
+        setPending(false);
+      }
+    });
+  }, [capture, startedWithReferral, location, navigate]);
+  return capture || pending ? (
     <main aria-busy="true">Opening Carvd Studio…</main>
   ) : (
     children(!startedWithReferral)

@@ -120,6 +120,28 @@ export function money(amount: Minor, currency: string, digits?: number) {
   );
 }
 export const memberAccessDenied = "carvd:affiliate-access-denied";
+export async function memberRequest<T>(
+  path: `/v1/affiliate/${string}`,
+  options: RequestInit,
+) {
+  try {
+    return await apiRequest<T>(path, options);
+  } catch (error) {
+    if (
+      !options.signal?.aborted &&
+      error instanceof ApiError &&
+      (error.status === 401 || error.status === 403)
+    ) {
+      const recheck = error.status === 403 && path === "/v1/affiliate/claim";
+      window.dispatchEvent(
+        new window.CustomEvent(memberAccessDenied, {
+          detail: recheck ? "recheck" : "denied",
+        }),
+      );
+    }
+    throw error;
+  }
+}
 export function useMemberRead<T>(
   path: `/v1/affiliate/${string}`,
   revision = 0,
@@ -135,14 +157,12 @@ export function useMemberRead<T>(
   useEffect(() => {
     const controller = new AbortController();
     const key = { path, revision, attempt };
-    apiRequest<T>(path, { signal: controller.signal })
+    memberRequest<T>(path, { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) setResult({ ...key, data });
       })
-      .catch((error) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
-        if (error instanceof ApiError && [401, 403].includes(error.status))
-          window.dispatchEvent(new window.Event(memberAccessDenied));
         setResult({ ...key, error: "Unable to load this record. Try again." });
       });
     return () => controller.abort();

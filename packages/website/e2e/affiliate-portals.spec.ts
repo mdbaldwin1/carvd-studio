@@ -352,3 +352,166 @@ test("a suspended member reads sales and past payouts in the private workspace",
   expect(paths).not.toContain("/v1/affiliate/program");
   expect(paths).not.toContain("/v1/affiliate/invitation");
 });
+test("exchanges every native referral visit in order, including repeated and intervening codes", async ({
+  page,
+  context,
+}) => {
+  const seen: string[] = [];
+  await page.route("**/v1/referrals/exchange", async (route) => {
+    const { code } = route.request().postDataJSON();
+    seen.push(code);
+    const accepted = code !== "inactive";
+    return route.fulfill({
+      headers: accepted
+        ? {
+            "set-cookie":
+              "carvd_referral=opaque-" +
+              seen.length +
+              "; Path=/; HttpOnly; SameSite=Lax",
+          }
+        : {},
+      json: { accepted },
+    });
+  });
+  const visits = ["first", "second", "second", "inactive", "first"];
+  await page.goto("/pricing#ref=" + visits[0]);
+  const buy = page.getByRole("button", { name: /buy license/i }).first();
+  for (let i = 0; i < visits.length; i++) {
+    if (i > 0)
+      await page.evaluate((code) => {
+        location.hash = "ref=" + code;
+      }, visits[i]);
+    await expect.poll(() => seen.slice()).toEqual(visits.slice(0, i + 1));
+    await expect(buy).toBeVisible();
+    await expect(page).toHaveURL(/\/pricing$/);
+    const cookie = (await context.cookies()).find(
+      (c) => c.name === "carvd_referral",
+    );
+    expect(cookie?.value).toBe(
+      "opaque-" + (visits[i] === "inactive" ? i : i + 1),
+    );
+    expect(cookie?.httpOnly).toBe(true);
+  }
+});
+for (const revoked of [true, false])
+  test(
+    "rechecks a refused revised agreement with " +
+      (revoked ? "a revoked session" : "a superseding offer"),
+    async ({ page }) => {
+      let claimRefused = false,
+        readingSession = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const revised = "Replacement agreement";
+      const old = "Superseded agreement";
+      await page.route("**/v1/**", async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith("/get-session")) {
+          if (claimRefused) {
+            readingSession = true;
+            await gate;
+          }
+          return route.fulfill({
+            json: claimRefused && revoked ? null : session("affiliate"),
+          });
+        }
+        if (path.endsWith("/invitation"))
+          return route.fulfill({
+            json: {
+              invitation: {
+                id: member,
+                version: claimRefused ? "3" : "2",
+                agreement: claimRefused ? revised : old,
+                disclosure: "Disclosure",
+                claimToken: "synthetic-claim",
+              },
+            },
+          });
+        if (path.endsWith("/program"))
+          return route.fulfill({
+            json: { ...program, complimentaryLicenseId: "private-license" },
+          });
+        if (path.endsWith("/claim")) {
+          claimRefused = true;
+          return route.fulfill({
+            status: 403,
+            json: { error: { code: "invalid_request" } },
+          });
+        }
+        return route.fulfill({ status: 404 });
+      });
+      await page.goto("/affiliate/program");
+      await expect(page.getByText("private-license")).toBeVisible();
+      await page.getByRole("checkbox").check();
+      await page.getByRole("button", { name: "Accept agreement" }).click();
+      try {
+        await expect.poll(() => readingSession).toBe(true);
+        for (const value of [old, "private-license", program.referralCode])
+          await expect(page.locator("body")).not.toContainText(value);
+        await expect(page.getByRole("checkbox")).toHaveCount(0);
+      } finally {
+        release();
+      }
+      if (revoked) {
+        await expect(
+          page.getByRole("heading", { name: "Sign in" }),
+        ).toBeVisible();
+        await expect(page.getByRole("navigation")).toHaveCount(0);
+      } else {
+        await expect(page.getByText(revised)).toBeVisible();
+        await expect(
+          page.getByRole("checkbox", { name: /version 3/ }),
+        ).not.toBeChecked();
+        await expect(
+          page.getByRole("button", { name: "Accept agreement" }),
+        ).toBeDisabled();
+      }
+    },
+  );
+test("a slower first exchange cannot overwrite a newer referral", async ({
+  page,
+  context,
+}) => {
+  const sent: string[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/v1/referrals/exchange", async (route) => {
+    const { code } = route.request().postDataJSON();
+    sent.push(code);
+    if (code === "slower") await slow;
+    return route.fulfill({
+      json: { accepted: true },
+      headers: {
+        "set-cookie":
+          "carvd_referral=" +
+          (code === "slower" ? "opaque-earlier" : "opaque-latest") +
+          "; Path=/; HttpOnly; SameSite=Lax",
+      },
+    });
+  });
+  await page.goto("/pricing#ref=slower");
+  await expect.poll(() => sent.slice()).toEqual(["slower"]);
+  try {
+    await page.evaluate(() => {
+      location.hash = "ref=later";
+    });
+    await expect(page).toHaveURL(/\/pricing$/);
+    expect(sent).toEqual(["slower"]);
+    await expect(
+      page.getByRole("button", { name: /buy license/i }),
+    ).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByRole("button", { name: /buy license/i }).first(),
+  ).toBeVisible();
+  expect(sent).toEqual(["slower", "later"]);
+  expect(
+    (await context.cookies()).find((c) => c.name === "carvd_referral")?.value,
+  ).toBe("opaque-latest");
+});

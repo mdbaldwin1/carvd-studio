@@ -66,3 +66,49 @@ it("opens an accepted member's program when the invitation entry is revisited", 
   open("/affiliate/invitation");
   expect(await screen.findByText(program.agreement)).toBeVisible();
 });
+
+it.each([
+  ["affiliate", 401],
+  ["customer", 401],
+  ["affiliate", 403],
+  ["customer", 403],
+] as const)(
+  "removes all private state on a refused %s claim (%s)",
+  async (role, status) => {
+    auth.role = role;
+    fetcher.mockImplementation(async (path) =>
+      path.endsWith("claim")
+        ? new Response(null, { status })
+        : Response.json(path.endsWith("invitation") ? { invitation } : program),
+    );
+    open(role === "affiliate" ? "/affiliate/program" : "/affiliate/invitation");
+    await screen.findByText(invitation.agreement);
+    if (role === "affiliate")
+      await screen.findByText(program.complimentaryLicenseId);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Accept agreement" }));
+    await waitFor(() =>
+      expect(screen.queryByText(invitation.agreement)).toBeNull(),
+    );
+    for (const value of [
+      invitation.disclosure,
+      program.agreement,
+      program.complimentaryLicenseId,
+      program.referralCode,
+    ])
+      expect(document.body).not.toHaveTextContent(value);
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  },
+);
+it("closes the standalone invitation on an unauthorized discovery read", async () => {
+  auth.role = "customer";
+  fetcher.mockResolvedValue(new Response(null, { status: 403 }));
+  open("/affiliate/invitation");
+  expect(
+    await screen.findByRole("heading", {
+      name: "Affiliate session unavailable",
+    }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
