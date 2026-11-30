@@ -1,6 +1,6 @@
 import { randomBytes, createHash } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { APIError } from "better-auth/api";
+import { runWithTransaction } from "@better-auth/core/context";
+import { APIError, createAuthMiddleware, verifyEmail } from "better-auth/api";
 import nodemailer from "nodemailer";
 import type { Configuration, AuthConfiguration } from "../config/configuration";
 import type { Database } from "../database/database.provider";
@@ -48,26 +48,6 @@ export function identityMail(
       link.searchParams.set("token", opaque);
       await send(user.email, "Verify your Carvd Studio email", link.href);
     },
-    async claimVerification(opaque: unknown) {
-      const invalid = () =>
-        new APIError("BAD_REQUEST", {
-          code: "INVALID_TOKEN",
-          message: "Invalid or expired verification link.",
-        });
-      if (typeof opaque !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(opaque))
-        throw invalid();
-      const [row] = await db
-        .delete(authVerifications)
-        .where(
-          and(
-            eq(authVerifications.id, keyFor(opaque)),
-            sql`${authVerifications.expiresAt} > clock_timestamp()`,
-          ),
-        )
-        .returning({ value: authVerifications.value });
-      if (!row) throw invalid();
-      return JSON.parse(row.value) as { token: string; callbackURL: string };
-    },
     async sendReset(
       { user, url }: { user: { email: string }; url: string },
       request?: globalThis.Request,
@@ -78,3 +58,35 @@ export function identityMail(
     },
   };
 }
+
+// The provider's normal redirect throws. Issue it after the transaction commits,
+// so a failed user update restores the handle and a successful click consumes it.
+export const verifyOpaqueEmail = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== "/verify-email") return;
+  const opaque = ctx.query?.token;
+  const invalid = () =>
+    new APIError("BAD_REQUEST", {
+      code: "INVALID_TOKEN",
+      message: "Invalid or expired verification link.",
+    });
+  if (typeof opaque !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(opaque))
+    throw invalid();
+  const redirect = await runWithTransaction(ctx.context.adapter, async () => {
+    const record = await ctx.context.internalAdapter.consumeVerificationValue(
+      keyFor(opaque),
+    );
+    if (!record) throw invalid();
+    const { token, callbackURL } = JSON.parse(record.value) as {
+      token: string;
+      callbackURL: string;
+    };
+    await verifyEmail({
+      ...ctx,
+      method: "GET",
+      query: { token },
+      asResponse: false,
+    });
+    return callbackURL;
+  });
+  throw ctx.redirect(redirect);
+});

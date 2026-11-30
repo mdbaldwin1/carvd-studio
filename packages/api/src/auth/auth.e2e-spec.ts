@@ -201,6 +201,38 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           .rows,
       ).toEqual([{ email_verified: true }]);
     });
+    it("can retry the original link after a failed account update and verifies exactly once", async () => {
+      await context.db.execute(
+        sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      const link = new URL(
+        transport.sendMail.mock.calls[0]![0].text.match(/https:\/\/\S+/)![0],
+      );
+      const visit = () =>
+        request(app.getHttpServer())
+          .get(link.pathname + link.search)
+          .set("Host", host);
+      const verified = async () =>
+        (await context.db.execute(sql`select email_verified from auth_users`))
+          .rows;
+      await context.db.execute(
+        sql`alter table auth_users add constraint fixture_interrupt_verification check (not email_verified) not valid`,
+      );
+      try {
+        const interrupted = await visit();
+        expect(interrupted.status).toBeGreaterThanOrEqual(500);
+        expect(await verified()).toEqual([{ email_verified: false }]);
+      } finally {
+        await context.db.execute(
+          sql`alter table auth_users drop constraint fixture_interrupt_verification`,
+        );
+      }
+      const retries = await Promise.all([visit(), visit()]);
+      expect(retries.map((r) => r.status).sort()).toEqual([302, 400]);
+      expect(await verified()).toEqual([{ email_verified: true }]);
+      await visit().expect(400);
+    });
     it("rejects expired verification links without verifying the account", async () => {
       await context.db.execute(
         sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,

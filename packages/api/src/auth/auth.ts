@@ -14,7 +14,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, sql } from "drizzle-orm";
 import { isIP } from "node:net";
-import { identityMail } from "./auth-mail";
+import { identityMail, verifyOpaqueEmail } from "./auth-mail";
 import getRawBody from "raw-body";
 import type { NextFunction, Request, Response } from "express";
 import {
@@ -135,12 +135,7 @@ function createIdentity(
       }),
     ],
     hooks: {
-      before: createAuthMiddleware(async (ctx) => {
-        if (ctx.path === "/verify-email")
-          return {
-            context: { query: await mail.claimVerification(ctx.query?.token) },
-          };
-      }),
+      before: verifyOpaqueEmail,
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/two-factor/verify-totp") return;
         const result = ctx.context.returned;
