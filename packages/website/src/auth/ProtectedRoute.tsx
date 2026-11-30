@@ -1,0 +1,46 @@
+import { Navigate, Outlet } from "react-router-dom";
+import { Button } from "../components/ui/button";
+import { authClient } from "./auth-client";
+import SignOutButton from "./SignOutButton";
+
+export type WorkspaceRole = "admin" | "affiliate";
+export function workspaceFor(user: {
+  role: string;
+  emailVerified: boolean;
+  suspended: boolean;
+}): WorkspaceRole | null {
+  if (user.emailVerified !== true || typeof user.suspended !== "boolean")
+    return null;
+  if (user.role === "admin" && !user.suspended) return "admin";
+  if (user.role === "affiliate") return "affiliate";
+  return null;
+}
+export function AccessUnavailable() {
+  return (
+    <main className="account-panel">
+      <h1>Access unavailable</h1>
+      <p>This account does not have access to this workspace.</p>
+      <SignOutButton />
+    </main>
+  );
+}
+export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
+  const { data, error, isPending, refetch } = authClient.useSession();
+  if (error)
+    return (
+      <main className="account-panel">
+        <p role="alert">Your session could not be verified.</p>
+        <Button onClick={() => void refetch()}>Try again</Button>
+      </main>
+    );
+  if (isPending)
+    return (
+      <main className="account-panel" aria-busy="true">
+        Checking your session…
+      </main>
+    );
+  if (!data) return <Navigate to="/sign-in" replace />;
+  if (!data.user || workspaceFor(data.user) !== role)
+    return <AccessUnavailable />;
+  return <Outlet />;
+}

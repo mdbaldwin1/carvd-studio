@@ -25,12 +25,27 @@ describe("website analytics", () => {
       autocapture: false,
       disable_session_recording: true,
       capture_pageview: false,
+      capture_pageleave: false,
+      before_send: expect.any(Function),
       advanced_disable_flags: true,
       persistence: "localStorage",
       request_batching: true,
     });
   });
 
+  it("drops an SDK event emitted while leaving for a protected route", async () => {
+    vi.stubEnv("VITE_POSTHOG_KEY", "public-key");
+    vi.stubEnv("VITE_POSTHOG_HOST", "https://example.test");
+    const { initializeWebsiteAnalytics } = await import("./analytics");
+    initializeWebsiteAnalytics();
+    const beforeSend = posthog.init.mock.calls[0][1].before_send;
+    window.history.replaceState({}, "", "/admin");
+    try {
+      expect(beforeSend({ properties: {} })).toBeNull();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+  });
   it.each([
     ["", "https://us.i.posthog.com"],
     ["public-key", ""],

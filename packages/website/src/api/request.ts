@@ -1,0 +1,22 @@
+export class ApiError extends Error {
+  constructor(readonly status: number) {
+    super(`Request failed (${status})`);
+  }
+}
+
+export async function apiRequest<T>(
+  path: `/v1/${string}`,
+  options: RequestInit = {},
+): Promise<T> {
+  const response = await fetch(path, {
+    ...options,
+    credentials: "same-origin",
+    mode: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+  });
+  if (!response.ok) throw new ApiError(response.status);
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}

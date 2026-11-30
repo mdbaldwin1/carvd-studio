@@ -1,0 +1,204 @@
+import { useLayoutEffect, useState, type FormEvent } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Button } from "../../components/ui/button";
+import { Card } from "../../components/ui/card";
+import { authClient } from "../../auth/auth-client";
+import { AccessUnavailable, workspaceFor } from "../../auth/ProtectedRoute";
+
+type Mode = "signIn" | "forgot" | "reset" | "totp";
+const titles = {
+  signIn: "Sign in",
+  forgot: "Forgot password",
+  reset: "Reset password",
+  totp: "Verify your sign-in",
+};
+const actions = {
+  signIn: "Sign in",
+  forgot: "Send reset link",
+  reset: "Reset password",
+  totp: "Verify code",
+};
+
+export default function SignInPage() {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(search);
+  const [token, setToken] = useState(() => params.get("token"));
+  const [mode, setMode] = useState<Mode>(() =>
+    token ? "reset" : params.has("error") ? "forgot" : "signIn",
+  );
+  const [error, setError] = useState(
+    params.has("error")
+      ? "This reset link is invalid or has expired. Request another link."
+      : "",
+  );
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const session = authClient.useSession();
+  useLayoutEffect(() => {
+    // Better Auth redirects with a one-time token. Keep it only in this component.
+    if (search) navigate("/sign-in", { replace: true });
+  }, [search, navigate]);
+  function changeMode(next: Mode) {
+    setToken(null);
+    setMode(next);
+    setError("");
+    setMessage("");
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    setPending(true);
+    setError("");
+    setMessage("");
+    const fields = new FormData(event.currentTarget);
+    const field = (key: string) => String(fields.get(key) ?? "");
+    try {
+      switch (mode) {
+        case "forgot": {
+          const response = await authClient.requestPasswordReset({
+            email: field("email"),
+            redirectTo: window.location.origin + "/sign-in",
+          });
+          if (response.error) throw new Error();
+          setMessage(
+            "If an account exists for that email, you’ll receive a reset link.",
+          );
+          break;
+        }
+        case "reset": {
+          if (!token) throw new Error();
+          const response = await authClient.resetPassword({
+            token,
+            newPassword: field("password"),
+          });
+          if (response.error) throw new Error();
+          changeMode("signIn");
+          setMessage("Password updated. Sign in with your new password.");
+          break;
+        }
+        case "totp": {
+          const response = await authClient.twoFactor.verifyTotp({
+            code: field("code"),
+          });
+          if (response.error) throw new Error();
+          changeMode("signIn");
+          await session.refetch();
+          break;
+        }
+        case "signIn": {
+          const response = await authClient.signIn.email({
+            email: field("email"),
+            password: field("password"),
+          });
+          if (response.error) throw new Error();
+          if (
+            "twoFactorRedirect" in response.data &&
+            response.data.twoFactorRedirect
+          )
+            changeMode("totp");
+          else await session.refetch();
+          break;
+        }
+      }
+    } catch {
+      setError(
+        {
+          signIn:
+            "Sign-in failed. Check your email and password, then try again.",
+          forgot: "The reset request failed. Please try again.",
+          reset:
+            "The password could not be reset. You can request another reset link.",
+          totp: "Could not verify that code. Please try again.",
+        }[mode],
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+  if (mode === "signIn" && !session.error && session.data) {
+    const workspace = session.data.user && workspaceFor(session.data.user);
+    return workspace ? (
+      <Navigate to={"/" + workspace} replace />
+    ) : (
+      <AccessUnavailable />
+    );
+  }
+  return (
+    <main className="account-panel">
+      <title>{titles[mode]} | Carvd Studio</title>
+      <img
+        src="/branding/CarvdStudio-Horizontal-WHT.svg"
+        width="166"
+        height="42"
+        alt="Carvd Studio"
+      />
+      <Card className="account-card">
+        <h1>{titles[mode]}</h1>
+        <form key={mode} onSubmit={submit}>
+          {(mode === "signIn" || mode === "forgot") && (
+            <label>
+              Email
+              <input
+                autoComplete="username"
+                name="email"
+                type="email"
+                required
+              />
+            </label>
+          )}
+          {(mode === "signIn" || mode === "reset") && (
+            <label>
+              {mode === "reset" ? "New password" : "Password"}
+              <input
+                name="password"
+                type="password"
+                autoComplete={
+                  mode === "reset" ? "new-password" : "current-password"
+                }
+                minLength={mode === "reset" ? 8 : undefined}
+                required
+              />
+            </label>
+          )}
+          {mode === "totp" && (
+            <label>
+              Authenticator code
+              <input
+                autoComplete="one-time-code"
+                name="code"
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                required
+              />
+            </label>
+          )}
+          <Button disabled={pending} type="submit">
+            {actions[mode]}
+          </Button>
+        </form>
+        {message && <p role="status">{message}</p>}
+        {error && <p role="alert">{error}</p>}
+        {(mode === "signIn" || mode === "reset") && (
+          <Button
+            disabled={pending}
+            variant="link"
+            onClick={() => changeMode("forgot")}
+          >
+            Forgot password?
+          </Button>
+        )}
+        {mode !== "signIn" && (
+          <Button
+            disabled={pending}
+            variant="link"
+            onClick={() => changeMode("signIn")}
+          >
+            Back to sign in
+          </Button>
+        )}
+      </Card>
+    </main>
+  );
+}

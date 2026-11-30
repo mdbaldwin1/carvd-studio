@@ -4,11 +4,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PostHogPageviews } from "./PostHogPageviews";
 import { websiteAnalytics } from "./analytics";
 
-vi.mock("./analytics", () => ({ websiteAnalytics: { capture: vi.fn() } }));
+vi.mock("./analytics", () => ({
+  initializeWebsiteAnalytics: vi.fn(),
+  websiteAnalytics: { capture: vi.fn() },
+}));
 
 describe("PostHogPageviews", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("ignores a protected URL even when a public pageview effect was pending", async () => {
+    window.history.replaceState({}, "", "/sign-in?token=opaque");
+    render(
+      <MemoryRouter initialEntries={["/pricing"]}>
+        <PostHogPageviews />
+      </MemoryRouter>,
+    );
+    expect(websiteAnalytics.capture).not.toHaveBeenCalled();
   });
 
   it("captures a pageview for the route pathname and search", async () => {

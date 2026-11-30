@@ -1,0 +1,214 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { axe } from "vitest-axe";
+import { beforeEach, expect, it, vi } from "vitest";
+import App from "../App";
+
+const client = vi.hoisted(() => ({
+  useSession: vi.fn(),
+  signIn: { email: vi.fn() },
+  twoFactor: { verifyTotp: vi.fn() },
+  signOut: vi.fn(),
+  requestPasswordReset: vi.fn(),
+  resetPassword: vi.fn(),
+}));
+vi.mock("./auth-client", () => ({ authClient: client }));
+const providers = vi.hoisted(() => ({
+  init: vi.fn(),
+  capture: vi.fn(),
+  analytics: vi.fn(() => null),
+  speed: vi.fn(() => null),
+}));
+vi.mock("../analytics/analytics", () => ({
+  initializeWebsiteAnalytics: providers.init,
+  websiteAnalytics: { capture: providers.capture },
+}));
+vi.mock("@vercel/analytics/react", () => ({ Analytics: providers.analytics }));
+vi.mock("@vercel/speed-insights/react", () => ({
+  SpeedInsights: providers.speed,
+}));
+
+function open(path: string) {
+  window.history.replaceState({}, "", path);
+  return render(<App />);
+}
+function session(role: string, overrides = {}) {
+  return {
+    data: {
+      user: { role, emailVerified: true, suspended: false, ...overrides },
+    },
+    isPending: false,
+    error: null,
+  };
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  client.useSession.mockReturnValue({
+    data: null,
+    isPending: false,
+    error: null,
+    refetch: vi.fn(),
+  });
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+});
+it.each(["/sign-in", "/admin/deep", "/AFFILIATE/deep", "/%61dmin"])(
+  "keeps public providers out of direct %s",
+  async (path) => {
+    open(path);
+    await screen.findByRole("heading", { name: "Sign in" });
+    for (const provider of Object.values(providers))
+      expect(provider).not.toHaveBeenCalled();
+  },
+);
+it("keeps private content out of an instrumented document on a client transition", async () => {
+  open("/");
+  await waitFor(() => expect(providers.init).toHaveBeenCalled());
+  expect(providers.analytics).toHaveBeenCalled();
+  expect(providers.speed).toHaveBeenCalled();
+  const captures = providers.capture.mock.calls.length;
+  await act(async () => {
+    window.history.pushState({}, "", "/sign-in?token=test-reset");
+    window.dispatchEvent(new window.PopStateEvent("popstate"));
+  });
+  expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+  expect(providers.capture.mock.calls).toHaveLength(captures);
+});
+it.each(["admin", "affiliate"])(
+  "provides accessible %s workspace navigation and sign-out",
+  async (role) => {
+    client.useSession.mockReturnValue(session(role));
+    const { container } = open("/" + role);
+    const nav = await screen.findByRole("navigation", { name: /workspace/i });
+    expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("main")).toContainElement(
+      screen.getByRole("heading", { level: 1 }),
+    );
+    expect((await axe(container)).violations).toEqual([]);
+    client.signOut.mockResolvedValueOnce({ error: null });
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(client.signOut).toHaveBeenCalled());
+  },
+);
+it.each([
+  ["customer", {}],
+  ["affiliate", {}],
+  ["admin", { emailVerified: false }],
+  ["admin", { suspended: true }],
+  ["admin", { suspended: undefined }],
+])(
+  "denies an ineligible account access to the admin workspace",
+  async (role, overrides) => {
+    client.useSession.mockReturnValue(session(String(role), overrides));
+    open("/admin");
+    expect(
+      await screen.findByRole("heading", { name: "Access unavailable" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  },
+);
+it("keeps the workspace closed during an auth outage, including when stale session data exists", async () => {
+  client.useSession.mockReturnValue({
+    ...session("admin"),
+    error: { status: 503 },
+    refetch: vi.fn(),
+  });
+  open("/admin");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/session/i);
+  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+});
+it("offers a neutral forgot-password confirmation", async () => {
+  client.requestPasswordReset.mockResolvedValue({ error: null });
+  open("/sign-in");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Forgot password?" }),
+  );
+  fireEvent.change(screen.getByLabelText("Email"), {
+    target: { value: "someone@example.test" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(/if.*account/i);
+  expect(client.requestPasswordReset).toHaveBeenCalledWith({
+    email: "someone@example.test",
+    redirectTo: window.location.origin + "/sign-in",
+  });
+});
+it("exchanges the emailed reset token from memory after removing it from browser history", async () => {
+  client.resetPassword.mockResolvedValue({ error: null });
+  open("/sign-in?token=test-reset");
+  fireEvent.change(await screen.findByLabelText("New password"), {
+    target: { value: "new-password" },
+  });
+  expect(window.location.search).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
+  await waitFor(() =>
+    expect(client.resetPassword).toHaveBeenCalledWith({
+      token: "test-reset",
+      newPassword: "new-password",
+    }),
+  );
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(
+    JSON.stringify([window.localStorage, window.sessionStorage]),
+  ).not.toContain("test-reset");
+});
+it("recovers an expired emailed reset link", async () => {
+  open("/sign-in?error=INVALID_TOKEN");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/expired/i);
+  expect(screen.getByRole("button", { name: "Send reset link" })).toBeVisible();
+});
+it("completes an authenticator challenge before showing the role's workspace", async () => {
+  client.signIn.email.mockResolvedValue({
+    data: { twoFactorRedirect: true },
+    error: null,
+  });
+  client.twoFactor.verifyTotp.mockImplementation(async () => {
+    client.useSession.mockReturnValue(session("admin"));
+    return { error: null };
+  });
+  open("/sign-in");
+  fireEvent.change(await screen.findByLabelText("Email"), {
+    target: { value: "staff@example.test" },
+  });
+  fireEvent.change(screen.getByLabelText("Password"), {
+    target: { value: "test-password" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  fireEvent.change(await screen.findByLabelText("Authenticator code"), {
+    target: { value: "123456" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Verify code" }));
+  expect(
+    await screen.findByRole("navigation", { name: /workspace/i }),
+  ).toBeVisible();
+  expect(client.twoFactor.verifyTotp).toHaveBeenCalledWith({ code: "123456" });
+});
+it("shows server-reported customer, license and device counts on the admin overview", async () => {
+  client.useSession.mockReturnValue(session("admin"));
+  const response = { customers: 11, activeLicenses: 12, activeDevices: 13 };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(response));
+  open("/admin");
+  const counts = await screen.findByRole("definition", {
+    name: "Active licenses",
+  });
+  expect(counts).toHaveTextContent("12");
+  expect(
+    screen.getByRole("definition", { name: "Customers" }),
+  ).toHaveTextContent("11");
+  expect(
+    screen.getByRole("definition", { name: "Active devices" }),
+  ).toHaveTextContent("13");
+});
+it("preserves access to the suspended affiliate's own workspace with a visible status", async () => {
+  client.useSession.mockReturnValue(session("affiliate", { suspended: true }));
+  open("/affiliate");
+  expect(await screen.findByText(/membership is suspended/i)).toBeVisible();
+});
