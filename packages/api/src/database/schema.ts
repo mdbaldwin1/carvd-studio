@@ -144,6 +144,8 @@ export const licenses = pgTable(
       mode: "string",
       precision: 6,
     }),
+    adminRevokedAt: time("admin_revoked_at"),
+    adminActivationLimit: integer("admin_activation_limit"),
     replacedByLicenseId: uuid("replaced_by_license_id")
       .unique()
       .references((): AnyPgColumn => licenses.id),
@@ -158,6 +160,10 @@ export const licenses = pgTable(
     check(
       "license_replaced_status",
       sql`${t.replacedByLicenseId} is null or (${t.replacedByLicenseId} <> ${t.id} and ${t.status} = 'revoked')`,
+    ),
+    check(
+      "license_admin_overrides",
+      sql`(${t.adminRevokedAt} is null or ${t.status} = 'revoked') and (${t.adminActivationLimit} is null or ${t.adminActivationLimit} = ${t.activationLimit})`,
     ),
     check("license_activation_limit", sql`${t.activationLimit} > 0`),
   ],
@@ -277,6 +283,15 @@ export const adminAuditEvents = pgTable(
       and ${t.metadata} = jsonb_build_object('licenseId', ${t.resultId}, 'activationLimit', ${t.metadata}->'activationLimit'))
     or (${t.action} = 'license.replace' and ${t.targetType} = 'license'
       and ${t.metadata} = jsonb_build_object('successorLicenseId', ${t.resultId}, 'offlineCertificatesRemainValid', true))
+    or (${t.action} = 'license.limit' and ${t.targetType} = 'license' and ${t.resultId} = ${t.targetId}
+      and jsonb_typeof(${t.metadata}->'activationLimit') = 'number'
+      and (${t.metadata}->>'activationLimit') ~ '^[1-9][0-9]{0,9}$'
+      and ${t.metadata} = jsonb_build_object('activationLimit', ${t.metadata}->'activationLimit'))
+    or (${t.action} in ('license.reveal','license.revoke') and ${t.targetType} = 'license' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} = 'customer.reveal-email' and ${t.targetType} = 'customer' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} = 'device.deactivate' and ${t.targetType} = 'device' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} = 'affiliate.invite' and ${t.targetType} = 'affiliate_invitation' and ${t.resultId} = ${t.targetId} and ${t.metadata} = '{}'::jsonb)
+    or (${t.action} = 'license.resend' and ${t.targetType} = 'license' and ${t.metadata} = '{}'::jsonb)
   ) is true`,
     ),
   ],

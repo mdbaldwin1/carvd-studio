@@ -1,4 +1,9 @@
-import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import {
+  ConflictException,
+  NotFoundException,
+  Inject,
+  Injectable,
+} from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -15,7 +20,7 @@ import {
   type DatabaseAccess,
 } from "./database.provider";
 import { RecoveryRepository } from "./recovery.repository";
-import { adminAuditEvents, entitlements, licenses } from "./schema";
+import { adminAuditEvents, customers, entitlements, licenses } from "./schema";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type LicenseOwner = Pick<
@@ -91,6 +96,12 @@ export class AdminRepository {
     const licenseId = await this.withAudit(
       { ...input, action: "license.issue", targetId: customerId },
       async (tx) => {
+        const [owner] = await tx
+          .select({ id: customers.id })
+          .from(customers)
+          .where(eq(customers.id, customerId))
+          .for("key share");
+        if (!owner) throw new NotFoundException();
         const [grant] = await tx
           .insert(entitlements)
           .values({

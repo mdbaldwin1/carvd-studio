@@ -7,8 +7,17 @@ export interface AdminCommandContext {
   idempotencyKey: string;
 }
 export type AuditCommand = AdminCommandContext & { targetId: string } & (
-    | { action: "license.issue"; activationLimit: number }
-    | { action: "license.replace" }
+    | { action: "license.issue" | "license.limit"; activationLimit: number }
+    | {
+        action:
+          | "license.replace"
+          | "license.reveal"
+          | "license.revoke"
+          | "device.deactivate"
+          | "customer.reveal-email"
+          | "license.resend";
+      }
+    | { action: "affiliate.invite"; emailHmac: string }
   );
 
 const digest = (value: string) =>
@@ -43,6 +52,7 @@ export class AuditService {
     };
     switch (command.action) {
       case "license.issue":
+      case "license.limit":
         if (
           !Number.isInteger(command.activationLimit) ||
           command.activationLimit < 1 ||
@@ -51,9 +61,35 @@ export class AuditService {
           throw new BadRequestException("invalid_admin_command");
         return {
           ...common,
-          targetType: "customer" as const,
+          targetType:
+            command.action === "license.issue"
+              ? ("customer" as const)
+              : ("license" as const),
           payloadHash: digest(JSON.stringify([command.activationLimit])),
         };
+      case "affiliate.invite":
+        if (!/^[a-f0-9]{64}$/.test(command.emailHmac))
+          throw new BadRequestException("invalid_admin_command");
+        return {
+          ...common,
+          targetType: "affiliate_invitation" as const,
+          payloadHash: digest(command.emailHmac),
+        };
+      case "device.deactivate":
+        return {
+          ...common,
+          targetType: "device" as const,
+          payloadHash: digest("[]"),
+        };
+      case "customer.reveal-email":
+        return {
+          ...common,
+          targetType: "customer" as const,
+          payloadHash: digest("[]"),
+        };
+      case "license.reveal":
+      case "license.revoke":
+      case "license.resend":
       case "license.replace":
         return {
           ...common,
@@ -65,10 +101,23 @@ export class AuditService {
     }
   }
 
-  metadata(command: AuditCommand, licenseId: string) {
-    if (!uuid(licenseId)) throw new Error("invalid_audit_result");
-    return command.action === "license.issue"
-      ? { licenseId, activationLimit: command.activationLimit }
-      : { successorLicenseId: licenseId, offlineCertificatesRemainValid: true };
+  metadata(command: AuditCommand, resultId: string) {
+    if (!uuid(resultId)) throw new Error("invalid_audit_result");
+    switch (command.action) {
+      case "license.issue":
+        return {
+          licenseId: resultId,
+          activationLimit: command.activationLimit,
+        };
+      case "license.replace":
+        return {
+          successorLicenseId: resultId,
+          offlineCertificatesRemainValid: true,
+        };
+      case "license.limit":
+        return { activationLimit: command.activationLimit };
+      default:
+        return {};
+    }
   }
 }

@@ -15,5 +15,6 @@ export function requestIdMiddleware(
   // Set these before parsing, so rejected bodies also receive the same protections.
   res.setHeader("X-Request-ID", id);
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
   next();
 }

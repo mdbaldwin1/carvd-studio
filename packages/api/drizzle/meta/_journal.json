@@ -50,6 +50,13 @@
       "when": 1796066336748,
       "tag": "0006_better_auth_and_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796067924669,
+      "tag": "0007_support_administration",
+      "breakpoints": true
     }
   ]
 }

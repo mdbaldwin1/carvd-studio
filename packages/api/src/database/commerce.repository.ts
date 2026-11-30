@@ -526,9 +526,12 @@ export class CommerceRepository {
         entitlementId: grant.id,
         keyHmac,
         keyLastFour: normalizeLicenseKey(row.key).slice(-4),
-        activationLimit: row.activationLimit,
+        activationLimit:
+          existingSource?.adminActivationLimit ?? row.activationLimit,
         status:
-          purchase.status === "paid" && !existingSource?.replacedByLicenseId
+          purchase.status === "paid" &&
+          !existingSource?.replacedByLicenseId &&
+          !existingSource?.adminRevokedAt
             ? row.status
             : ("revoked" as const),
         source: manifest.provider,

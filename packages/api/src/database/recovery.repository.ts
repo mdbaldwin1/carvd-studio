@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { createHmac } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
 import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
 import {
@@ -141,6 +141,34 @@ export class RecoveryRepository {
       cursor = page.rows[page.rows.length - 1]!.id;
     }
     return { missing, mismatched, backfills, writes };
+  }
+
+  /** Read an authenticated envelope in the audit transaction; decrypt only after its receipt commits. */
+  async prepareReveal(tx: Transaction, kind: Kind, id: string) {
+    const { parent, hash, secret, foreignKey } = bindings[kind];
+    const [row] = await tx
+      .select({
+        id: parent.id,
+        hash,
+        keyVersion: secret.keyVersion,
+        nonce: secret.nonce,
+        authTag: secret.authTag,
+        ciphertext: secret.ciphertext,
+      })
+      .from(parent)
+      .innerJoin(secret, eq(foreignKey, parent.id))
+      .where(eq(parent.id, id));
+    if (!row) return undefined;
+    return () => {
+      const value = this.encryption.decrypt(contextFor(kind, row.id), row);
+      const fingerprint =
+        kind === "license" ? licenseKeyHmac : customerEmailHmac;
+      if (
+        fingerprint(value, this.configuration.licenseKeyHmacPepper) !== row.hash
+      )
+        throw new FieldAuthenticationError();
+      return value;
+    };
   }
 
   async store(

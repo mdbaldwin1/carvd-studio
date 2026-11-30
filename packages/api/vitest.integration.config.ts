@@ -8,6 +8,8 @@ module.exports = {
     environment: "node",
     fileParallelism: false,
     include: [
+      "src/admin/admin.e2e-spec.ts",
+      "src/affiliates/affiliates.e2e-spec.ts",
       "src/auth/auth.e2e-spec.ts",
       "src/auth/bootstrap-admin.spec.ts",
       "src/database/*.integration-spec.ts",
