@@ -7,6 +7,7 @@ export type EntitlementRecord = Pick<
 >;
 export interface ActivationMutation {
   keyHmac: string;
+  generatedKeyHmac?: string;
   deviceIdHash: string;
   deviceName: string;
   legacyInstanceId?: string;
@@ -14,7 +15,7 @@ export interface ActivationMutation {
 }
 export type DeactivationMutation = Pick<
   ActivationMutation,
-  "keyHmac" | "deviceIdHash" | "at"
+  "keyHmac" | "generatedKeyHmac" | "deviceIdHash" | "at"
 > &
   Pick<ActivationMutation, "legacyInstanceId">;
 export interface ActivationMutationResult {

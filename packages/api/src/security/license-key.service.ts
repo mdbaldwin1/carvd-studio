@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { isGeneratedLicenseKey } from "../licensing/license-key-generator";
 import { createHmac } from "node:crypto";
 import { Configuration } from "../config/configuration";
 import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
@@ -24,6 +25,17 @@ export class LicenseKeyService {
   constructor(
     @Inject(Configuration) private readonly configuration: Configuration,
   ) {}
+
+  lookup(key: string): { keyHmac: string; generatedKeyHmac?: string } {
+    const exact = normalizeLicenseKey(key);
+    const keyHmac = this.licenseKeyHmac(exact);
+    if (exact === exact.toUpperCase() || !isGeneratedLicenseKey(exact))
+      return { keyHmac };
+    return {
+      keyHmac,
+      generatedKeyHmac: this.licenseKeyHmac(exact.toUpperCase()),
+    };
+  }
 
   licenseKeyHmac(key: string): string {
     return licenseKeyHmac(key, this.configuration.licenseKeyHmacPepper);

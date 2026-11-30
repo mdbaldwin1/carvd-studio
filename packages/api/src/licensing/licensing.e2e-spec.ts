@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { AdminRepository } from "../database/admin.repository";
+import { LicenseKeyGenerator } from "./license-key-generator";
+import { customers } from "../database/schema";
 import type { INestApplication } from "@nestjs/common";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -78,6 +82,60 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         /Test-Key|customer|synthetic|991e3058/,
       );
     };
+
+    it("accepts mixed-case Carvd keys on all three routes while imported keys with identical syntax keep their historical HMAC", async () => {
+      const generator = new LicenseKeyGenerator();
+      const generated = generator.generate();
+      const imported = generator.generate();
+      await context.reset();
+      const source = manifest(imported.toLowerCase());
+      await context.commerce.applyLegacyManifest(source, "apply");
+      const legacy = (
+        await context.db.execute(sql`select key_hmac from licenses`)
+      ).rows[0]!;
+      expect(
+        legacy.key_hmac ===
+          createHmac("sha256", "synthetic-key-pepper")
+            .update(imported.toLowerCase())
+            .digest("hex"),
+      ).toBe(true);
+      await post("activate", { ...input, licenseKey: imported }).expect(400);
+      await post("activate", {
+        ...input,
+        licenseKey: imported.toLowerCase(),
+      }).expect(200);
+      const [buyer] = await context.db.select().from(customers);
+      const spy = vi
+        .spyOn(app.get(LicenseKeyGenerator), "generate")
+        .mockReturnValueOnce(generated);
+      try {
+        const { licenseId } = await app.get(AdminRepository).issueLicense({
+          customerId: buyer!.id,
+          actorId: randomUUID(),
+          requestId: randomUUID(),
+          idempotencyKey: randomUUID(),
+          activationLimit: 1,
+        });
+        const activated = await post("activate", {
+          ...input,
+          licenseKey: generated.toLowerCase(),
+        }).expect(200);
+        expect(activated.body.licenseId).toBe(licenseId);
+        await post("validate", {
+          ...identity,
+          licenseKey: generated.toLowerCase(),
+        }).expect(200);
+        await post("deactivate", {
+          ...identity,
+          licenseKey: generated.toLowerCase(),
+        }).expect(200);
+        await post("validate", { ...identity, licenseKey: generated }).expect(
+          404,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    });
 
     it("activates, retries, validates, deactivates, and releases the slot using only hashes", async () => {
       const activated = await post("activate", {

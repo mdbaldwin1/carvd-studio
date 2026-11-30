@@ -1,7 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
-import { DRIZZLE_DATABASE, type DatabaseAccess } from "./database.provider";
+import {
+  DRIZZLE_DATABASE,
+  type Database,
+  type DatabaseAccess,
+} from "./database.provider";
 import {
   activations,
   entitlements,
@@ -18,6 +22,28 @@ import {
   type LicenseRecord,
 } from "./contracts";
 
+type LicenseReader = Pick<Database, "select">;
+
+// Imported keys always retain byte-exact priority. Only native keys accept a case-folded alias.
+function lookup(db: LicenseReader, exact: string, generated?: string) {
+  const exactMatch = eq(licenses.keyHmac, exact);
+  const query = db
+    .select()
+    .from(licenses)
+    .where(
+      generated
+        ? or(
+            exactMatch,
+            and(
+              eq(licenses.keyFormatVersion, 1),
+              eq(licenses.keyHmac, generated),
+            ),
+          )
+        : exactMatch,
+    );
+  return query.orderBy(desc(exactMatch)).limit(1);
+}
+
 @Injectable()
 export class LicenseRepository implements EntitlementReader {
   constructor(
@@ -25,15 +51,10 @@ export class LicenseRepository implements EntitlementReader {
   ) {}
   async findLicenseForValidation(
     keyHmac: string,
+    generatedKeyHmac?: string,
   ): Promise<LicenseRecord | null> {
     return (
-      (
-        await this.access
-          .get()
-          .select()
-          .from(licenses)
-          .where(eq(licenses.keyHmac, keyHmac))
-      )[0] ?? null
+      (await lookup(this.access.get(), keyHmac, generatedKeyHmac))[0] ?? null
     );
   }
   async listEntitlements(
@@ -74,11 +95,7 @@ export class LicenseRepository implements EntitlementReader {
     return this.access.get().transaction(async (tx) => {
       // Every slot mutation locks the same license row before observing activations.
       const license = (
-        await tx
-          .select()
-          .from(licenses)
-          .where(eq(licenses.keyHmac, input.keyHmac))
-          .for("update")
+        await lookup(tx, input.keyHmac, input.generatedKeyHmac).for("update")
       )[0];
       if (!license) throw new LicenseSecurityError("invalid_license");
       if (license.status !== "active")
@@ -185,11 +202,7 @@ export class LicenseRepository implements EntitlementReader {
   async deactivateInstallation(input: DeactivationMutation): Promise<boolean> {
     return this.access.get().transaction(async (tx) => {
       const license = (
-        await tx
-          .select()
-          .from(licenses)
-          .where(eq(licenses.keyHmac, input.keyHmac))
-          .for("update")
+        await lookup(tx, input.keyHmac, input.generatedKeyHmac).for("update")
       )[0];
       if (!license) return false;
       const matching = await tx

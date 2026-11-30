@@ -27,7 +27,7 @@ export class LicensingService {
 
   private identity(request: ValidateLicenseRequest) {
     return {
-      keyHmac: this.keys.licenseKeyHmac(request.licenseKey),
+      ...this.keys.lookup(request.licenseKey),
       deviceIdHash: createHmac("sha256", this.configuration.deviceIdHmacPepper)
         .update(request.installationId.toLowerCase(), "utf8")
         .digest("hex"),
@@ -71,6 +71,7 @@ export class LicensingService {
     const identity = this.identity(request);
     const license = await this.repository.findLicenseForValidation(
       identity.keyHmac,
+      identity.generatedKeyHmac,
     );
     if (!license) throw new LicenseSecurityError("invalid_license");
     if (license.status !== "active")

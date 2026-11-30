@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   check,
+  jsonb,
   index,
   integer,
   pgEnum,
@@ -123,6 +125,7 @@ export const licenses = pgTable(
       .notNull()
       .references(() => entitlements.id),
     keyHmac: text("key_hmac").notNull().unique(),
+    keyFormatVersion: integer("key_format_version"),
     keyLastFour: text("key_last_four").notNull(),
     activationLimit: integer("activation_limit").notNull(),
     status: licenseStatus("status").notNull(),
@@ -139,6 +142,9 @@ export const licenses = pgTable(
       mode: "string",
       precision: 6,
     }),
+    replacedByLicenseId: uuid("replaced_by_license_id")
+      .unique()
+      .references((): AnyPgColumn => licenses.id),
     migrationReplacementUsedAt: time("migration_replacement_used_at"),
     createdAt: time("created_at").notNull().defaultNow(),
     updatedAt: time("updated_at").notNull().defaultNow(),
@@ -147,6 +153,10 @@ export const licenses = pgTable(
     unique("license_source_id").on(t.source, t.sourceLicenseId),
     check("license_key_hmac", sql`${t.keyHmac} ~ '^[a-f0-9]{64}$'`),
     check("license_key_suffix", sql`length(${t.keyLastFour}) <= 4`),
+    check(
+      "license_replaced_status",
+      sql`${t.replacedByLicenseId} is null or (${t.replacedByLicenseId} <> ${t.id} and ${t.status} = 'revoked')`,
+    ),
     check("license_activation_limit", sql`${t.activationLimit} > 0`),
   ],
 );
@@ -227,3 +237,45 @@ export const licenseSecrets = pgTable("license_secrets", {
     .references(() => licenses.id, { onDelete: "cascade" }),
   ...encryptedColumns(),
 });
+
+// A committed audit event is also the receipt for its scoped idempotency key.
+export const adminAuditEvents = pgTable(
+  "admin_audit_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: text("actor_id").notNull(),
+    action: text("action").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    requestId: text("request_id").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    idempotencyHash: text("idempotency_hash").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    resultId: uuid("result_id").notNull(),
+    metadata: jsonb("metadata").notNull(),
+  },
+  (t) => [
+    unique("admin_audit_idempotency").on(
+      t.actorId,
+      t.action,
+      t.targetType,
+      t.targetId,
+      t.idempotencyHash,
+    ),
+    check(
+      "admin_audit_hashes",
+      sql`${t.idempotencyHash} ~ '^[a-f0-9]{64}$' and ${t.payloadHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "admin_audit_metadata",
+      sql`(
+    (${t.action} = 'license.issue' and ${t.targetType} = 'customer'
+      and jsonb_typeof(${t.metadata}->'activationLimit') = 'number'
+      and (${t.metadata}->>'activationLimit') ~ '^[1-9][0-9]{0,9}$'
+      and ${t.metadata} = jsonb_build_object('licenseId', ${t.resultId}, 'activationLimit', ${t.metadata}->'activationLimit'))
+    or (${t.action} = 'license.replace' and ${t.targetType} = 'license'
+      and ${t.metadata} = jsonb_build_object('successorLicenseId', ${t.resultId}, 'offlineCertificatesRemainValid', true))
+  ) is true`,
+    ),
+  ],
+);

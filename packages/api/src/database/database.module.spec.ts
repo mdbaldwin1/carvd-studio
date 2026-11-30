@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../main";
 import { Configuration } from "../config/configuration";
 import { DatabaseModule } from "./database.module";
+import { AdminRepository } from "./admin.repository";
 import { CommerceRepository } from "./commerce.repository";
 import { LicenseRepository } from "./license.repository";
 import { DRIZZLE_DATABASE, LazyNeonDatabase } from "./database.provider";
@@ -15,6 +16,7 @@ describe("database boundary", () => {
     delete process.env.DATABASE_URL;
     const app = await createApp();
     try {
+      expect(app.get(AdminRepository)).toBeInstanceOf(AdminRepository);
       expect(app.get(CommerceRepository)).toBeInstanceOf(CommerceRepository);
       expect(app.get(LicenseRepository)).toBeInstanceOf(LicenseRepository);
       expect(app.get(EntitlementsService)).toBeInstanceOf(EntitlementsService);
