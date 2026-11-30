@@ -1,7 +1,4 @@
-import { useEffect } from "react";
-import { clearAttempt } from "../api/checkout";
 export default function CheckoutCancelPage() {
-  useEffect(() => clearAttempt(), []);
   return (
     <main className="account-panel">
       <h1>Checkout canceled</h1>

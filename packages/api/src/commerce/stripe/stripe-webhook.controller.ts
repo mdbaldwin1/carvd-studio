@@ -2,6 +2,7 @@ import { trustedClientAddress } from "../../common/client-address";
 import {
   BadRequestException,
   Get,
+  Logger,
   Body,
   Controller,
   Headers,
@@ -23,6 +24,7 @@ class CheckoutDto {
 }
 @Controller()
 export class StripeWebhookController {
+  private readonly logger = new Logger(StripeWebhookController.name);
   constructor(@Inject(StripeService) private readonly stripe: StripeService) {}
   @Post("checkout/sessions")
   checkout(
@@ -35,18 +37,21 @@ export class StripeWebhookController {
       .map((pair) => pair.trim())
       .filter((pair) => pair.startsWith("carvd_referral="))
       .map((pair) => pair.slice("carvd_referral=".length));
-    const cookie = cookies[0];
+    let cookie = cookies[0];
     if (
       cookies.length > 1 ||
-      (cookie !== undefined &&
-        (!/^[A-Za-z0-9._~-]{1,512}$/.test(cookie) ||
-          (body.referralToken && cookie !== body.referralToken)))
-    )
+      (cookie !== undefined && !/^[A-Za-z0-9._~-]{1,512}$/.test(cookie))
+    ) {
+      this.logger.warn("Checkout ignored an unusable referral cookie.");
+      cookie = undefined;
+    }
+    if (cookie && body.referralToken && cookie !== body.referralToken)
       throw new BadRequestException();
     return this.stripe.checkout(
       key,
       cookie ?? body.referralToken,
       trustedClientAddress(req) ?? "unknown",
+      cookies.length > 0 && body.referralToken === undefined,
     );
   }
   @Get("checkout/status")

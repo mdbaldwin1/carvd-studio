@@ -20,3 +20,60 @@ it("keeps a settled checkout readable on reload while starting a new purchase wi
   await expect(startCheckout()).rejects.toThrow();
   expect(fetcher.mock.calls[2]?.[1].headers["Idempotency-Key"]).not.toBe(first);
 });
+it.each(["observe", null])(
+  "preserves the original attempt on a checkout conflict (%s)",
+  async (action) => {
+    const headers: Record<string, string> = {};
+    if (action) headers["Carvd-Checkout-Action"] = action;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 409, headers }));
+    vi.stubGlobal("fetch", fetcher);
+    await startCheckout();
+    expect(currentAttempt()).toBe(
+      fetcher.mock.calls[0]![1].headers["Idempotency-Key"],
+    );
+  },
+);
+it("allows another attempt only after a safe restart response", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 409,
+        headers: { "Carvd-Checkout-Action": "restart" },
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetcher);
+  await expect(startCheckout()).rejects.toThrow();
+  await expect(startCheckout()).rejects.toThrow();
+  expect(fetcher.mock.calls[1]![1].headers["Idempotency-Key"]).not.toBe(
+    fetcher.mock.calls[0]![1].headers["Idempotency-Key"],
+  );
+});
+
+it("ignores a delayed response for a superseded attempt", async () => {
+  let release!: (res: Response) => void;
+  const deferred = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const restart = () =>
+    new Response(null, {
+      status: 409,
+      headers: { "Carvd-Checkout-Action": "restart" },
+    });
+  const fetcher = vi
+    .fn()
+    .mockReturnValueOnce(deferred)
+    .mockResolvedValueOnce(restart())
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetcher);
+  const first = startCheckout().catch(() => {});
+  await expect(startCheckout()).rejects.toThrow();
+  await expect(startCheckout()).rejects.toThrow();
+  const replacement = currentAttempt()!;
+  release(restart());
+  await first;
+  expect(currentAttempt()).toBe(replacement);
+});

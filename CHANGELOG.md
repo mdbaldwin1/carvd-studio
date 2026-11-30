@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Stripe checkout can now open in the same tab and show payment progress on return. License emails are queued with each purchase, retry after a delivery interruption, and can be resent by support.
+- Stripe checkout can now open in the same tab, show payment progress on return, and resume a pending payment if the return page is interrupted. License emails are queued with each purchase, retry after a delivery interruption, and can be resent by support.
 
 - The licensing API supports Stripe-hosted Checkout for a perpetual desktop license. Verified payments issue one recoverable license, partial refunds preserve access, and full refunds and disputes update access. Failed refunds and late dispute wins restore eligible access.
 

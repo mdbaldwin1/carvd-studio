@@ -3,7 +3,9 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
+import { Configuration } from "../config/configuration";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { DeliveryMail, Undeliverable } from "./delivery-mail";
@@ -29,6 +31,7 @@ export class DeliveryService {
     @Inject(DRIZZLE_DATABASE) private readonly access: DatabaseAccess,
     @Inject(RecoveryRepository) private readonly recovery: RecoveryRepository,
     @Inject(DeliveryMail) private readonly mail: DeliveryMail,
+    @Inject(Configuration) private readonly config: Configuration,
   ) {}
   async enqueueResend(tx: DatabaseTransaction, licenseId: string) {
     const [owner] = await tx
@@ -45,6 +48,12 @@ export class DeliveryService {
     return row!.id;
   }
   async run() {
+    try {
+      void this.config.fieldEncryption;
+      void this.config.licenseKeyHmacPepper;
+    } catch {
+      throw new ServiceUnavailableException();
+    }
     const send = this.mail.prepare();
     const batch = await this.access.get().execute<Claim>(sql`
       with due as (select id, attempts=8 as exhausted from delivery_outbox

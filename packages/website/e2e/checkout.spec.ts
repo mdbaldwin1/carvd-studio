@@ -73,3 +73,46 @@ test("returns from hosted Stripe in the same tab and observes webhook progress p
     expect(violations).toEqual([]);
   }
 });
+test("recovers a lost return page without offering a second payable checkout", async ({
+  page,
+}) => {
+  const attempts = new Set<string>(),
+    hosted = "https://checkout.stripe.com/c/pay/interrupted";
+  await page.route("**/v1/checkout/sessions", async (route) => {
+    const key = route.request().headers()["idempotency-key"]!;
+    if (attempts.has(key))
+      return route.fulfill({
+        status: 409,
+        headers: { "Carvd-Checkout-Action": "observe" },
+        json: {},
+      });
+    attempts.add(key);
+    await route.fulfill({ json: { url: hosted } });
+  });
+  await page.route(hosted, (route) =>
+    route.fulfill({ body: "Hosted checkout fixture" }),
+  );
+  await page.route("**/v1/checkout/status", (route) => {
+    expect(attempts.has(route.request().headers()["idempotency-key"]!)).toBe(
+      true,
+    );
+    return route.fulfill({ json: { status: "fulfilled" } });
+  });
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/pricing");
+    await page
+      .getByRole("button", { name: /buy license/i })
+      .first()
+      .click();
+    if (i === 0) {
+      await expect(page).toHaveURL(hosted);
+      await page.goto("/checkout/cancel");
+      await expect(
+        page.getByRole("heading", { name: "Checkout canceled" }),
+      ).toBeVisible();
+    }
+  }
+  await expect(page).toHaveURL(/\/checkout\/success$/);
+  await expect(page.getByRole("status")).toContainText("Check your email");
+  expect(attempts.size).toBe(1);
+});

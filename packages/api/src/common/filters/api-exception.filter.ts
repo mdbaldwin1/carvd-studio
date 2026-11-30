@@ -5,6 +5,7 @@ import {
   type ExceptionFilter,
 } from "@nestjs/common";
 import type { Response } from "express";
+import { CheckoutConflict } from "../../commerce/stripe/checkout-conflict";
 import { RecentAdminAuthRequired } from "../../auth/recent-auth.guard";
 import {
   LicenseSecurityError,
@@ -37,6 +38,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
       status = statusByCode[code];
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
+      if (exception instanceof CheckoutConflict)
+        response.setHeader("Carvd-Checkout-Action", exception.action);
       if (exception instanceof RecentAdminAuthRequired)
         response.setHeader("Carvd-Auth-Challenge", "recent-totp");
       code = status >= 500 ? "internal_error" : "invalid_request";

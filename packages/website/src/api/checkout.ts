@@ -10,13 +10,6 @@ export function currentAttempt() {
     return null;
   }
 }
-export function clearAttempt() {
-  try {
-    window.sessionStorage.removeItem(storageKey);
-  } catch {
-    /* Storage may be disabled. */
-  }
-}
 export async function startCheckout() {
   const previous = window.sessionStorage.getItem(storageKey);
   const key =
@@ -31,7 +24,15 @@ export async function startCheckout() {
     body: JSON.stringify({ offering: "desktop-v1-perpetual" }),
     signal: window.AbortSignal.timeout(15000),
   });
-  if (response.status === 409) clearAttempt();
+  if (window.sessionStorage.getItem(storageKey) !== key) return;
+  if (response.status === 409) {
+    if (response.headers.get("Carvd-Checkout-Action") === "restart") {
+      window.sessionStorage.removeItem(storageKey);
+      throw new Error("checkout_expired");
+    }
+    window.location.assign("/checkout/success");
+    return;
+  }
   if (!response.ok) throw new Error("checkout_unavailable");
   const { url } = await response.json();
   const hosted = new URL(url);

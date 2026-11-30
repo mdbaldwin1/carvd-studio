@@ -73,6 +73,7 @@ export class StripeRepository {
     token: string | undefined,
     address: string,
     mapping: Configuration["stripeOffering"],
+    ambientReferral = false,
   ) {
     const idempotencyHash = digest(key.toLowerCase());
     const requestHash = digest(
@@ -102,7 +103,10 @@ export class StripeRepository {
         .from(intents)
         .where(eq(intents.idempotencyHash, idempotencyHash));
       if (prior) {
-        if (prior.requestHash !== requestHash) throw new ConflictException();
+        // An ambient cookie may change while the buyer is at Stripe. A retry
+        // keeps the original attribution; explicit request inputs must still match.
+        if (!ambientReferral && prior.requestHash !== requestHash)
+          throw new ConflictException();
         if (prior.offerUnitAmount !== null && prior.offerCurrency !== null)
           return prior;
         // Intents created before 0010 have no amount snapshot. Backfill only from

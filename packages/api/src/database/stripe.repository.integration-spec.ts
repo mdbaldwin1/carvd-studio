@@ -1,4 +1,5 @@
 import { randomUUID, createHmac } from "node:crypto";
+import { Logger } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 import request from "supertest";
 import {
@@ -198,7 +199,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       checkoutRequest = p;
       stripeKey = k;
       session.metadata = p.metadata as Stripe.Metadata;
-      return session;
+      return {
+        ...session,
+        status: "open",
+        payment_status: "unpaid",
+        payment_intent: null,
+      };
     });
     vi.spyOn(client, "readSession").mockImplementation(async () => session);
     vi.spyOn(client, "sessionForPayment").mockImplementation(
@@ -376,16 +382,132 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       .set("Cookie", "carvd_referral=opaqueCookieValue")
       .expect(201);
     expect(JSON.stringify(checkoutRequest)).not.toContain("opaqueCookieValue");
+    session.status = "open";
+    session.payment_status = "unpaid";
     await checkout(attempt, "opaqueCookieValue").expect(201);
     await checkout(attempt, "different")
       .set("Cookie", "carvd_referral=opaqueCookieValue")
       .expect(400);
   });
+  it.each(["complete", "expired"] as const)(
+    "distinguishes %s sessions before a second checkout can charge",
+    async (status) => {
+      const attempt = key();
+      await checkout(attempt).expect(201);
+      session.status = status;
+      session.url = null;
+      session.payment_status = "unpaid";
+      session.payment_intent = null;
+      await ctx.db.execute(
+        sql`update stripe_purchase_intents set created_at=now()-interval '25 hours'`,
+      );
+      const result = await checkout(attempt).expect(409);
+      expect(result.headers["carvd-checkout-action"]).toBe(
+        status === "expired" ? "restart" : "observe",
+      );
+      expect((await observe(attempt)).body).toEqual({ status: "pending" });
+      expect(
+        (await ctx.db.execute(sql`select id from stripe_purchase_intents`))
+          .rows,
+      ).toHaveLength(1);
+    },
+  );
+  it("keeps an ambiguous expired session under observation if a payment can still settle", async () => {
+    const attempt = key();
+    await checkout(attempt).expect(201);
+    session.url = null;
+    session.status = "expired";
+    session.payment_status = "unpaid";
+    expect(
+      (await checkout(attempt).expect(409)).headers["carvd-checkout-action"],
+    ).toBe("observe");
+  });
+  it.each([
+    "carvd_referral=invalid@private",
+    "carvd_referral=first-private; carvd_referral=second-private",
+  ])(
+    "ignores an unusable ambient referral without logging its contents",
+    async (cookie) => {
+      const log = vi
+        .spyOn(Logger.prototype, "warn")
+        .mockImplementation(() => {});
+      const attempt = key();
+      try {
+        await checkout(attempt).set("Cookie", cookie).expect(201);
+        session.status = "open";
+        session.payment_status = "unpaid";
+        await checkout(attempt).expect(201);
+        expect(log.mock.calls).toEqual([
+          ["Checkout ignored an unusable referral cookie."],
+        ]);
+        expect(JSON.stringify(checkoutRequest)).not.toContain("private");
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+  it("resumes the original server-side attribution after an ambient cookie becomes malformed", async () => {
+    const attempt = key();
+    await checkout(attempt)
+      .set("Cookie", "carvd_referral=original")
+      .expect(201);
+    session.status = "open";
+    session.payment_status = "unpaid";
+    const createCount = vi.mocked(client.createSession).mock.calls.length;
+    await checkout(attempt)
+      .set("Cookie", "carvd_referral=invalid@cookie")
+      .expect(201);
+    expect(vi.mocked(client.createSession).mock.calls).toHaveLength(
+      createCount,
+    );
+    await checkout(attempt, "original").expect(201);
+    await checkout(attempt, "different")
+      .set("Cookie", "carvd_referral=invalid@cookie")
+      .expect(409);
+  });
+  it.each(["ring", "pepper"])(
+    "preserves all delivery attempts during a global recovery %s outage",
+    async (kind) => {
+      configureMail();
+      await checkout(key()).expect(201);
+      await completed().expect(200);
+      const configKeys =
+        kind === "ring"
+          ? ["FIELD_ENCRYPTION_ACTIVE_VERSION", "FIELD_ENCRYPTION_KEY_RING"]
+          : ["LICENSE_KEY_HMAC_PEPPER"];
+      const saved = configKeys.map((name) => process.env[name]);
+      for (const name of configKeys) delete process.env[name];
+      const unavailable = await createApp();
+      try {
+        await unavailable.init();
+        await request(unavailable.getHttpServer())
+          .get("/v1/cron/license-delivery")
+          .set("Authorization", "Bearer " + cronSecret)
+          .expect(503);
+        expect(
+          (
+            await ctx.db.execute(
+              sql`select attempts,status,lease_id from delivery_outbox`,
+            )
+          ).rows,
+        ).toEqual([{ attempts: 0, status: "pending", lease_id: null }]);
+        expect(smtp.sendMail).not.toHaveBeenCalled();
+      } finally {
+        await unavailable.close();
+        configKeys.forEach((name, i) => {
+          process.env[name] = saved[i]!;
+        });
+      }
+      expect((await runCron().expect(200)).body.sent).toBe(1);
+    },
+  );
   it("maps exactly one server-owned item, snapshots idempotent attribution and prevents divergent replay", async () => {
     const id = key(),
       token = "opaque-referral-fixture";
     const first = await checkout(id, token).expect(201);
     expect(first.body).toEqual({ url: session.url });
+    session.status = "open";
+    session.payment_status = "unpaid";
     expect((await checkout(id, token).expect(201)).body).toEqual(first.body);
     expect(checkoutRequest.line_items).toEqual([
       { price: "price_mapped", quantity: 1 },
@@ -561,6 +683,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     await ctx.db.execute(
       sql`update stripe_checkout_limits set window_start=now()-interval '2 minutes'`,
     );
+    session.status = "open";
+    session.payment_status = "unpaid";
     await checkout(id).expect(201);
   });
   it("retries ambiguous provider failures with the original intent, price and idempotency key", async () => {
@@ -651,6 +775,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     try {
       await checkout(id).set("x-vercel-forwarded-for", "192.0.2.1").expect(201);
       await ctx.db.execute(sql`update stripe_checkout_limits set attempts=20`);
+      session.status = "open";
+      session.payment_status = "unpaid";
       await checkout(id).set("x-vercel-forwarded-for", "192.0.2.2").expect(201);
     } finally {
       vi.stubEnv("VERCEL", undefined);

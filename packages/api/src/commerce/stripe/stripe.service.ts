@@ -1,13 +1,14 @@
 import {
   BadRequestException,
   NotFoundException,
-  ConflictException,
   HttpException,
   Inject,
   Injectable,
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
+import type Stripe from "stripe";
+import { CheckoutConflict } from "./checkout-conflict";
 import { createHash } from "node:crypto";
 import { Configuration } from "../../config/configuration";
 import { StripeRepository } from "../../database/stripe.repository";
@@ -27,6 +28,43 @@ function validateKey(key: string | undefined): asserts key is string {
   if (!key || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key))
     throw new BadRequestException();
 }
+function checkSessionIdentity(
+  session: Stripe.Checkout.Session,
+  expectedIntent: string,
+  live: boolean,
+) {
+  stripeId(session.id);
+  if (
+    session.livemode !== live ||
+    session.mode !== "payment" ||
+    intentId(session) !== expectedIntent
+  )
+    throw new ServiceUnavailableException();
+}
+function payableUrl(session: Stripe.Checkout.Session) {
+  const payment = session.payment_intent;
+  if (
+    session.status === "expired" &&
+    session.payment_status === "unpaid" &&
+    (payment === null ||
+      (typeof payment === "object" && payment.status === "canceled"))
+  )
+    throw new CheckoutConflict("restart");
+  if (
+    session.status !== "open" ||
+    session.payment_status !== "unpaid" ||
+    !session.url
+  )
+    throw new CheckoutConflict("observe");
+  const url = new URL(session.url);
+  if (
+    url.origin !== "https://checkout.stripe.com" ||
+    url.username ||
+    url.password
+  )
+    throw new ServiceUnavailableException();
+  return session.url;
+}
 @Injectable()
 export class StripeService {
   constructor(
@@ -44,6 +82,7 @@ export class StripeService {
     key: string | undefined,
     token: string | undefined,
     address: string,
+    ambientReferral = false,
   ) {
     validateKey(key);
     try {
@@ -52,15 +91,25 @@ export class StripeService {
         token,
         address,
         this.config.stripeOffering,
+        ambientReferral,
       );
-      if (Date.now() - intent.createdAt.getTime() > 23 * 3600 * 1000)
-        throw new ConflictException();
-      const metadata = {
-        purchaseIntentId: intent.id,
-        ...(intent.attributionId
-          ? { attributionId: intent.attributionId }
-          : {}),
-      };
+      if (intent.purchaseId) throw new CheckoutConflict("observe");
+      // After Stripe's idempotency window, an unbound creation may have reached
+      // the provider. Only a positively identified, expired session can restart.
+      if (
+        !intent.sessionId &&
+        Date.now() - intent.createdAt.getTime() > 23 * 3600 * 1000
+      )
+        throw new CheckoutConflict("observe");
+      const live = this.config.deploymentEnvironment === "production";
+      let existingUrl: string | undefined;
+      if (intent.sessionId) {
+        const existing = await this.client.readSession(intent.sessionId);
+        if (!existing || existing.id !== intent.sessionId)
+          throw new ServiceUnavailableException();
+        checkSessionIdentity(existing, intent.id, live);
+        existingUrl = payableUrl(existing);
+      }
       if (intent.offerUnitAmount === null || intent.offerCurrency === null)
         throw new ServiceUnavailableException();
       validateOffer(
@@ -70,40 +119,32 @@ export class StripeService {
           offerUnitAmount: intent.offerUnitAmount,
           offerCurrency: intent.offerCurrency,
         },
-        this.config.deploymentEnvironment === "production",
+        live,
       );
-      const session = intent.sessionId
-        ? await this.client.readSession(intent.sessionId)
-        : await this.client.createSession(
-            {
-              mode: "payment",
-              line_items: [{ price: intent.offerPrice, quantity: 1 }],
-              managed_payments: { enabled: true },
-              success_url: intent.siteOrigin + "/checkout/success",
-              cancel_url: intent.siteOrigin + "/checkout/cancel",
-              metadata,
-              payment_intent_data: {
-                metadata: { purchaseIntentId: intent.id },
-              },
-            },
-            "carvd-checkout-" + intent.id,
-          );
-      stripeId(session.id);
-      if (
-        session.livemode !==
-        (this.config.deploymentEnvironment === "production")
-      )
-        throw new ServiceUnavailableException();
-      if (!session.url) throw new ConflictException();
-      const url = new URL(session.url);
-      if (
-        url.origin !== "https://checkout.stripe.com" ||
-        url.username ||
-        url.password
-      )
-        throw new ServiceUnavailableException();
+      if (existingUrl) return { url: existingUrl };
+      const metadata = {
+        purchaseIntentId: intent.id,
+        ...(intent.attributionId
+          ? { attributionId: intent.attributionId }
+          : {}),
+      };
+      const session = await this.client.createSession(
+        {
+          mode: "payment",
+          line_items: [{ price: intent.offerPrice, quantity: 1 }],
+          managed_payments: { enabled: true },
+          success_url: intent.siteOrigin + "/checkout/success",
+          cancel_url: intent.siteOrigin + "/checkout/cancel",
+          metadata,
+          payment_intent_data: {
+            metadata: { purchaseIntentId: intent.id },
+          },
+        },
+        "carvd-checkout-" + intent.id,
+      );
+      checkSessionIdentity(session, intent.id, live);
       await this.repo.bindSession(intent.id, session.id);
-      return { url: session.url };
+      return { url: payableUrl(session) };
     } catch (e) {
       if (e instanceof HttpException) throw e;
       throw new ServiceUnavailableException();
