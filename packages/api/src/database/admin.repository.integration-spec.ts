@@ -53,6 +53,31 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         )
       ).rows;
     }
+    async function providerLicenseUpdate(
+      status: "active" | "disabled" | "revoked",
+      version: string,
+    ) {
+      const update = manifest();
+      const license = update.licenses[0]!;
+      license.status = status;
+      license.sourceUpdatedAt = version;
+      await c.commerce.applyProviderEvent({
+        provider: "lemonsqueezy",
+        eventType: "license_key_updated",
+        resourceId: license.id,
+        receivedAt: new Date(),
+        payloadSha256: "f".repeat(64),
+        eventFingerprint: randomUUID(),
+        mutation: { type: "upsert", manifest: update },
+      });
+    }
+    const activate = (keyHmac: string) =>
+      c.licenses.activateInstallation({
+        keyHmac,
+        deviceIdHash: "a".repeat(64),
+        deviceName: "Workbench",
+        at: new Date(),
+      });
     const allLicenses = () => c.db.select().from(licenses);
     async function counts() {
       return (
@@ -175,33 +200,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           ...replace(),
           licenseId: middle.licenseId,
         });
-        const activate = (keyHmac: string) =>
-          c.licenses.activateInstallation({
-            keyHmac,
-            deviceIdHash: "a".repeat(64),
-            deviceName: "Workbench",
-            at: new Date(),
-          });
         const row = (await allLicenses()).find(
           (r) => r.id === current.licenseId,
         )!;
-        const event = async (version: string) => {
-          const update = manifest();
-          Object.assign(update.licenses[0]!, {
-            status,
-            sourceUpdatedAt: version,
-          });
-          await c.commerce.applyProviderEvent({
-            provider: "lemonsqueezy",
-            eventType: "license_key_updated",
-            resourceId: source.id,
-            receivedAt: new Date(),
-            payloadSha256: "f".repeat(64),
-            eventFingerprint: randomUUID(),
-            mutation: { type: "upsert", manifest: update },
-          });
-        };
-        await event("2026-11-02T00:00:00Z");
+        await providerLicenseUpdate(status, "2026-11-02T00:00:00Z");
         await expect(activate(row.keyHmac)).resolves.toMatchObject({
           licenseId: current.licenseId,
         });
@@ -215,7 +217,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         expect((await allLicenses()).find((r) => r.id === row.id)?.status).toBe(
           "active",
         );
-        await event("2026-11-02T02:00:00Z");
+        await providerLicenseUpdate(status, "2026-11-02T02:00:00Z");
         await expect
           .soft(activate(row.keyHmac))
           .rejects.toThrow(
@@ -234,6 +236,84 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         expect(await c.db.select().from(entitlements)).toMatchObject([
           { status: "active" },
         ]);
+      },
+    );
+    it.each(["none", "admin revocation", "order refund"] as const)(
+      "restores a provider-disabled successor after fresh enable subject to independent authority: %s",
+      async (withdrawal) => {
+        const initial = manifest();
+        const sibling = {
+          ...initial.licenses[0]!,
+          id: "sibling",
+          key: randomUUID(),
+        };
+        initial.licenses.push(sibling);
+        await c.commerce.applyLegacyManifest(initial, "apply");
+        const middle = await admin.replaceLicense(replace());
+        const current = await admin.replaceLicense({
+          ...replace(),
+          licenseId: middle.licenseId,
+        });
+        const key = (await allLicenses()).find(
+          (row) => row.id === current.licenseId,
+        )!.keyHmac;
+        await providerLicenseUpdate("disabled", "2026-11-02T00:00:00.000002Z");
+        await providerLicenseUpdate("active", "2026-11-02T00:00:00.000001Z");
+        await expect(activate(key)).rejects.toThrow("license_disabled");
+        if (withdrawal === "admin revocation") {
+          // The protected admin endpoint is Task 4. Seed its independent terminal state.
+          await c.db
+            .update(licenses)
+            .set({ status: "revoked" })
+            .where(eq(licenses.id, current.licenseId));
+        }
+        if (withdrawal === "order refund") {
+          await c.commerce.applyProviderEvent({
+            provider: "lemonsqueezy",
+            eventType: "order_refunded",
+            resourceId: "order-1",
+            receivedAt: new Date(),
+            payloadSha256: "c".repeat(64),
+            eventFingerprint: randomUUID(),
+            mutation: {
+              type: "refund",
+              providerOrderId: "order-1",
+              at: new Date(),
+            },
+          });
+        }
+        await providerLicenseUpdate("active", "2026-11-02T00:00:00.000003Z");
+        const statuses = new Map(
+          (await allLicenses()).map((row) => [row.id, row.status]),
+        );
+        expect(statuses.get(legacyId)).toBe("revoked");
+        expect(statuses.get(middle.licenseId)).toBe("revoked");
+        const siblingActivation = activate(keys.licenseKeyHmac(sibling.key));
+        if (withdrawal === "order refund")
+          await expect(siblingActivation).rejects.toThrow("license_revoked");
+        else
+          await expect(siblingActivation).resolves.toMatchObject({
+            customerId,
+          });
+        if (withdrawal === "none") {
+          await expect(activate(key)).resolves.toMatchObject({
+            licenseId: current.licenseId,
+          });
+          await expect(
+            admin.replaceLicense({
+              ...replace(),
+              licenseId: current.licenseId,
+            }),
+          ).resolves.toHaveProperty("licenseId");
+        } else {
+          await expect(activate(key)).rejects.toThrow("license_revoked");
+          await expect(
+            admin.replaceLicense({
+              ...replace(),
+              licenseId: current.licenseId,
+            }),
+          ).rejects.toThrow("license_not_replaceable");
+        }
       },
     );
     it("replaces an imported license once, retains activation history and the offline limitation across import replay", async () => {
