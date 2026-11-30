@@ -7,8 +7,25 @@ if (
 ) {
   throw new Error("CARVD_API_ORIGIN must be an HTTPS origin");
 }
+// The hosting matcher receives a case-sensitive URL path. React Router decodes
+// each segment and matches ASCII route names case-insensitively. Match both
+// literal letters and their percent-encoded spellings before serving the HTML.
+function privateDocumentSource(name: string) {
+  const segments = Array.from(name, (letter) => {
+    const spellings = new Set([letter, letter.toUpperCase()]);
+    const encoded = Array.from(spellings, (char) => {
+      const hex = char.charCodeAt(0).toString(16);
+      return (
+        "%" +
+        hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`)
+      );
+    });
+    return "(?:" + [...spellings, ...encoded].join("|") + ")";
+  });
+  return "/(" + segments.join("") + "(?:/.*)?)";
+}
 const protectedHeaders = ["admin", "affiliate", "sign-in"].map((name) => ({
-  source: "/" + name + "/:path*",
+  source: privateDocumentSource(name),
   headers: [
     { key: "Referrer-Policy", value: "no-referrer" },
     { key: "Cache-Control", value: "no-store" },

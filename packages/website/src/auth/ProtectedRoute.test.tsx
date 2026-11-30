@@ -125,6 +125,54 @@ it("keeps the workspace closed during an auth outage, including when stale sessi
   expect(await screen.findByRole("alert")).toHaveTextContent(/session/i);
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
 });
+it("keeps the workspace closed while retrying a failed verification with stale data", async () => {
+  const refetch = vi.fn();
+  const stale = session("admin");
+  client.useSession.mockReturnValue({ ...stale, isRefetching: false, refetch });
+  const view = open("/admin");
+  expect(await screen.findByRole("navigation")).toBeVisible();
+  client.useSession.mockReturnValue({
+    ...stale,
+    error: { status: 503 },
+    isRefetching: false,
+    refetch,
+  });
+  view.rerender(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(refetch).toHaveBeenCalledOnce();
+
+  client.useSession.mockReturnValue({
+    ...stale,
+    error: null,
+    isPending: false,
+    isRefetching: true,
+    refetch,
+  });
+  view.rerender(<App />);
+  expect(await screen.findByText("Checking your session…")).toBeVisible();
+  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("heading", { name: "Administration overview" }),
+  ).not.toBeInTheDocument();
+
+  client.useSession.mockReturnValue({
+    ...session("admin"),
+    isRefetching: false,
+    refetch,
+  });
+  view.rerender(<App />);
+  const navigation = await screen.findByRole("navigation", {
+    name: "Administration workspace",
+  });
+  expect(navigation).toBeVisible();
+  client.useSession.mockReturnValue({
+    ...session("admin"),
+    isRefetching: true,
+    refetch,
+  });
+  view.rerender(<App />);
+  expect(screen.getByRole("navigation")).toBe(navigation);
+});
 it("offers a neutral forgot-password confirmation", async () => {
   client.requestPasswordReset.mockResolvedValue({ error: null });
   open("/sign-in");

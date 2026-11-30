@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState } from "react";
 import { Navigate, Outlet } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { authClient } from "./auth-client";
@@ -25,7 +26,15 @@ export function AccessUnavailable() {
   );
 }
 export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
-  const { data, error, isPending, refetch } = authClient.useSession();
+  const { data, error, isPending, isRefetching, refetch } =
+    authClient.useSession();
+  const [wasVerified, setWasVerified] = useState(false);
+  // Better Auth clears the error at retry start while retaining stale data.
+  // Preserve an open workspace only across healthy background revalidation.
+  useLayoutEffect(() => {
+    if (error || !data) setWasVerified(false);
+    else if (!isPending && !isRefetching) setWasVerified(true);
+  }, [data, error, isPending, isRefetching]);
   if (error)
     return (
       <main className="account-panel">
@@ -33,7 +42,7 @@ export default function ProtectedRoute({ role }: { role: WorkspaceRole }) {
         <Button onClick={() => void refetch()}>Try again</Button>
       </main>
     );
-  if (isPending)
+  if (isPending || (isRefetching && !wasVerified))
     return (
       <main className="account-panel" aria-busy="true">
         Checking your session…
