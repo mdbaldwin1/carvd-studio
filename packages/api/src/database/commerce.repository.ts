@@ -299,8 +299,12 @@ export class CommerceRepository {
     const planId =
       existingPlans.find((row) => row.code === "desktop-v1-perpetual")?.id ??
       idFor("catalog", "plan", "desktop-v1-perpetual");
+    const existingCustomerIds = new Set(existingCustomers.map((row) => row.id));
     const eligibleCustomers = manifest.customers.filter(
       (row) =>
+        // Independent orders still need their missing customer dependencies.
+        // Freshness gates updates to existing customers, never initial inserts.
+        !existingCustomerIds.has(sourceId("customer", row.id)) ||
         !staleIds.size ||
         manifest.orders.some(
           (order) => order.customerId === row.id && freshOrders.has(order.id),

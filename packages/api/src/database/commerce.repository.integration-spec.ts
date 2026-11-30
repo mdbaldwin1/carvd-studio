@@ -20,6 +20,127 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it.each([false, true])(
+      "inserts customer dependencies beside a stale license when the new order has a fresh license: %s",
+      async (withFreshLicense) => {
+        const source = manifest();
+        source.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
+        await context.commerce.applyLegacyManifest(source, "apply");
+        const originalCustomer = await context.db.execute(
+          sql`select display_name, email_hash from customers`,
+        );
+        source.customers[0]!.displayName = "Stale customer overwrite";
+        source.customers[0]!.email = "stale@example.invalid";
+        source.customers.push({
+          id: "customer-2",
+          email: "second@example.invalid",
+          displayName: "Second Buyer",
+        });
+        source.orders.push({
+          ...source.orders[0]!,
+          id: "order-2",
+          customerId: "customer-2",
+        });
+        if (withFreshLicense)
+          source.licenses.push({
+            ...source.licenses[0]!,
+            id: "license-2",
+            orderId: "order-2",
+            key: "Second-Key",
+          });
+        const dryRun = await context.commerce.applyLegacyManifest(
+          source,
+          "dry-run",
+        );
+        expect(dryRun).toMatchObject({
+          ok: true,
+          inserted: {
+            customers: 1,
+            purchases: 1,
+            entitlements: 1,
+            licenses: withFreshLicense ? 1 : 0,
+          },
+          updated: { customers: 0 },
+          skipped: { customers: 1, licenses: 1 },
+        });
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from customers`,
+            )
+          ).rows,
+        ).toEqual([{ count: 1 }]);
+        const apply = await context.commerce.applyLegacyManifest(
+          source,
+          "apply",
+        );
+        expect(apply).toEqual({ ...dryRun, mode: "apply" });
+        expect(
+          (
+            await context.db.execute(
+              sql`select display_name, email_hash from customers where display_name = 'Test Buyer'`,
+            )
+          ).rows,
+        ).toEqual(originalCustomer.rows);
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from purchases p left join customers c on c.id = p.customer_id where c.id is null`,
+            )
+          ).rows,
+        ).toEqual([{ count: 0 }]);
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from entitlements e left join customers c on c.id = e.customer_id left join purchases p on p.id = e.source_id where c.id is null or p.id is null`,
+            )
+          ).rows,
+        ).toEqual([{ count: 0 }]);
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from customers`,
+            )
+          ).rows,
+        ).toEqual([{ count: 2 }]);
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from purchases`,
+            )
+          ).rows,
+        ).toEqual([{ count: 2 }]);
+        expect(
+          (
+            await context.db.execute(
+              sql`select count(*)::int as count from entitlements`,
+            )
+          ).rows,
+        ).toEqual([{ count: 2 }]);
+        const replay = await context.commerce.applyLegacyManifest(
+          source,
+          "apply",
+        );
+        expect(replay).toMatchObject({
+          ok: true,
+          inserted: {
+            customers: 0,
+            purchases: 0,
+            entitlements: 0,
+            licenses: 0,
+            activations: 0,
+          },
+          updated: {
+            customers: 0,
+            purchases: 0,
+            entitlements: 0,
+            licenses: 0,
+            activations: 0,
+          },
+          skipped: { customers: 2, purchases: 2, entitlements: 2 },
+        });
+      },
+    );
     it("imports complete instances at an unchanged license version after a partial bridge snapshot", async () => {
       const source = manifest();
       source.licenses[0]!.sourceUpdatedAt = "2026-02-01T00:00:00Z";
