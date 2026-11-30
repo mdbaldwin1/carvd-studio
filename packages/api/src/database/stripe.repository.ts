@@ -102,7 +102,24 @@ export class StripeRepository {
         .where(eq(intents.idempotencyHash, idempotencyHash));
       if (prior) {
         if (prior.requestHash !== requestHash) throw new ConflictException();
-        return prior;
+        if (prior.offerUnitAmount !== null && prior.offerCurrency !== null)
+          return prior;
+        // Intents created before 0010 have no amount snapshot. Backfill only from
+        // an identical reviewed mapping. Paid historical sessions can still fulfill.
+        if (
+          prior.offerPrice !== mapping.price ||
+          prior.offerProduct !== mapping.product
+        )
+          throw new ConflictException();
+        const [upgraded] = await tx
+          .update(intents)
+          .set({
+            offerUnitAmount: mapping.unitAmount,
+            offerCurrency: mapping.currency,
+          })
+          .where(eq(intents.id, prior.id))
+          .returning();
+        return upgraded!;
       }
       const attributionId = await this.attribution.resolve(tx, token);
       const [intent] = await tx
@@ -113,6 +130,8 @@ export class StripeRepository {
           attributionId,
           offerPrice: mapping.price,
           offerProduct: mapping.product,
+          offerUnitAmount: mapping.unitAmount,
+          offerCurrency: mapping.currency,
           siteOrigin: mapping.origin,
         })
         .returning();
@@ -147,6 +166,15 @@ export class StripeRepository {
     return rows.length > 0;
   }
 
+  async adjustmentVersion(id: string) {
+    const [intent] = await this.access
+      .get()
+      .select({ version: intents.adjustmentVersion })
+      .from(intents)
+      .where(eq(intents.id, id));
+    if (!intent) throw new ServiceUnavailableException();
+    return intent.version;
+  }
   async apply(
     receipt: Receipt,
     session: Stripe.Checkout.Session,
@@ -179,11 +207,11 @@ export class StripeRepository {
         })
         .returning({ id: providerEvents.id });
       if (!marker) return;
-      const sessionId = stripeId(session.id, "cs");
+      const sessionId = stripeId(session.id);
       if (intent.sessionId && intent.sessionId !== sessionId)
         throw new BadRequestException();
       const payment = session.payment_intent;
-      const paymentId = payment ? stripeId(objectId(payment), "pi") : null;
+      const paymentId = payment ? stripeId(objectId(payment)) : null;
       if (intent.paymentId && intent.paymentId !== paymentId)
         throw new BadRequestException();
       const update: Partial<typeof intents.$inferInsert> = { sessionId };
@@ -196,26 +224,24 @@ export class StripeRepository {
           change.charge !== objectId(payment.latest_charge)
         )
           throw new BadRequestException();
+        // A competing webhook may have committed after this provider read began.
+        // Retry from Stripe on a fresh revision, including for same-second events.
+        if (intent.adjustmentVersion !== change.version)
+          throw new ServiceUnavailableException();
+        update.adjustmentVersion = change.version + 1;
         if (change.kind === "refund") {
           if (
-            change.total !== payment.amount_received ||
             change.currency !== payment.currency ||
-            change.refunded > change.total
+            change.refunded > payment.amount_received
           )
             throw new BadRequestException();
-          if (
-            change.total > 0 &&
-            change.refunded === change.total &&
-            (!intent.fullyRefundedAt || receipt.date < intent.fullyRefundedAt)
-          )
-            update.fullyRefundedAt = receipt.date;
-          update.refundedAmount = Math.max(
-            intent.refundedAmount,
-            change.refunded,
-          );
+          update.refundedAmount = change.refunded;
+          update.fullyRefundedAt =
+            change.refunded > 0 && change.refunded === payment.amount_received
+              ? change.lastRefundAt
+              : null;
         } else {
-          // A closed dispute is terminal even when delayed open/update events follow it.
-          await tx
+          const saved = await tx
             .insert(stripeDisputes)
             .values({
               id: change.dispute,
@@ -225,13 +251,12 @@ export class StripeRepository {
             .onConflictDoUpdate({
               target: stripeDisputes.id,
               set: { state: change.state },
-              setWhere: and(
-                eq(stripeDisputes.intentId, intent.id),
-                eq(stripeDisputes.state, "open"),
-              ),
-            });
+              setWhere: eq(stripeDisputes.intentId, intent.id),
+            })
+            .returning({ id: stripeDisputes.id });
+          if (!saved.length) throw new BadRequestException();
         }
-      } else if (!change.failed && session.payment_status === "paid") {
+      } else if (change.expectsPaid && session.payment_status === "paid") {
         const paid = paidLine(session, intent.offerPrice, intent.offerProduct);
         if (!intent.purchaseId) {
           update.purchaseId = await this.fulfill(
@@ -382,11 +407,7 @@ export class StripeRepository {
       .update(purchases)
       .set({
         status: full ? "refunded" : open || lost ? "disputed" : "paid",
-        ...(full
-          ? {
-              refundedAt: intent.fullyRefundedAt,
-            }
-          : {}),
+        refundedAt: full ? intent.fullyRefundedAt : null,
       })
       .where(eq(purchases.id, intent.purchaseId!))
       .returning({ id: purchases.id });

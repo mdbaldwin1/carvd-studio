@@ -1,3 +1,4 @@
+import { isStripeIdentifier } from "../commerce/stripe/stripe-identifier";
 import { Injectable } from "@nestjs/common";
 
 export type DeploymentEnvironment =
@@ -229,13 +230,21 @@ export class Configuration {
   get stripeOffering() {
     const price = required("STRIPE_DESKTOP_PRICE_ID");
     const product = required("STRIPE_DESKTOP_PRODUCT_ID");
-    if (!/^price_[a-z0-9_]+$/i.test(price))
+    if (!isStripeIdentifier(price))
       throw new ConfigurationError("STRIPE_DESKTOP_PRICE_ID");
-    if (!/^prod_[a-z0-9_]+$/i.test(product))
+    if (!isStripeIdentifier(product))
       throw new ConfigurationError("STRIPE_DESKTOP_PRODUCT_ID");
+    const amount = required("STRIPE_DESKTOP_UNIT_AMOUNT");
+    const currency = required("STRIPE_DESKTOP_CURRENCY");
+    if (!/^[1-9][0-9]{0,9}$/.test(amount) || Number(amount) > 2147483647)
+      throw new ConfigurationError("STRIPE_DESKTOP_UNIT_AMOUNT");
+    if (!/^[a-z]{3}$/.test(currency))
+      throw new ConfigurationError("STRIPE_DESKTOP_CURRENCY");
     return {
       price,
       product,
+      unitAmount: Number(amount),
+      currency,
       origin: exactOrigin(
         required("STRIPE_CHECKOUT_SITE_ORIGIN"),
         "STRIPE_CHECKOUT_SITE_ORIGIN",

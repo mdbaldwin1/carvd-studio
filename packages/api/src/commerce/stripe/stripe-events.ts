@@ -1,14 +1,13 @@
-import { BadRequestException } from "@nestjs/common";
+import { isStripeIdentifier } from "./stripe-identifier";
+import type { StripeClient } from "./stripe.client";
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import type Stripe from "stripe";
 
-export function stripeId(value: unknown, prefix: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length > 255 ||
-    !value.startsWith(prefix + "_") ||
-    !/^[a-z0-9_-]+$/i.test(value)
-  )
-    throw new BadRequestException();
+export function stripeId(value: unknown): string {
+  if (!isStripeIdentifier(value)) throw new BadRequestException();
   return value;
 }
 export const objectId = (obj: string | { id: string } | null) =>
@@ -30,87 +29,227 @@ function amount(value: unknown): number {
     throw new BadRequestException();
   return value;
 }
+type CheckoutChange = {
+  kind: "checkout";
+  failed: boolean;
+  expectsPaid: boolean;
+};
+type Adjustment = { charge: string; payment: string };
+export type PaymentNotice =
+  | CheckoutChange
+  | (Adjustment &
+      (
+        | { kind: "refund"; refundId?: string; notifiedStatus?: string | null }
+        | { kind: "dispute"; dispute: string; notifiedWon: boolean }
+      ));
 export type PaymentChange =
-  | { kind: "checkout"; failed: boolean; expectsPaid: boolean }
-  | {
-      kind: "refund";
-      charge: string;
-      payment: string;
-      total: number;
-      refunded: number;
-      currency: string;
-    }
-  | {
-      kind: "dispute";
-      charge: string;
-      payment: string;
-      dispute: string;
-      state: "won" | "lost" | "open" | "warning_closed";
-    };
+  | CheckoutChange
+  | (Adjustment & { version: number } & (
+        | {
+            kind: "refund";
+            refunded: number;
+            currency: string;
+            lastRefundAt: Date | null;
+          }
+        | {
+            kind: "dispute";
+            dispute: string;
+            state: "lost" | "won" | "open" | "warning_closed";
+          }
+      ));
 export function translate(
   event: Stripe.Event,
-): { resource: string; change: PaymentChange } | undefined {
+): { resource: string; change: PaymentNotice } | undefined {
   switch (event.type) {
     case "checkout.session.async_payment_failed":
     case "checkout.session.async_payment_succeeded":
     case "checkout.session.completed":
       return {
-        resource: stripeId(event.data.object.id, "cs"),
+        resource: stripeId(event.data.object.id),
         change: {
           kind: "checkout",
+          failed: event.type === "checkout.session.async_payment_failed",
           expectsPaid:
             event.type === "checkout.session.async_payment_succeeded" ||
             (event.type === "checkout.session.completed" &&
               event.data.object.payment_status === "paid"),
-          failed: event.type === "checkout.session.async_payment_failed",
         },
       };
     case "charge.refunded": {
-      const c = event.data.object,
-        charge = stripeId(c.id, "ch");
-      if (!c.payment_intent) return;
+      const charge = event.data.object;
+      if (!charge.payment_intent) return;
       return {
-        resource: charge,
+        resource: stripeId(charge.id),
         change: {
           kind: "refund",
-          charge,
-          payment: stripeId(objectId(c.payment_intent), "pi"),
-          total: amount(c.amount),
-          refunded: amount(c.amount_refunded),
-          currency: c.currency,
+          charge: stripeId(charge.id),
+          payment: stripeId(objectId(charge.payment_intent)),
+        },
+      };
+    }
+    case "refund.created":
+    case "refund.failed":
+    case "refund.updated":
+    case "charge.refund.updated": {
+      const refund = event.data.object;
+      if (!refund.payment_intent || !refund.charge) return;
+      const refundId = stripeId(refund.id);
+      return {
+        resource: refundId,
+        change: {
+          kind: "refund",
+          refundId,
+          notifiedStatus: refund.status,
+          charge: stripeId(objectId(refund.charge)),
+          payment: stripeId(objectId(refund.payment_intent)),
         },
       };
     }
     case "charge.dispute.created":
     case "charge.dispute.updated":
-    case "charge.dispute.closed": {
-      const d = event.data.object,
-        dispute = stripeId(d.id, "dp");
+    case "charge.dispute.closed":
+    case "charge.dispute.funds_reinstated":
+    case "charge.dispute.funds_withdrawn": {
+      const d = event.data.object;
       if (!d.payment_intent) return;
-      const state: string = d.status;
-      if (
-        event.type === "charge.dispute.closed" &&
-        state !== "won" &&
-        state !== "lost" &&
-        state !== "warning_closed"
-      )
-        throw new BadRequestException();
       return {
-        resource: dispute,
+        resource: stripeId(d.id),
         change: {
           kind: "dispute",
-          dispute,
-          charge: stripeId(objectId(d.charge), "ch"),
-          payment: stripeId(objectId(d.payment_intent), "pi"),
-          state:
-            event.type === "charge.dispute.closed" &&
-            (state === "won" || state === "lost" || state === "warning_closed")
-              ? state
-              : "open",
+          dispute: stripeId(d.id),
+          notifiedWon: d.status === "won",
+          charge: stripeId(objectId(d.charge)),
+          payment: stripeId(objectId(d.payment_intent)),
         },
       };
     }
   }
+}
+
+export async function currentAdjustment(
+  client: StripeClient,
+  notice: Exclude<PaymentNotice, CheckoutChange>,
+  session: Stripe.Checkout.Session,
+  version: number,
+): Promise<PaymentChange> {
+  if (notice.kind === "dispute") {
+    const d = await client.readDispute(notice.dispute);
+    if (
+      d.object !== "dispute" ||
+      d.id !== notice.dispute ||
+      d.livemode !== session.livemode ||
+      objectId(d.charge) !== notice.charge ||
+      objectId(d.payment_intent) !== notice.payment
+    )
+      throw new BadRequestException();
+    const state: string = d.status;
+    if (notice.notifiedWon && state !== "won")
+      throw new ServiceUnavailableException();
+    switch (state) {
+      case "won":
+      case "lost":
+      case "warning_closed":
+        return { ...notice, state, version };
+      case "prevented":
+        return { ...notice, state: "warning_closed", version };
+      case "needs_response":
+      case "under_review":
+      case "warning_needs_response":
+      case "warning_under_review":
+      case "appeal_needs_response":
+      case "appeal_under_review":
+        return { ...notice, state: "open", version };
+      default:
+        throw new ServiceUnavailableException();
+    }
+  }
+  const ids = new Set<string>();
+  let refunded = 0,
+    latest = 0;
+  for await (const refund of client.listRefunds(notice.charge)) {
+    const id = stripeId(refund.id);
+    if (
+      refund.object !== "refund" ||
+      ids.has(id) ||
+      objectId(refund.charge) !== notice.charge ||
+      objectId(refund.payment_intent) !== notice.payment ||
+      refund.currency !== session.currency
+    )
+      throw new BadRequestException();
+    ids.add(id);
+    // A failure/cancellation supersedes a prior success. If the signed terminal
+    // notice leads the read API, keep the event retryable until both agree.
+    if (
+      id === notice.refundId &&
+      (notice.notifiedStatus === "failed" ||
+        notice.notifiedStatus === "canceled") &&
+      refund.status !== notice.notifiedStatus
+    )
+      throw new ServiceUnavailableException();
+    switch (refund.status) {
+      case "succeeded":
+        refunded = amount(refunded + amount(refund.amount));
+        latest = Math.max(latest, refund.created);
+        break;
+      case "pending":
+      case "requires_action":
+      case "failed":
+      case "canceled":
+        break;
+      default:
+        throw new ServiceUnavailableException();
+    }
+  }
+  if (!ids.size || (notice.refundId && !ids.has(notice.refundId)))
+    throw new ServiceUnavailableException();
+  return {
+    ...notice,
+    version,
+    refunded,
+    currency: session.currency!,
+    lastRefundAt: refunded > 0 ? new Date(latest * 1000) : null,
+  };
+}
+
+export function validateOffer(
+  price: Stripe.Price,
+  offer: {
+    offerPrice: string;
+    offerProduct: string;
+    offerUnitAmount: number;
+    offerCurrency: string;
+  },
+  live: boolean,
+) {
+  const unit = offer.offerUnitAmount;
+  const fixedAmount = (value: {
+    unit_amount: number | null;
+    unit_amount_decimal: Stripe.Price["unit_amount_decimal"];
+    custom_unit_amount: unknown;
+  }) =>
+    value.custom_unit_amount === null &&
+    value.unit_amount === unit &&
+    (value.unit_amount_decimal === null ||
+      String(value.unit_amount_decimal).replace(/\.0+$/, "") === String(unit));
+  if (
+    price.object !== "price" ||
+    price.id !== offer.offerPrice ||
+    objectId(price.product) !== offer.offerProduct ||
+    price.active !== true ||
+    price.livemode !== live ||
+    price.type !== "one_time" ||
+    price.billing_scheme !== "per_unit" ||
+    price.transform_quantity !== null ||
+    !Number.isSafeInteger(unit) ||
+    unit <= 0 ||
+    price.currency !== offer.offerCurrency ||
+    !fixedAmount(price) ||
+    Object.entries(price.currency_options ?? {}).some(
+      ([currency, option]) =>
+        currency !== offer.offerCurrency || !fixedAmount(option),
+    )
+  )
+    throw new ServiceUnavailableException();
 }
 export function paidLine(
   session: Stripe.Checkout.Session,
@@ -161,8 +300,6 @@ export function paidLine(
     net,
     currency: session.currency,
     email,
-    customerId: session.customer
-      ? stripeId(objectId(session.customer), "cus")
-      : null,
+    customerId: session.customer ? stripeId(objectId(session.customer)) : null,
   };
 }

@@ -28,6 +28,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
   const secret = "integration-signature-fixture";
   let checkoutRequest: Stripe.Checkout.SessionCreateParams;
   let stripeKey: string;
+  let price: Stripe.Price,
+    currentDispute: Stripe.Dispute,
+    refunds: Stripe.Refund[];
+  const refundRow = (amount: number, status: string, id = "re_fixture") =>
+    ({
+      id,
+      object: "refund",
+      charge: "py_fixture",
+      payment_intent: "pi_test",
+      currency: "usd",
+      amount,
+      status,
+      created: 1700001200,
+    }) as Stripe.Refund;
   const checkout = (id: string, referralToken?: string) =>
     request(app.getHttpServer())
       .post("/v1/checkout/sessions")
@@ -46,7 +60,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       type,
       livemode: false,
       created: created ?? t,
-      data: { object },
+      data: {
+        object:
+          type === "checkout.session.completed"
+            ? { payment_status: session.payment_status, ...(object as object) }
+            : object,
+      },
     });
     const sig = createHmac("sha256", secret)
       .update(t + "." + raw)
@@ -59,21 +78,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
   };
   const completed = () =>
     deliver("checkout.session.completed", { id: session.id });
-  const refund = (amount: number) =>
-    deliver("charge.refunded", {
-      id: "ch_test",
+  const refund = (amount: number) => {
+    if (!refunds.length || amount > refunds[0]!.amount)
+      refunds = [refundRow(amount, "succeeded")];
+    return deliver("charge.refunded", {
+      id: "py_fixture",
       payment_intent: "pi_test",
       amount: 12000,
       amount_refunded: amount,
       currency: "usd",
     });
-  const dispute = (end?: string) =>
-    deliver(end ? "charge.dispute.closed" : "charge.dispute.created", {
-      id: "dp_test",
-      charge: "ch_test",
+  };
+  const dispute = (end?: string) => {
+    if (end) currentDispute.status = end;
+    return deliver(end ? "charge.dispute.closed" : "charge.dispute.created", {
+      id: "du_fixture",
+      charge: "py_fixture",
       payment_intent: "pi_test",
       status: end ?? "needs_response",
     });
+  };
   const states = async () =>
     (
       await ctx.db.execute(
@@ -86,6 +110,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     vi.stubEnv("STRIPE_WEBHOOK_SECRET", secret);
     vi.stubEnv("CARVD_DEPLOYMENT_ENV", "test");
     vi.stubEnv("STRIPE_DESKTOP_PRICE_ID", "price_mapped");
+    vi.stubEnv("STRIPE_DESKTOP_UNIT_AMOUNT", "11000");
+    vi.stubEnv("STRIPE_DESKTOP_CURRENCY", "usd");
     vi.stubEnv("STRIPE_DESKTOP_PRODUCT_ID", "prod_mapped");
     vi.stubEnv("STRIPE_CHECKOUT_SITE_ORIGIN", "https://example.invalid");
     app = await createApp();
@@ -97,6 +123,36 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     await ctx.db.execute(
       sql`truncate stripe_purchase_intents,stripe_checkout_limits cascade`,
     );
+    price = {
+      object: "price",
+      id: "price_mapped",
+      product: "prod_mapped",
+      active: true,
+      livemode: false,
+      type: "one_time",
+      billing_scheme: "per_unit",
+      unit_amount: 11000,
+      unit_amount_decimal: "11000",
+      currency: "usd",
+      custom_unit_amount: null,
+      transform_quantity: null,
+    } as unknown as Stripe.Price;
+    currentDispute = {
+      object: "dispute",
+      id: "du_fixture",
+      charge: "py_fixture",
+      payment_intent: "pi_test",
+      livemode: false,
+      status: "needs_response",
+    } as Stripe.Dispute;
+    refunds = [];
+    Object.assign(client, {
+      readPrice: vi.fn(async () => price),
+      readDispute: vi.fn(async () => ({ ...currentDispute })),
+      listRefunds: async function* () {
+        for (const refund of refunds) yield { ...refund };
+      },
+    });
     session = {
       id: "cs_test_fixture",
       livemode: false,
@@ -112,7 +168,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
         status: "succeeded",
         amount_received: 12000,
         currency: "usd",
-        latest_charge: "ch_test",
+        latest_charge: "py_fixture",
       },
       line_items: {
         has_more: false,
@@ -392,10 +448,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
   });
   it("retains the full refund's effective date when the original payment arrives later", async () => {
     await checkout(key()).expect(201);
+    refunds = [refundRow(12000, "succeeded")];
     await deliver(
       "charge.refunded",
       {
-        id: "ch_test",
+        id: "py_fixture",
         payment_intent: "pi_test",
         amount: 12000,
         amount_refunded: 12000,
@@ -425,5 +482,213 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     } finally {
       vi.stubEnv("VERCEL", undefined);
     }
+  });
+  it("applies a late dispute win, including funds reinstated, independently of older loss notifications", async () => {
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    await dispute("lost").expect(200);
+    currentDispute.status = "won";
+    await deliver("charge.dispute.funds_reinstated", {
+      id: "du_fixture",
+      charge: "py_fixture",
+      payment_intent: "pi_test",
+      status: "won",
+    }).expect(200);
+    await deliver("charge.dispute.closed", {
+      id: "du_fixture",
+      charge: "py_fixture",
+      payment_intent: "pi_test",
+      status: "lost",
+    }).expect(200);
+    expect(await states()).toEqual([
+      { purchase: "paid", grant: "active", license: "active", refund: 0 },
+    ]);
+  });
+  it.each(["failed", "canceled"])(
+    "reconciles a %s refund from current refund identities after full and partial refunds",
+    async (status) => {
+      await checkout(key()).expect(201);
+      await completed().expect(200);
+      refunds = [
+        refundRow(7000, "succeeded", "re_a"),
+        refundRow(5000, "succeeded", "re_b"),
+      ];
+      const fire = (type: string, row: Stripe.Refund) => deliver(type, row);
+      await fire("refund.created", refunds[0]!).expect(200);
+      expect((await states())[0]).toMatchObject({
+        license: "revoked",
+        refund: 12000,
+      });
+      const old = { ...refunds[0]! };
+      refunds[0]!.status = status;
+      await fire(
+        status === "failed" ? "refund.failed" : "refund.updated",
+        refunds[0]!,
+      ).expect(200);
+      await fire("refund.created", old).expect(200);
+      expect((await states())[0]).toMatchObject({
+        license: "active",
+        refund: 5000,
+      });
+      refunds[1]!.status = status;
+      await fire("refund.updated", refunds[1]!).expect(200);
+      expect((await states())[0]).toMatchObject({
+        license: "active",
+        refund: 0,
+      });
+      expect(
+        (await ctx.db.execute(sql`select refunded_at from purchases`)).rows[0],
+      ).toEqual({ refunded_at: null });
+    },
+  );
+  it.each([
+    { product: "prod_other" },
+    { active: false },
+    { unit_amount: 999 },
+    { currency: "eur" },
+    { type: "recurring" },
+    { custom_unit_amount: { enabled: true } },
+    { billing_scheme: "tiered" },
+    { unit_amount_decimal: "11000.4" },
+  ])(
+    "withholds payable checkout when the retrieved price conflicts with the offer: %o",
+    async (invalid) => {
+      Object.assign(price, invalid);
+      const create = vi.mocked(client.createSession);
+      create.mockClear();
+      await checkout(key()).expect(503);
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+  it.each([false, true])(
+    "records the actual settlement time when unpaid completion arrives after settlement: %s",
+    async (successFirst) => {
+      await checkout(key()).expect(201);
+      const unpaid = () =>
+        deliver(
+          "checkout.session.completed",
+          { id: session.id, payment_status: "unpaid" },
+          "evt_pending",
+          1700000000,
+        );
+      const paid = () =>
+        deliver(
+          "checkout.session.async_payment_succeeded",
+          { id: session.id, payment_status: "paid" },
+          "evt_settled",
+          1700003600,
+        );
+      if (successFirst) {
+        await paid().expect(200);
+        await unpaid().expect(200);
+      } else {
+        await unpaid().expect(200);
+        expect(await states()).toEqual([]);
+        await paid().expect(200);
+      }
+      expect(
+        (
+          await ctx.db.execute(
+            sql`select extract(epoch from purchased_at)::int as paid from purchases`,
+          )
+        ).rows[0],
+      ).toEqual({ paid: 1700003600 });
+    },
+  );
+  it("accepts an opaque provider product ID and detects currency-specific overrides before checkout", async () => {
+    vi.stubEnv("STRIPE_DESKTOP_PRODUCT_ID", "carvd_desktop");
+    try {
+      price.product = "carvd_desktop";
+      await checkout(key()).expect(201);
+      price.currency_options = {
+        eur: { unit_amount: 2 },
+      } as unknown as Stripe.Price["currency_options"];
+      await checkout(key()).expect(503);
+    } finally {
+      vi.stubEnv("STRIPE_DESKTOP_PRODUCT_ID", "prod_mapped");
+    }
+  });
+  it("retries a failed-refund notice when the provider read has not observed its terminal correction", async () => {
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    refunds = [refundRow(12000, "succeeded")];
+    await refund(12000).expect(200);
+    const failed = () =>
+      deliver(
+        "refund.failed",
+        { ...refunds[0]!, status: "failed" },
+        "evt_failed_re",
+      );
+    await failed().expect(503);
+    refunds[0]!.status = "failed";
+    await failed().expect(200);
+    expect((await states())[0]).toMatchObject({ refund: 0, license: "active" });
+  });
+  it("retries an overlapping stale provider snapshot and never overwrites a committed correction", async () => {
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    const original = refundRow(12000, "succeeded"),
+      corrected = { ...original, status: "failed" };
+    refunds = [original];
+    const list = client.listRefunds.bind(client);
+    let entered!: () => void, released!: () => void;
+    const ready = new Promise<void>((resolve) => {
+        entered = resolve;
+      }),
+      gate = new Promise<void>((resolve) => {
+        released = resolve;
+      });
+    vi.spyOn(client, "listRefunds")
+      .mockImplementationOnce(async function* () {
+        entered();
+        await gate;
+        yield original;
+      })
+      .mockImplementation(list);
+    const old = () =>
+      deliver(
+        "charge.refunded",
+        { id: "py_fixture", payment_intent: "pi_test" },
+        "evt_stale_capture",
+      );
+    const delayed = old().then((r) => r.status);
+    try {
+      await Promise.race([
+        ready,
+        delayed.then(() => {
+          throw new Error("Expected delayed hydration");
+        }),
+      ]);
+      refunds = [corrected];
+      await deliver("refund.failed", corrected).expect(200);
+    } finally {
+      released();
+    }
+    expect(await delayed).toBe(503);
+    await old().expect(200);
+    expect((await states())[0]).toMatchObject({ refund: 0, license: "active" });
+  });
+  it("waits for Stripe's authoritative late win when the event arrives before the read API", async () => {
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    await dispute("lost").expect(200);
+    const win = () =>
+      deliver(
+        "charge.dispute.closed",
+        {
+          id: "du_fixture",
+          charge: "py_fixture",
+          payment_intent: "pi_test",
+          status: "won",
+        },
+        "evt_late_win",
+      );
+    await win().expect(503);
+    currentDispute.status = "won";
+    await win().expect(200);
+    expect((await states())[0]).toMatchObject({
+      purchase: "paid",
+      license: "active",
+    });
   });
 });

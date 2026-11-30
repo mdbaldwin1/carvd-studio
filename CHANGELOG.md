@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The licensing API supports Stripe-hosted Checkout for a perpetual desktop license. Verified payments issue one recoverable license, partial refunds preserve access, and full refunds and disputes update access.
+- The licensing API supports Stripe-hosted Checkout for a perpetual desktop license. Verified payments issue one recoverable license, partial refunds preserve access, and full refunds and disputes update access. Failed refunds and late dispute wins restore eligible access.
 
 - Administrators and affiliates can sign in to their own website workspace, sign out, and recover a forgotten password. Public analytics run only on the public website. The workspace closes as soon as sign-out starts. After a failed sign-out or session check, it stays closed until verification succeeds.
 

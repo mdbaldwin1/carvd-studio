@@ -26,6 +26,17 @@ export class StripeClient {
       throw new UnauthorizedException();
     }
   }
+  async readPrice(id: string): Promise<Stripe.Price> {
+    return this.api.prices.retrieve(id, { expand: ["currency_options"] });
+  }
+  async readDispute(id: string): Promise<Stripe.Dispute> {
+    return this.api.disputes.retrieve(id);
+  }
+  async *listRefunds(charge: string): AsyncGenerator<Stripe.Refund> {
+    // The Stripe iterator follows each page. A partial list cannot restore access.
+    for await (const refund of this.api.refunds.list({ charge, limit: 100 }))
+      yield refund;
+  }
   async createSession(
     params: Stripe.Checkout.SessionCreateParams,
     idempotencyKey: string,

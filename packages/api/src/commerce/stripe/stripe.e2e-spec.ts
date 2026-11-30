@@ -43,7 +43,37 @@ it("authenticates exact bytes before parsing and rejects stale signatures", asyn
   await post(raw, JSON.stringify(JSON.parse(raw))).expect(401);
   await post(raw, raw, 600).expect(401);
   await post(raw).expect(200, { received: true });
-  await post("x".repeat(16385)).expect(413);
+  await post("x".repeat(1024 * 1024 + 1)).expect(413);
+});
+it("accepts multi-byte Stripe evidence up to one MiB while retaining ordinary and Lemon limits", async () => {
+  const raw = JSON.stringify({
+    id: "evt_envelope",
+    object: "event",
+    type: "irrelevant",
+    livemode: false,
+    data: { object: { evidence: { uncategorized_text: "🌲".repeat(150000) } } },
+  });
+  await post(raw).expect(200, { received: true });
+  for (const path of [
+    "webhooks/lemonsqueezy",
+    "webhooks/stripe/nested",
+    "checkout/sessions",
+  ]) {
+    await request(app.getHttpServer())
+      .post("/v1/" + path)
+      .set("Content-Type", "application/json")
+      .send(" ".repeat(16385))
+      .expect(413);
+  }
+  const stream = request(app.getHttpServer())
+    .post("/v1/webhooks/stripe")
+    .set("Content-Type", "application/json");
+  stream.write(" ".repeat(1024 * 1024));
+  stream.write(" ");
+  const result = await new Promise<number>((resolve, reject) =>
+    stream.end((err, res) => (err ? reject(err) : resolve(res.status))),
+  );
+  expect(result).toBe(413);
 });
 it("rejects client prices, raw referral identities and unmapped offerings", async () => {
   for (const body of [

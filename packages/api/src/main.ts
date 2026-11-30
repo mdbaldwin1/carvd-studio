@@ -35,14 +35,25 @@ export async function createApp(
     .all("/v1/auth/*splat", (req: Request, res: Response, next: NextFunction) =>
       auth.handle(req, res).catch(next),
     );
-  const isWebhook = (req: IncomingMessage) =>
+  const webhookPath = (req: IncomingMessage, path: string) =>
     req.method === "POST" &&
-    /^\/v1\/webhooks\/(?:lemonsqueezy|stripe)\/?$/i.test((req as Request).path);
+    (req as Request).path.replace(/\/$/, "").toLowerCase() === path;
+  const stripeWebhook = (req: IncomingMessage) =>
+    webhookPath(req, "/v1/webhooks/stripe");
+  const lemonWebhook = (req: IncomingMessage) =>
+    webhookPath(req, "/v1/webhooks/lemonsqueezy");
+  const isWebhook = (req: IncomingMessage) =>
+    stripeWebhook(req) || lemonWebhook(req);
+  const stripeLimit = 1024 * 1024,
+    ordinaryLimit = 16 * 1024;
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (req.path !== "/v1" && !req.path.startsWith("/v1/"))
       return next(new NotFoundException());
     if (["POST", "PUT", "PATCH"].includes(req.method)) {
-      if (Number(req.headers["content-length"]) > 16 * 1024)
+      if (
+        Number(req.headers["content-length"]) >
+        (stripeWebhook(req) ? stripeLimit : ordinaryLimit)
+      )
         return next(new PayloadTooLargeException());
       if (!req.is("application/json"))
         return next(new UnsupportedMediaTypeException());
@@ -57,17 +68,21 @@ export async function createApp(
     }
     next();
   });
-  // Official webhook objects fit the same conservative limit. Keep their bytes
-  // unparsed until the controller authenticates them; ordinary DTOs retain JSON parsing.
+  // Dispute evidence can contain 150,000 characters plus JSON and UTF-8 overhead.
   app.useBodyParser("raw", {
-    type: isWebhook,
-    limit: 16 * 1024,
+    type: stripeWebhook,
+    limit: stripeLimit,
+    inflate: false,
+  });
+  app.useBodyParser("raw", {
+    type: lemonWebhook,
+    limit: ordinaryLimit,
     inflate: false,
   });
   app.useBodyParser("json", {
     type: (req: IncomingMessage) =>
       !isWebhook(req) && Boolean((req as Request).is("application/json")),
-    limit: 16 * 1024,
+    limit: ordinaryLimit,
     inflate: false,
   });
   app.useGlobalPipes(strictValidationPipe());
