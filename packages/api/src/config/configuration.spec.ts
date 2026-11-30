@@ -43,6 +43,15 @@ describe("lazy server configuration", () => {
       );
     },
   );
+  it("refuses bootstrap configuration when a plural provider override reuses its secret", () => {
+    const secret = randomBytes(32).toString("hex");
+    vi.stubEnv("ADMIN_BOOTSTRAP_HMAC_SECRET", secret);
+    vi.stubEnv("ADMIN_BOOTSTRAP_EMAIL_HMAC", "0".repeat(64));
+    vi.stubEnv("BETTER_AUTH_SECRETS", "2:" + secret);
+    expect(() => new Configuration().adminBootstrap).toThrow(
+      ConfigurationError,
+    );
+  });
   const variables = [
     ["databaseUrl", "DATABASE_URL"],
     ["licenseKeyHmacPepper", "LICENSE_KEY_HMAC_PEPPER"],

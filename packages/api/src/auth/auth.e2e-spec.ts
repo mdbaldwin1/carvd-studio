@@ -7,7 +7,8 @@ import {
   UseGuards,
   type INestApplication,
 } from "@nestjs/common";
-import { NestFactory } from "@nestjs/core";
+import { inspect } from "node:util";
+import { AppModule } from "../app.module";
 import type { AuthenticatedRequest } from "./auth";
 import { AuthModule } from "./auth.module";
 import { RecentAdminAuthGuard } from "./recent-auth.guard";
@@ -49,8 +50,8 @@ class ProtectedProbe {
     return { ok: true };
   }
 }
-@Module({ imports: [AuthModule], controllers: [ProtectedProbe] })
-class ProtectedModule {}
+@Module({ imports: [AppModule, AuthModule], controllers: [ProtectedProbe] })
+class ApplicationWithProbe {}
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "Better Auth HTTP boundary",
@@ -82,7 +83,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       vi.stubEnv("AUTH_SMTP_URL", "smtps://mail.example.invalid");
       vi.stubEnv("AUTH_EMAIL_FROM", "accounts@example.invalid");
       transport.sendMail.mockClear();
-      app = await createApp();
+      app = await createApp(ApplicationWithProbe);
       await app.init();
     });
     afterEach(async () => {
@@ -131,6 +132,197 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         .get("/v1/auth/ok")
         .set("Host", host)
         .expect(503);
+    });
+    it("contains unexpected database failures before console logging request secrets", async () => {
+      const marker = randomBytes(32).toString("hex");
+      const capture = vi
+        .spyOn(globalThis.console, "error")
+        .mockImplementation(() => {});
+      await context.db.execute(
+        sql`alter table auth_verifications rename column value to fixture_unavailable`,
+      );
+      try {
+        const failure = await request(app.getHttpServer())
+          .get("/v1/auth/reset-password/" + marker + "?callbackURL=/sign-in")
+          .set("Host", host);
+        expect(failure.status).toBeGreaterThanOrEqual(500);
+        expect(inspect(capture.mock.calls, { depth: 8 }).includes(marker)).toBe(
+          false,
+        );
+        expect(failure.text.includes(marker)).toBe(false);
+      } finally {
+        capture.mockRestore();
+        await context.db.execute(
+          sql`alter table auth_verifications rename column fixture_unavailable to value`,
+        );
+      }
+    });
+    it.each(["short", "reused"])(
+      "rejects a %s plural provider secret override",
+      async (kind) => {
+        const bootstrapSecret = randomBytes(32).toString("hex");
+        vi.stubEnv("ADMIN_BOOTSTRAP_HMAC_SECRET", bootstrapSecret);
+        vi.stubEnv(
+          "BETTER_AUTH_SECRETS",
+          "1:" + (kind === "short" ? "short" : bootstrapSecret),
+        );
+        await request(app.getHttpServer())
+          .get("/v1/auth/ok")
+          .set("Host", host)
+          .expect(503);
+      },
+    );
+    it("sends an opaque single-use verification link and redirects without personal data", async () => {
+      await context.db.execute(
+        sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
+      );
+      await body("sign-up/email")
+        .send({
+          ...credentials,
+          callbackURL: origin + "/sign-in?email=" + credentials.email,
+        })
+        .expect(200);
+      const link = new URL(
+        transport.sendMail.mock.calls[0]![0].text.match(/https:\/\/\S+/)![0],
+      );
+      expect(link.searchParams.get("token")).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+      expect([...link.searchParams.keys()]).toEqual(["token"]);
+      const visit = () =>
+        request(app.getHttpServer())
+          .get(link.pathname + link.search)
+          .set("Host", host);
+      const outcomes = await Promise.all([visit(), visit()]);
+      expect(outcomes.map((r) => r.status).sort()).toEqual([302, 400]);
+      expect(outcomes.find((r) => r.status === 302)?.headers.location).toBe(
+        origin + "/sign-in",
+      );
+      expect(
+        (await context.db.execute(sql`select email_verified from auth_users`))
+          .rows,
+      ).toEqual([{ email_verified: true }]);
+    });
+    it("rejects expired verification links without verifying the account", async () => {
+      await context.db.execute(
+        sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      const link = new URL(
+        transport.sendMail.mock.calls[0]![0].text.match(/https:\/\/\S+/)![0],
+      );
+      await context.db.execute(
+        sql`update auth_verifications set expires_at=now()-interval '1 minute'`,
+      );
+      await request(app.getHttpServer())
+        .get(link.pathname + link.search)
+        .set("Host", host)
+        .expect(400);
+      expect(
+        (await context.db.execute(sql`select email_verified from auth_users`))
+          .rows,
+      ).toEqual([{ email_verified: false }]);
+    });
+    it("completes a password reset without caller redirect, revokes the old session and refuses token reuse", async () => {
+      await context.db.execute(
+        sql`truncate auth_users, auth_rate_limits, auth_verifications cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      await context.db.execute(sql`update auth_users set email_verified=true`);
+      const signIn = await body("sign-in/email").send(credentials).expect(200);
+      const cookie = signIn
+        .get("Set-Cookie")!
+        .find((v) => v.includes("session_token="))!
+        .split(";")[0]!;
+      await body("request-password-reset")
+        .send({ email: credentials.email })
+        .expect(200);
+      const link = new URL(
+        transport.sendMail.mock.calls
+          .at(-1)![0]
+          .text.match(/https:\/\/\S+/)![0],
+      );
+      const callback = await request(app.getHttpServer())
+        .get(link.pathname + link.search)
+        .set("Host", host)
+        .expect(302);
+      const location = new URL(callback.headers.location!);
+      expect(location.origin + location.pathname).toBe(origin + "/sign-in");
+      const token = location.searchParams.get("token");
+      expect(token).toBeTruthy();
+      const newPassword = randomBytes(24).toString("hex");
+      await body("reset-password").send({ token, newPassword }).expect(200);
+      await body("reset-password")
+        .send({ token, newPassword: credentials.password })
+        .expect(400);
+      await body("sign-in/email").send(credentials).expect(401);
+      await body("sign-in/email")
+        .send({ ...credentials, password: newPassword })
+        .expect(200);
+      const oldSession = await request(app.getHttpServer())
+        .get("/v1/auth/get-session")
+        .set("Host", host)
+        .set("Cookie", cookie)
+        .expect(200);
+      expect(oldSession.body).toBeNull();
+    });
+    it("supports credentialed preflight and actual responses on protected Nest routes only for configured browser origins", async () => {
+      const api = request(app.getHttpServer());
+      const preflight = await api
+        .options("/v1/probe")
+        .set("Host", host)
+        .set("Origin", origin)
+        .set("Access-Control-Request-Method", "POST")
+        .set("Access-Control-Request-Headers", "content-type,idempotency-key")
+        .expect(204);
+      expect(preflight.headers["access-control-allow-origin"]).toBe(origin);
+      expect(preflight.headers["access-control-allow-credentials"]).toBe(
+        "true",
+      );
+      expect(
+        preflight.headers["access-control-allow-headers"]?.toLowerCase(),
+      ).toContain("idempotency-key");
+      const actual = await api
+        .get("/v1/probe")
+        .set("Host", host)
+        .set("Origin", origin)
+        .expect(401);
+      expect(actual.headers["access-control-allow-origin"]).toBe(origin);
+      expect(actual.headers.vary).toContain("Origin");
+      await context.db.execute(
+        sql`truncate auth_users,auth_rate_limits cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      await context.db.execute(sql`update auth_users set email_verified=true`);
+      const signedIn = await body("sign-in/email")
+        .send(credentials)
+        .expect(200);
+      await context.db.execute(
+        sql`insert into app_profiles(user_id,role) values (${signedIn.body.user.id},'admin')`,
+      );
+      const cookie = signedIn
+        .get("Set-Cookie")!
+        .find((value) => value.includes("session_token="))!
+        .split(";")[0]!;
+      const allowed = await api
+        .get("/v1/probe")
+        .set("Host", host)
+        .set("Origin", origin)
+        .set("Cookie", cookie)
+        .expect(200, { actor: signedIn.body.user.id });
+      expect(allowed.headers["access-control-allow-origin"]).toBe(origin);
+      expect(allowed.headers["access-control-allow-credentials"]).toBe("true");
+      const untrusted = await api
+        .get("/v1/probe")
+        .set("Host", host)
+        .set("Origin", "https://elsewhere.example")
+        .expect(403);
+      expect(untrusted.headers["access-control-allow-origin"]).toBeUndefined();
+      vi.stubEnv("BETTER_AUTH_URL", undefined);
+      const plain = await api
+        .get("/v1/health")
+        .set("Origin", origin)
+        .set("Host", host)
+        .expect(200);
+      expect(plain.headers["access-control-allow-origin"]).toBeUndefined();
     });
     it("bounds both declared and chunked authentication bodies", async () => {
       await body("sign-in/email")
@@ -293,63 +485,52 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       await context.db.execute(
         sql`truncate auth_users, auth_rate_limits cascade`,
       );
-      const protectedApp = await NestFactory.create(ProtectedModule, {
-        logger: false,
-      });
-      try {
-        await protectedApp.init();
-        const read = () =>
-          request(protectedApp.getHttpServer()).get("/probe").set("Host", host);
-        const update = () =>
-          request(protectedApp.getHttpServer())
-            .post("/probe")
-            .set("Host", host)
-            .set("Origin", origin);
-        await read().expect(401);
-        await body("sign-up/email").send(credentials).expect(200);
-        await context.db.execute(
-          sql`update auth_users set email_verified=true`,
-        );
-        const signIn = await body("sign-in/email")
-          .send(credentials)
-          .expect(200);
-        const cookie = signIn
-          .get("Set-Cookie")!
-          .find((c) => c.includes("session_token="))!
-          .split(";")[0]!;
-        await read().set("Cookie", cookie).expect(403);
-        await context.db.execute(
-          sql`insert into app_profiles (user_id,role) values (${signIn.body.user.id},'admin') on conflict (user_id) do update set role='admin'`,
-        );
-        await read()
-          .set("Cookie", cookie)
-          .expect(200, { actor: signIn.body.user.id });
-        await update()
-          .set("Cookie", cookie)
-          .send({ totpVerifiedAt: new Date() })
-          .expect(403);
-        await context.db.execute(
-          sql`update auth_users set two_factor_enabled=true`,
-        );
-        await context.db.execute(
-          sql`update auth_sessions set totp_verified_at=now()-interval '9 minutes'`,
-        );
-        await update().set("Cookie", cookie).expect(201);
-        await update()
-          .set("Origin", "https://other.example")
-          .set("Cookie", cookie)
-          .expect(403);
-        await context.db.execute(
-          sql`update auth_sessions set totp_verified_at=now()-interval '10 minutes 1 second'`,
-        );
-        await update().set("Cookie", cookie).expect(403);
-        await context.db.execute(sql`update app_profiles set suspended=true`);
-        await read().set("Cookie", cookie).expect(403);
-        await body("sign-out").set("Cookie", cookie).send({}).expect(200);
-        await read().set("Cookie", cookie).expect(401);
-      } finally {
-        await protectedApp.close();
-      }
+      const read = () =>
+        request(app.getHttpServer()).get("/v1/probe").set("Host", host);
+      const update = () =>
+        request(app.getHttpServer())
+          .post("/v1/probe")
+          .set("Host", host)
+          .set("Origin", origin)
+          .send({});
+      await read().expect(401);
+      await body("sign-up/email").send(credentials).expect(200);
+      await context.db.execute(sql`update auth_users set email_verified=true`);
+      const signIn = await body("sign-in/email").send(credentials).expect(200);
+      const cookie = signIn
+        .get("Set-Cookie")!
+        .find((c) => c.includes("session_token="))!
+        .split(";")[0]!;
+      await read().set("Cookie", cookie).expect(403);
+      await context.db.execute(
+        sql`insert into app_profiles (user_id,role) values (${signIn.body.user.id},'admin') on conflict (user_id) do update set role='admin'`,
+      );
+      await read()
+        .set("Cookie", cookie)
+        .expect(200, { actor: signIn.body.user.id });
+      await update()
+        .set("Cookie", cookie)
+        .send({ totpVerifiedAt: new Date() })
+        .expect(403);
+      await context.db.execute(
+        sql`update auth_users set two_factor_enabled=true`,
+      );
+      await context.db.execute(
+        sql`update auth_sessions set totp_verified_at=now()-interval '9 minutes'`,
+      );
+      await update().set("Cookie", cookie).expect(201);
+      await update()
+        .set("Origin", "https://other.example")
+        .set("Cookie", cookie)
+        .expect(403);
+      await context.db.execute(
+        sql`update auth_sessions set totp_verified_at=now()-interval '10 minutes 1 second'`,
+      );
+      await update().set("Cookie", cookie).expect(403);
+      await context.db.execute(sql`update app_profiles set suspended=true`);
+      await read().set("Cookie", cookie).expect(403);
+      await body("sign-out").set("Cookie", cookie).send({}).expect(200);
+      await read().set("Cookie", cookie).expect(401);
     });
     it("shares sign-in limits with a second API instance", async () => {
       await context.db.execute(sql`truncate auth_rate_limits`);
@@ -358,7 +539,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           .send({ ...credentials, email: "absent@example.invalid" })
           .expect(401);
       await app.close();
-      app = await createApp();
+      app = await createApp(ApplicationWithProbe);
       await app.init();
       await body("sign-in/email").send(credentials).expect(429);
     });

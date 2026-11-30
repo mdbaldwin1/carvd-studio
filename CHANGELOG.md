@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The API now supports verified administrator and affiliate sign-in. Sensitive administrator actions require a recent authenticator code.
+- Administrator and affiliate sign-in supports single-use email verification links and password recovery that signs out existing sessions. Sensitive administrator actions require a recent authenticator code.
 - The licensing API can issue complimentary licenses and replace active keys with an auditable history. Existing offline certificates remain valid after replacement.
 
 - Free Heron oak-and-walnut cabinet design study with an editable Carvd project, cut-list report, real app views and a joinery walkthrough; replaces the desktop shelf showcase.

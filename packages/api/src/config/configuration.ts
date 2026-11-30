@@ -106,6 +106,13 @@ function exactOrigin(value: string, variable: string, hosted: boolean): string {
   throw new ConfigurationError(variable);
 }
 
+// The library's plural environment setting overrides a supplied singular key.
+// Both identity and bootstrap validate the same deployment contract.
+function rejectAuthSecretOverride() {
+  if (process.env.BETTER_AUTH_SECRETS !== undefined)
+    throw new ConfigurationError("BETTER_AUTH_SECRETS");
+}
+
 @Injectable()
 export class Configuration {
   private readonly encryption =
@@ -113,12 +120,9 @@ export class Configuration {
     process.env.FIELD_ENCRYPTION_KEY_RING !== undefined
       ? readEncryptionKeyRing()
       : undefined;
-  get auth(): AuthConfiguration {
+  get authBoundary(): Omit<AuthConfiguration, "secret"> {
     const deployment = this.deploymentEnvironment;
     const hosted = deployment === "production" || deployment === "preview";
-    const secret = required("BETTER_AUTH_SECRET");
-    if (Buffer.byteLength(secret) < 32)
-      throw new ConfigurationError("BETTER_AUTH_SECRET");
     const baseURL = exactOrigin(
       required("BETTER_AUTH_URL"),
       "BETTER_AUTH_URL",
@@ -143,12 +147,25 @@ export class Configuration {
       allowedHosts.add(host);
     }
     return {
-      secret,
       baseURL,
       trustedOrigins: [...trustedOrigins],
       allowedHosts: [...allowedHosts],
       secureCookies: baseURL.startsWith("https:"),
     };
+  }
+  get auth(): AuthConfiguration {
+    rejectAuthSecretOverride();
+    const secret = required("BETTER_AUTH_SECRET");
+    if (
+      Buffer.byteLength(secret) < 32 ||
+      [
+        process.env.ADMIN_BOOTSTRAP_HMAC_SECRET,
+        process.env.LICENSE_KEY_HMAC_PEPPER,
+        process.env.DEVICE_ID_HMAC_PEPPER,
+      ].includes(secret)
+    )
+      throw new ConfigurationError("BETTER_AUTH_SECRET");
+    return { ...this.authBoundary, secret };
   }
   get identityMail() {
     const url = required("AUTH_SMTP_URL");
@@ -160,6 +177,7 @@ export class Configuration {
     return { url, from: required("AUTH_EMAIL_FROM") };
   }
   get adminBootstrap() {
+    rejectAuthSecretOverride();
     const secret = required("ADMIN_BOOTSTRAP_HMAC_SECRET");
     if (
       Buffer.byteLength(secret) < 32 ||

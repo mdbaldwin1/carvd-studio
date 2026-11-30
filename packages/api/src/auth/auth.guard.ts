@@ -8,7 +8,7 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { AuthService, type AuthenticatedRequest, type Role } from "./auth";
-import { REQUIRED_ROLES } from "./roles.decorator";
+import { OWN_AFFILIATE_HISTORY, REQUIRED_ROLES } from "./roles.decorator";
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -24,9 +24,13 @@ export class AuthGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
+    const ownHistory =
+      principal.role === "affiliate" &&
+      ["GET", "HEAD"].includes(request.method) &&
+      this.reflector.get<boolean>(OWN_AFFILIATE_HISTORY, context.getHandler());
     if (
       !principal.emailVerified ||
-      principal.suspended ||
+      (principal.suspended && !ownHistory) ||
       (roles && !roles.includes(principal.role))
     )
       throw new ForbiddenException();

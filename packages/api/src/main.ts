@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import {
+  type Type,
   NotFoundException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
@@ -15,14 +16,19 @@ import { ApiExceptionFilter } from "./common/filters/api-exception.filter";
 import { ApiResponseInterceptor } from "./common/interceptors/api-response.interceptor";
 import { strictValidationPipe } from "./common/validation";
 
-export async function createApp(): Promise<NestExpressApplication> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+export async function createApp(
+  rootModule: Type = AppModule,
+): Promise<NestExpressApplication> {
+  const app = await NestFactory.create<NestExpressApplication>(rootModule, {
     rawBody: true,
     bodyParser: false,
   });
   app.setGlobalPrefix("v1");
   app.use(requestIdMiddleware);
   const auth = app.get(AuthService);
+  app.use((req: Request, res: Response, next: NextFunction) =>
+    auth.cors(req, res, next),
+  );
   app
     .getHttpAdapter()
     .getInstance()

@@ -3,12 +3,14 @@ import { ExecutionContextHost } from "@nestjs/core/helpers/execution-context-hos
 import { Reflector } from "@nestjs/core";
 import { describe, expect, it } from "vitest";
 import { AuthGuard } from "./auth.guard";
-import { RequireRole } from "./roles.decorator";
+import { RequireRole, RequireOwnAffiliateHistory } from "./roles.decorator";
 import type { Principal } from "./auth";
 
 class Probe {
   @RequireRole("affiliate")
   affiliate() {}
+  @RequireOwnAffiliateHistory()
+  history() {}
   @RequireRole("admin")
   admin() {}
 }
@@ -22,8 +24,12 @@ describe("protected API authorization", () => {
     emailVerified: true,
     totpVerifiedAt: null,
   };
-  async function authorize(route: keyof Probe, principal: Principal | null) {
-    const request = { body: { role: "admin", emailVerified: true } };
+  async function authorize(
+    route: keyof Probe,
+    principal: Principal | null,
+    method = "GET",
+  ) {
+    const request = { method, body: { role: "admin", emailVerified: true } };
     const guard = new AuthGuard(new Reflector(), {
       principal: async () => principal,
     });
@@ -61,6 +67,29 @@ describe("protected API authorization", () => {
       );
     },
   );
+  it("allows a verified suspended affiliate to read only explicitly marked own history", async () => {
+    const principal = {
+      ...customer,
+      role: "affiliate" as const,
+      suspended: true,
+    };
+    expect(await authorize("history", principal)).toHaveProperty(
+      "auth.userId",
+      principal.userId,
+    );
+    await expect(
+      authorize("history", principal, "POST"),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      authorize("affiliate", principal, "POST"),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      authorize("history", { ...principal, role: "customer" }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      authorize("history", { ...principal, emailVerified: false }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
   it("denies a suspended affiliate and an unverified administrator", async () => {
     await expect(
       authorize("affiliate", {

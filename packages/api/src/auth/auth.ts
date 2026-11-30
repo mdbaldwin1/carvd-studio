@@ -14,9 +14,9 @@ import { fromNodeHeaders } from "better-auth/node";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, sql } from "drizzle-orm";
 import { isIP } from "node:net";
-import nodemailer from "nodemailer";
+import { identityMail } from "./auth-mail";
 import getRawBody from "raw-body";
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import {
   Configuration,
   ConfigurationError,
@@ -55,15 +55,7 @@ function createIdentity(
   settings: AuthConfiguration,
   config: Configuration,
 ) {
-  async function mail(to: string, subject: string, url: string) {
-    const settings = config.identityMail;
-    await nodemailer.createTransport(settings.url).sendMail({
-      from: settings.from,
-      to,
-      subject,
-      text: subject + "\n\n" + url,
-    });
-  }
+  const mail = identityMail(db, settings, config);
   return betterAuth({
     appName: "Carvd Studio",
     basePath: "/v1/auth",
@@ -84,19 +76,19 @@ function createIdentity(
     }),
     // Adapter and SMTP diagnostics can contain credentials, addresses and bound values.
     logger: { disabled: true },
+    onAPIError: { throw: true },
     telemetry: { enabled: false },
     rateLimit: { enabled: true, storage: "database" },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
-      sendResetPassword: ({ user, url }) =>
-        mail(user.email, "Reset your Carvd Studio password", url),
+      sendResetPassword: mail.sendReset,
     },
     emailVerification: {
       sendOnSignUp: true,
-      sendVerificationEmail: ({ user, url }) =>
-        mail(user.email, "Verify your Carvd Studio email", url),
+      expiresIn: mail.verificationLifetimeSeconds,
+      sendVerificationEmail: mail.sendVerification,
     },
     session: { cookieCache: { enabled: false } },
     advanced: {
@@ -143,6 +135,12 @@ function createIdentity(
       }),
     ],
     hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/verify-email")
+          return {
+            context: { query: await mail.claimVerification(ctx.query?.token) },
+          };
+      }),
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/two-factor/verify-totp") return;
         const result = ctx.context.returned;
@@ -230,22 +228,44 @@ export class AuthService {
       totpVerifiedAt: session.totpVerifiedAt,
     };
   }
+  cors(req: Request, res: Response, next: NextFunction) {
+    res.vary("Origin");
+    const origin = req.headers.origin;
+    if (!origin) return next();
+    let boundary: Configuration["authBoundary"];
+    try {
+      boundary = this.configuration.authBoundary;
+    } catch (error) {
+      // Licensing clients keep working independently of web sign-in configuration.
+      if (error instanceof ConfigurationError) return next();
+      throw error;
+    }
+    if (
+      !boundary.trustedOrigins.includes(origin) ||
+      !boundary.allowedHosts.includes(req.headers.host?.toLowerCase() ?? "")
+    ) {
+      if (req.method === "OPTIONS") throw new ForbiddenException();
+      return next();
+    }
+    res
+      .set("Access-Control-Allow-Origin", origin)
+      .set("Access-Control-Allow-Credentials", "true");
+    if (req.method !== "OPTIONS") return next();
+    res
+      .set(
+        "Access-Control-Allow-Methods",
+        "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+      )
+      .set(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Idempotency-Key, X-Request-ID",
+      )
+      .status(204)
+      .end();
+  }
   async handle(req: Request, res: Response) {
     res.set("Cache-Control", "no-store").set("Referrer-Policy", "no-referrer");
     const settings = this.settingsFor(req);
-    res.vary("Origin");
-    if (req.headers.origin)
-      res
-        .set("Access-Control-Allow-Origin", req.headers.origin)
-        .set("Access-Control-Allow-Credentials", "true");
-    if (req.method === "OPTIONS") {
-      res
-        .set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        .set("Access-Control-Allow-Headers", "Content-Type")
-        .status(204)
-        .end();
-      return;
-    }
     const headers = this.headers(req);
     let body: Uint8Array<ArrayBuffer> | undefined;
     if (req.method !== "GET" && req.method !== "HEAD") {
