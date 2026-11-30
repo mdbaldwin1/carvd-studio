@@ -561,6 +561,25 @@ export class CommerceRepository {
             sql`${legacyActivationReleases.licenseId} in (${uuidValues(reconciledLicenseIds)})`,
           )
       : [];
+    for (const [index, row] of eligibleInstances.entries()) {
+      const licenseId = licenseRows.find(
+        (license) => license.sourceLicenseId === row.licenseId,
+      )!.id;
+      const activationId = incomingActivationIds[index]!;
+      if (
+        existingActivations.some(
+          (activation) =>
+            activation.licenseId !== licenseId &&
+            (activation.id === activationId ||
+              activation.legacyInstanceId === row.id),
+        )
+      )
+        report.conflicts.push({
+          code: "association_conflict",
+          recordId: safeId(row.id),
+        });
+    }
+    if (report.conflicts.length) throw new ImportConflictError(report);
     const activationRows = eligibleInstances.map((row) => {
       const licenseId = licenseRows.find(
         (l) => l.sourceLicenseId === row.licenseId,
@@ -597,19 +616,6 @@ export class CommerceRepository {
           existing?.carvdDeactivatedAt ?? release?.releasedAt ?? null,
       };
     });
-    for (const row of activationRows) {
-      const existing = existingActivations.find(
-        (activation) =>
-          activation.id === row.id ||
-          activation.legacyInstanceId === row.legacyInstanceId,
-      );
-      if (existing && existing.licenseId !== row.licenseId)
-        report.conflicts.push({
-          code: "association_conflict",
-          recordId: safeId(row.legacyInstanceId),
-        });
-    }
-    if (report.conflicts.length) throw new ImportConflictError(report);
     const providerOwnedActivations = activationRows.filter(
       (row) =>
         !existingActivations.some(

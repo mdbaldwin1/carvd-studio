@@ -158,6 +158,41 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           ],
         });
     });
+    it("does not let an intended-license instance hide the same legacy id on another license", async () => {
+      const first = manifest("First-Key");
+      first.instances.push({
+        id: "duplicated-legacy-instance",
+        licenseId: "license-1",
+        deviceName: "First Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(first, "apply");
+      const second = manifest("Second-Key");
+      second.customers[0]!.id = "customer-2";
+      second.orders[0]!.id = "order-2";
+      second.orders[0]!.customerId = "customer-2";
+      second.licenses[0]!.id = "license-2";
+      second.licenses[0]!.orderId = "order-2";
+      await context.commerce.applyLegacyManifest(second, "apply");
+      await context.db.execute(sql`
+        insert into activations (id, license_id, device_id_hash, device_name, legacy_instance_id, carvd_activated_at)
+        select '55555555-5555-4555-8555-555555555555', id, ${"b".repeat(64)}, 'Second Device', 'duplicated-legacy-instance', now()
+        from licenses where source = 'lemonsqueezy' and source_license_id = 'license-2'
+      `);
+
+      expect(
+        await context.commerce.applyLegacyManifest(first, "dry-run"),
+      ).toMatchObject({
+        ok: false,
+        conflicts: [
+          {
+            code: "association_conflict",
+            recordId: "duplicated-legacy-instance",
+          },
+        ],
+      });
+    });
     it("revokes siblings through persisted non-derived purchase and grant identities", async () => {
       const seed = manifest();
       await context.commerce.applyLegacyManifest(seed, "apply");
