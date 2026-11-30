@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./checkout-site";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const member = "00000000-0000-4000-8000-000000000001";
@@ -41,12 +42,11 @@ async function privateScreen(page: Page) {
 }
 test("claims an invitation, opens a referral and carries only the HttpOnly cookie to checkout", async ({
   page,
-  baseURL,
+  checkoutSite,
 }) => {
-  let role = "customer",
-    exchanges = 0;
+  let role = "customer";
   const claim = "one-use-private-fixture",
-    token = "opaque-browser-fixture";
+    token = checkoutSite.referralToken;
   await page.route("**/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/get-session"))
@@ -77,34 +77,14 @@ test("claims an invitation, opens a referral and carries only the HttpOnly cooki
       return route.fulfill({ json: { affiliateId: member } });
     }
     if (path.endsWith("/program")) return route.fulfill({ json: program });
-    if (path.endsWith("/exchange")) {
-      exchanges++;
-      expect(route.request().postDataJSON()).toEqual({
-        code: program.referralCode,
-      });
-      return route.fulfill({
-        headers: {
-          "set-cookie":
-            "carvd_referral=" + token + "; Path=/; HttpOnly; SameSite=Lax",
-        },
-        json: { accepted: true },
-      });
-    }
-    if (path.endsWith("/checkout/sessions")) {
-      expect((await route.request().allHeaders()).cookie).toContain(token);
-      expect(route.request().postDataJSON()).toEqual({
-        offering: "desktop-v1-perpetual",
-      });
-      return route.fulfill({
-        json: { url: "https://checkout.stripe.com/c/pay/affiliate-fixture" },
-      });
-    }
+    if (path.endsWith("/exchange") || path.endsWith("/checkout/sessions"))
+      return route.continue();
     return route.fulfill({ status: 404 });
   });
   await page.route("https://checkout.stripe.com/**", (r) =>
     r.fulfill({ body: "Hosted checkout fixture" }),
   );
-  await page.goto("/sign-in");
+  await page.goto(checkoutSite.origin + "/sign-in");
   const accept = page.getByRole("button", { name: "Accept agreement" });
   await expect(accept).toBeDisabled();
   await privateScreen(page);
@@ -121,7 +101,7 @@ test("claims an invitation, opens a referral and carries only the HttpOnly cooki
   await expect(
     page.getByRole("button", { name: /buy license/i }).first(),
   ).toBeVisible();
-  await expect(page).toHaveURL(baseURL + "/pricing");
+  await expect(page).toHaveURL(checkoutSite.origin + "/pricing");
   const exposed = await page.evaluate(() =>
     JSON.stringify([
       document.cookie,
@@ -134,14 +114,17 @@ test("claims an invitation, opens a referral and carries only the HttpOnly cooki
   for (const secret of [program.referralCode, token, claim])
     expect(exposed).not.toContain(secret);
   expect(metrics).toEqual([]);
-  expect(exchanges).toBe(1);
+  expect(checkoutSite.exchanges).toEqual([{ code: program.referralCode }]);
   await page
     .getByRole("button", { name: /buy license/i })
     .first()
     .click();
-  await expect(page).toHaveURL(
-    "https://checkout.stripe.com/c/pay/affiliate-fixture",
-  );
+  await expect(page).toHaveURL(checkoutSite.hostedURL);
+  expect(checkoutSite.sessions).toHaveLength(1);
+  expect(checkoutSite.sessions[0]).toMatchObject({
+    body: { offering: "desktop-v1-perpetual" },
+    cookie: expect.stringContaining("carvd_referral=" + token),
+  });
 });
 test("refreshes reconciliation, reserves an exact batch and records its external payment after a balance change", async ({
   page,

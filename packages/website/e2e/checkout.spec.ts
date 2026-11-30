@@ -1,54 +1,51 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./checkout-site";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 test("returns from hosted Stripe in the same tab and observes webhook progress privately", async ({
   page,
   context,
-  baseURL,
+  checkoutSite,
 }) => {
-  let attempt = "",
-    reads = 0;
-  const hosted = "https://checkout.stripe.com/c/pay/fixture";
+  let reads = 0;
+  const { origin, hostedURL: hosted, referralToken } = checkoutSite;
   await context.addCookies([
     {
       name: "carvd_referral",
-      value: "opaque-fixture",
-      url: baseURL!,
+      value: referralToken,
+      url: origin,
       httpOnly: true,
       sameSite: "Lax",
     },
   ]);
-  await page.route("**/v1/checkout/sessions", async (route) => {
-    expect(route.request().postDataJSON()).toEqual({
-      offering: "desktop-v1-perpetual",
-    });
-    expect((await route.request().allHeaders()).cookie).toContain(
-      "carvd_referral=opaque-fixture",
-    );
-    attempt = route.request().headers()["idempotency-key"]!;
-    expect(attempt).toMatch(/^[0-9a-f-]{36}$/);
-    await route.fulfill({ json: { url: hosted } });
-  });
   await page.route(hosted, (route) =>
     route.fulfill({
       contentType: "text/html",
       body:
-        '<a href="' + baseURL + '/checkout/success">Return to Carvd Studio</a>',
+        '<a href="' + origin + '/checkout/success">Return to Carvd Studio</a>',
     }),
   );
   await page.route("**/v1/checkout/status", async (route) => {
     expect(route.request().method()).toBe("GET");
-    expect(route.request().headers()["idempotency-key"]).toBe(attempt);
+    expect(route.request().headers()["idempotency-key"]).toBe(
+      checkoutSite.sessions[0]?.attempt,
+    );
     await route.fulfill({
       json: { status: ++reads === 1 ? "pending" : "fulfilled" },
     });
   });
-  await page.goto("/pricing");
+  await page.goto(origin + "/pricing");
   await page
     .getByRole("button", { name: /buy license/i })
     .first()
     .click();
   await expect(page).toHaveURL(hosted);
+  expect(checkoutSite.sessions).toHaveLength(1);
+  expect(checkoutSite.sessions[0]).toMatchObject({
+    body: { offering: "desktop-v1-perpetual" },
+    cookie: expect.stringContaining("carvd_referral=" + referralToken),
+    attempt: expect.stringMatching(/^[0-9a-f-]{36}$/),
+  });
   await page.getByRole("link", { name: "Return to Carvd Studio" }).click();
   await expect(page.getByRole("status")).toContainText("Check your email");
   expect(context.pages()).toHaveLength(1);
@@ -58,7 +55,7 @@ test("returns from hosted Stripe in the same tab and observes webhook progress p
       .count(),
   ).toBe(0);
   for (const path of ["/checkout/success", "/checkout/cancel"]) {
-    await page.goto(path);
+    await page.goto(origin + path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await page.addScriptTag({ path: require.resolve("axe-core/axe.min.js") });
     const violations = await page.evaluate(async () =>
