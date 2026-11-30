@@ -243,12 +243,18 @@ describe("licensing service boundary", () => {
     repository.deactivateInstallation
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
-    expect(await service.deactivate(input)).toEqual({ deactivated: true });
-    expect(await service.deactivate(input)).toEqual({ deactivated: true });
+    const deactivation = { ...input, legacyInstanceId: "opaque-instance" };
+    expect(await service.deactivate(deactivation)).toEqual({
+      deactivated: true,
+    });
+    expect(await service.deactivate(deactivation)).toEqual({
+      deactivated: true,
+    });
     const mutation = repository.deactivateInstallation.mock.calls[0]![0];
     expect(mutation).toEqual({
       keyHmac: expect.stringMatching(/^[a-f0-9]{64}$/),
       deviceIdHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      legacyInstanceId: "opaque-instance",
       at,
     });
     expect(JSON.stringify(mutation)).not.toContain(installationId);

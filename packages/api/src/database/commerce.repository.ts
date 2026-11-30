@@ -477,6 +477,7 @@ export class CommerceRepository {
         deactivatedAt:
           row.deactivatedAt === null ? null : new Date(row.deactivatedAt),
         carvdActivatedAt: null,
+        carvdDeactivatedAt: existing?.carvdDeactivatedAt ?? null,
       };
     });
     for (const row of activationRows) {
@@ -494,7 +495,9 @@ export class CommerceRepository {
       (row) =>
         !existingActivations.some(
           (existing) =>
-            existing.id === row.id && existing.carvdActivatedAt !== null,
+            existing.id === row.id &&
+            (existing.carvdActivatedAt !== null ||
+              existing.carvdDeactivatedAt !== null),
         ),
     );
     report.skipped.activations +=
@@ -512,6 +515,7 @@ export class CommerceRepository {
         !staleInstanceIds.has(license.sourceLicenseId) &&
         existing.legacyInstanceId !== null &&
         existing.carvdActivatedAt === null &&
+        existing.carvdDeactivatedAt === null &&
         existing.deactivatedAt === null &&
         !eligibleInstances.some(
           (row) =>
@@ -523,6 +527,7 @@ export class CommerceRepository {
           ...existing,
           legacyInstanceId: existing.legacyInstanceId,
           carvdActivatedAt: null,
+          carvdDeactivatedAt: null,
           deactivatedAt: new Date(manifest.instanceSnapshot!.capturedAt),
         });
       }
@@ -672,6 +677,7 @@ export class CommerceRepository {
             and(
               eq(activations.id, row.id),
               isNull(activations.carvdActivatedAt),
+              isNull(activations.carvdDeactivatedAt),
             ),
           );
       } else {

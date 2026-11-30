@@ -45,6 +45,7 @@ export interface ValidateLicenseResponse {
 export interface DeactivateLicenseRequest {
   licenseKey: string;
   installationId: string;
+  legacyInstanceId?: string;
 }
 
 export interface DeactivateLicenseResponse {

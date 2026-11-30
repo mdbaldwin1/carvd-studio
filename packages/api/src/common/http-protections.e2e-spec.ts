@@ -32,6 +32,12 @@ describe("global HTTP protections", () => {
         );
       },
     );
+    vi.spyOn(repository, "deactivateInstallation").mockImplementation(
+      async () => {
+        domainCalls++;
+        throw new Error("database unavailable");
+      },
+    );
     await app.init();
   });
   beforeEach(() => {
@@ -265,6 +271,35 @@ describe("global HTTP protections", () => {
       );
     },
   );
+
+  it.each([null, 42, " ", "contains\0nul", "x".repeat(257)])(
+    "rejects invalid legacy deactivation identity: %j",
+    async (legacyInstanceId) => {
+      assertError(
+        await request(app.getHttpServer())
+          .post("/v1/licenses/deactivate")
+          .send({
+            licenseKey: input.licenseKey,
+            installationId: input.installationId,
+            legacyInstanceId,
+          })
+          .expect(400),
+      );
+    },
+  );
+
+  it("accepts bounded legacy deactivation identity at the request boundary", async () => {
+    const response = await request(app.getHttpServer())
+      .post("/v1/licenses/deactivate")
+      .send({
+        licenseKey: input.licenseKey,
+        installationId: input.installationId,
+        legacyInstanceId: "legacy-instance",
+      })
+      .expect(500);
+    assertError(response, "internal_error");
+    expect(domainCalls).toBe(1);
+  });
 
   it("redacts unexpected domain errors and accepts valid 1.x client metadata", async () => {
     const response = await request(app.getHttpServer())

@@ -258,6 +258,38 @@ describe('certificate-first license lifecycle', () => {
     expect(getStoredLicenseKey()).toBe('PAID-KEY');
   });
 
+  it('claims an unmigrated legacy slot before deactivating and clearing its retry identity', async () => {
+    seedLegacy();
+    vi.mocked(activateRemoteLicense).mockRejectedValueOnce(new LicenseApiError('network_error', true));
+    expect(await verifyLicense('PAID-KEY')).toMatchObject({ valid: true, migrationPending: true });
+
+    vi.mocked(activateRemoteLicense).mockResolvedValue({
+      licenseId: 'license-id',
+      activationId: 'activation-id',
+      certificate: certificate()
+    });
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(activateRemoteLicense).toHaveBeenCalledTimes(1);
+    expect(deactivateRemoteLicense).toHaveBeenCalledWith('PAID-KEY', id, 'legacy-instance');
+    expect(getStoredLicenseKey()).toBeNull();
+    expect(state.persisted.has('license_instance_id')).toBe(false);
+  });
+
+  it('retries legacy deactivation with the same retained identity after a lost response', async () => {
+    seedLegacy();
+    vi.mocked(deactivateRemoteLicense)
+      .mockRejectedValueOnce(new LicenseApiError('network_error', true))
+      .mockResolvedValueOnce({ deactivated: true });
+
+    expect(await deactivateLicenseKey()).toMatchObject({ success: false });
+    expect(state.persisted.get('license_instance_id')).toBe('legacy-instance');
+    expect(getStoredLicenseKey()).toBe('PAID-KEY');
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(deactivateRemoteLicense).toHaveBeenNthCalledWith(1, 'PAID-KEY', id, 'legacy-instance');
+    expect(deactivateRemoteLicense).toHaveBeenNthCalledWith(2, 'PAID-KEY', id, 'legacy-instance');
+    expect(getStoredLicenseKey()).toBeNull();
+  });
+
   it('waits for in-flight activation before freeing its slot and clearing local state', async () => {
     let complete!: (value: { licenseId: string; activationId: string; certificate: string }) => void;
     vi.mocked(activateRemoteLicense).mockReturnValueOnce(

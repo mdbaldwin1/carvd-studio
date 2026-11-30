@@ -163,6 +163,7 @@ export const activations = pgTable(
     activatedAt: time("activated_at").notNull().defaultNow(),
     deactivatedAt: time("deactivated_at"),
     carvdActivatedAt: time("carvd_activated_at"),
+    carvdDeactivatedAt: time("carvd_deactivated_at"),
   },
   (t) => [
     uniqueIndex("active_license_device")

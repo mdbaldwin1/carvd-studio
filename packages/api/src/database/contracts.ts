@@ -15,7 +15,8 @@ export interface ActivationMutation {
 export type DeactivationMutation = Pick<
   ActivationMutation,
   "keyHmac" | "deviceIdHash" | "at"
->;
+> &
+  Pick<ActivationMutation, "legacyInstanceId">;
 export interface ActivationMutationResult {
   licenseId: string;
   activationId: string;

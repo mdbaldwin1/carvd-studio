@@ -15,6 +15,13 @@
       "when": 1794860000000,
       "tag": "0001_instance_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796058728629,
+      "tag": "0002_carvd_deactivation_authority",
+      "breakpoints": true
     }
   ]
 }

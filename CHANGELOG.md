@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Release an imported Lemon Squeezy activation when an unmigrated desktop installation is deactivated after an outage, so the customer's device slot is not stranded.
 - Keep the licensing API alive through idle database disconnects and release idle connections safely when Vercel suspends a function instance.
 - Acknowledge successful Lemon Squeezy webhook deliveries with HTTP 200, prevent test migration destination overrides, and reject PostgreSQL-incompatible legacy import values consistently before dry-run or apply.
 - Keep full refunds authoritative independently of license updates, reconcile complete provider instance exports without disturbing Carvd activations, preserve partial-refund access, protect migration credentials, and isolate preview licensing rehearsals.

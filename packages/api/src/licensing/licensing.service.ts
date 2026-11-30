@@ -105,7 +105,12 @@ export class LicensingService {
   async deactivate(
     request: DeactivateLicenseRequest,
   ): Promise<DeactivateLicenseResponse> {
-    await this.repository.deactivateInstallation(this.identity(request));
+    await this.repository.deactivateInstallation({
+      ...this.identity(request),
+      ...(request.legacyInstanceId === undefined
+        ? {}
+        : { legacyInstanceId: request.legacyInstanceId }),
+    });
     return { deactivated: true };
   }
 }

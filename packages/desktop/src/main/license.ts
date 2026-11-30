@@ -226,7 +226,12 @@ async function deactivate(): Promise<{ success: boolean; error?: string }> {
   const key = getStoredLicenseKey();
   if (!key) return { success: true };
   try {
-    if (!isDevTestKey(key)) await deactivateRemoteLicense(key, getInstallationId());
+    if (!isDevTestKey(key)) {
+      const installationId = getInstallationId();
+      const legacyInstanceId = store.get('license_instance_id');
+      if (typeof legacyInstanceId === 'string') await deactivateRemoteLicense(key, installationId, legacyInstanceId);
+      else await deactivateRemoteLicense(key, installationId);
+    }
     for (const name of [
       'license_key',
       'license_data',

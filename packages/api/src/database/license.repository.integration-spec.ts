@@ -72,6 +72,66 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ).activationId,
       ).not.toBe(first.activationId);
     });
+    it("releases an imported legacy slot idempotently without allocating or spending replacement allowance", async () => {
+      const source = manifest();
+      source.instances.push({
+        id: "legacy-release",
+        licenseId: "license-1",
+        deviceName: "Offline Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.db.execute(sql`update licenses set status = 'disabled'`);
+      const release = {
+        ...activation("f".repeat(64)),
+        legacyInstanceId: "legacy-release",
+      };
+
+      expect(await context.licenses.deactivateInstallation(release)).toBe(true);
+      expect(await context.licenses.deactivateInstallation(release)).toBe(true);
+      expect(
+        await context.db.execute(
+          sql`select deactivated_at is not null as released from activations where legacy_instance_id = 'legacy-release'`,
+        ),
+      ).toMatchObject({ rows: [{ released: true }], rowCount: 1 });
+      expect(
+        await context.db.execute(
+          sql`select migration_replacement_used_at from licenses`,
+        ),
+      ).toMatchObject({
+        rows: [{ migration_replacement_used_at: null }],
+        rowCount: 1,
+      });
+    });
+    it("keeps retry targeting stable when device and legacy evidence name different active rows", async () => {
+      const source = manifest();
+      source.licenses[0]!.activationLimit = 2;
+      source.instances.push({
+        id: "legacy-collision",
+        licenseId: "license-1",
+        deviceName: "Legacy Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.licenses.activateInstallation(activation("f".repeat(64)));
+      const release = {
+        ...activation("f".repeat(64)),
+        legacyInstanceId: "legacy-collision",
+      };
+
+      expect(await context.licenses.deactivateInstallation(release)).toBe(true);
+      expect(await context.licenses.deactivateInstallation(release)).toBe(true);
+      expect(
+        await context.db.execute(
+          sql`select legacy_instance_id from activations where deactivated_at is null`,
+        ),
+      ).toMatchObject({
+        rows: [{ legacy_instance_id: "legacy-collision" }],
+        rowCount: 1,
+      });
+    });
     it("permits exactly one simultaneous final-slot activation", async () => {
       const results = await Promise.allSettled([
         context.licenses.activateInstallation(activation("a".repeat(64))),

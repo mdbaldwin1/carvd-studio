@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { LicenseSecurityError } from "../licensing/contracts/license.contracts";
 import { DRIZZLE_DATABASE, type DatabaseAccess } from "./database.provider";
 import { activations, entitlements, licenses } from "./schema";
@@ -193,19 +193,48 @@ export class LicenseRepository implements EntitlementReader {
         .where(
           and(
             eq(activations.licenseId, license.id),
-            eq(activations.deviceIdHash, input.deviceIdHash),
+            input.legacyInstanceId
+              ? or(
+                  eq(activations.deviceIdHash, input.deviceIdHash),
+                  eq(activations.legacyInstanceId, input.legacyInstanceId),
+                )
+              : eq(activations.deviceIdHash, input.deviceIdHash),
           ),
         );
       if (!matching.length) return false;
+      const deviceMatches = matching.filter(
+        (row) => row.deviceIdHash === input.deviceIdHash,
+      );
+      // Once this device has ever been the target, retries must remain bound to
+      // it rather than falling through to a different active legacy row.
+      if (
+        deviceMatches.length &&
+        !deviceMatches.some((row) => row.deactivatedAt === null)
+      )
+        return true;
+      const legacyMatches = matching.filter(
+        (row) =>
+          input.legacyInstanceId !== undefined &&
+          row.legacyInstanceId === input.legacyInstanceId,
+      );
+      const target =
+        deviceMatches.find((row) => row.deactivatedAt === null) ??
+        legacyMatches.find((row) => row.deactivatedAt === null);
+      if (!target && legacyMatches.length) {
+        const historical = legacyMatches[0]!;
+        if (historical.carvdDeactivatedAt === null)
+          await tx
+            .update(activations)
+            .set({ carvdDeactivatedAt: input.at })
+            .where(eq(activations.id, historical.id));
+        return true;
+      }
+      if (!target) return true;
       await tx
         .update(activations)
-        .set({ deactivatedAt: input.at })
+        .set({ deactivatedAt: input.at, carvdDeactivatedAt: input.at })
         .where(
-          and(
-            eq(activations.licenseId, license.id),
-            eq(activations.deviceIdHash, input.deviceIdHash),
-            isNull(activations.deactivatedAt),
-          ),
+          and(eq(activations.id, target.id), isNull(activations.deactivatedAt)),
         );
       return true;
     });

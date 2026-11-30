@@ -247,6 +247,75 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       ).toBe(1);
     });
 
+    it("releases an unmigrated imported slot while inactive without allocating or spending replacement allowance", async () => {
+      const source = manifest();
+      source.instances = [
+        {
+          id: "legacy-release",
+          licenseId: "license-1",
+          deviceName: "Offline Device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: null,
+        },
+      ];
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await context.db.execute(sql`update licenses set status = 'disabled'`);
+      const release = { ...identity, legacyInstanceId: "legacy-release" };
+
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect((await post("deactivate", release).expect(200)).body).toEqual({
+          deactivated: true,
+        });
+      await context.commerce.applyLegacyManifest(source, "apply");
+      expect(
+        await context.db.execute(
+          sql`select deactivated_at is not null as released from activations where legacy_instance_id = 'legacy-release'`,
+        ),
+      ).toMatchObject({ rows: [{ released: true }], rowCount: 1 });
+      expect(
+        await context.db.execute(
+          sql`select migration_replacement_used_at from licenses`,
+        ),
+      ).toMatchObject({
+        rows: [{ migration_replacement_used_at: null }],
+        rowCount: 1,
+      });
+    });
+
+    it("keeps an already provider-inactive legacy release authoritative if a later snapshot lists it active", async () => {
+      const source = manifest();
+      source.instances = [
+        {
+          id: "legacy-provider-inactive",
+          licenseId: "license-1",
+          deviceName: "Offline Device",
+          activatedAt: "2026-01-01T00:00:00Z",
+          deactivatedAt: "2026-02-01T00:00:00Z",
+        },
+      ];
+      await context.commerce.applyLegacyManifest(source, "apply");
+      await post("deactivate", {
+        ...identity,
+        legacyInstanceId: "legacy-provider-inactive",
+      }).expect(200);
+      source.instances[0]!.deactivatedAt = null;
+      await context.commerce.applyLegacyManifest(source, "apply");
+
+      expect(
+        await context.db.execute(
+          sql`select deactivated_at, carvd_deactivated_at from activations where legacy_instance_id = 'legacy-provider-inactive'`,
+        ),
+      ).toMatchObject({
+        rows: [
+          {
+            deactivated_at: "2026-02-01 00:00:00+00",
+            carvd_deactivated_at: expect.any(String),
+          },
+        ],
+        rowCount: 1,
+      });
+    });
+
     it("allows one migration replacement and preserves the consumed allowance after deactivation", async () => {
       const source = manifest();
       source.instances = [

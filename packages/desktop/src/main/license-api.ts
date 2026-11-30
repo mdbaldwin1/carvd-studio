@@ -169,10 +169,14 @@ export function validateRemoteLicense(licenseKey: string, installationId: string
   );
 }
 
-export function deactivateRemoteLicense(licenseKey: string, installationId: string): Promise<{ deactivated: true }> {
+export function deactivateRemoteLicense(
+  licenseKey: string,
+  installationId: string,
+  legacyInstanceId?: string
+): Promise<{ deactivated: true }> {
   return request(
     'deactivate',
-    { licenseKey, installationId },
+    { licenseKey, installationId, ...(legacyInstanceId ? { legacyInstanceId } : {}) },
     (body) => object(body) && fields(body, ['deactivated']) && body.deactivated === true
   );
 }

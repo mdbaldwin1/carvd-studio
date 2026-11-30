@@ -93,6 +93,17 @@ describe('provider-neutral Carvd licensing transport', () => {
     );
   });
 
+  it('includes retained legacy identity only for an unmigrated deactivation', async () => {
+    fetchMock.mockResolvedValue(response({ deactivated: true }));
+    expect(await deactivateRemoteLicense(key, installationId, 'legacy-instance')).toEqual({ deactivated: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/licenses\/deactivate$/),
+      expect.objectContaining({
+        body: JSON.stringify({ licenseKey: key, installationId, legacyInstanceId: 'legacy-instance' })
+      })
+    );
+  });
+
   it.each([
     {},
     { ...activated, certificate: 5 },
