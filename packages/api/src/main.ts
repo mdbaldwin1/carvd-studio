@@ -8,6 +8,7 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { NextFunction, Request, Response } from "express";
 import type { IncomingMessage } from "node:http";
 import { NestFactory } from "@nestjs/core";
+import { AuthService } from "./auth/auth";
 import { AppModule } from "./app.module";
 import { requestIdMiddleware } from "./common/middleware/request-id.middleware";
 import { ApiExceptionFilter } from "./common/filters/api-exception.filter";
@@ -21,6 +22,13 @@ export async function createApp(): Promise<NestExpressApplication> {
   });
   app.setGlobalPrefix("v1");
   app.use(requestIdMiddleware);
+  const auth = app.get(AuthService);
+  app
+    .getHttpAdapter()
+    .getInstance()
+    .all("/v1/auth/*splat", (req: Request, res: Response, next: NextFunction) =>
+      auth.handle(req, res).catch(next),
+    );
   const isWebhook = (req: IncomingMessage) =>
     /^\/v1\/webhooks\/lemonsqueezy\/?$/i.test((req as Request).path);
   app.use((req: Request, _res: Response, next: NextFunction) => {

@@ -13,6 +13,7 @@
     "test:unit": "vitest run src",
     "test:e2e": "vitest run test/app-bootstrap.e2e-spec.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "bootstrap-admin": "tsx src/auth/bootstrap-admin.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "legacy:export": "tsx scripts/export-lemonsqueezy.ts",
@@ -20,18 +21,22 @@
     "test:legacy": "vitest run src/commerce/legacy-import.service.spec.ts scripts/export-lemonsqueezy.test.ts scripts/import-legacy-licenses.test.ts"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "dependencies": {
+    "@better-auth/drizzle-adapter": "^1.7.29",
     "@neondatabase/serverless": "^1.2.1",
     "@nestjs/common": "^12.5.0",
     "@nestjs/core": "^12.5.0",
     "@nestjs/platform-express": "^12.5.0",
     "@vercel/functions": "^3.12.0",
+    "better-auth": "^1.7.29",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
+    "nodemailer": "^10.6.2",
+    "raw-body": "^4.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
   },
@@ -39,6 +44,7 @@
     "@eslint/js": "^9.39.5",
     "@types/express": "^5.0.6",
     "@types/node": "24.13.3",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "^6.0.3",
     "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^8.69.0",
@@ -47,7 +53,7 @@
     "eslint": "^9.39.3",
     "supertest": "^7.3.2",
     "tsx": "^4.21.0",
-    "typescript": "^5.6.3",
+    "typescript": "^5.9.3",
     "vitest": "^4.1.11",
     "ws": "^8.23.0"
   }

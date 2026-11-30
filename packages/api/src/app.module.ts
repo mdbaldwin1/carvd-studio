@@ -1,3 +1,4 @@
+import { AuthModule } from "./auth/auth.module";
 import { Module } from "@nestjs/common";
 import { HealthModule } from "./health/health.module";
 import { LicensingModule } from "./licensing/licensing.module";
@@ -8,6 +9,7 @@ import { SecurityModule } from "./security/security.module";
 
 @Module({
   imports: [
+    AuthModule,
     HealthModule,
     LicensingModule,
     EntitlementsModule,

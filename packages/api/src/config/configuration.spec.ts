@@ -54,7 +54,7 @@ describe("lazy server configuration", () => {
 
   it("can import the module and construct configuration without server secrets", async () => {
     for (const [, variable] of variables) vi.stubEnv(variable, undefined);
-    await expect(import("./configuration")).resolves.toBeDefined();
+    await expect(import("./configuration.js")).resolves.toBeDefined();
     expect(() => new Configuration()).not.toThrow();
   });
 

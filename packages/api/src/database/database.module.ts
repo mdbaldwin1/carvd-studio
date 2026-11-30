@@ -21,6 +21,7 @@ import { CommerceRepository } from "./commerce.repository";
     RecoveryRepository,
   ],
   exports: [
+    databaseProvider,
     AdminRepository,
     LicenseRepository,
     CommerceRepository,

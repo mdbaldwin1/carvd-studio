@@ -80,6 +80,32 @@ function readEncryptionKeyRing(): EncryptionKeyRing {
   return { activeVersion, keys };
 }
 
+export interface AuthConfiguration {
+  secret: string;
+  baseURL: string;
+  trustedOrigins: string[];
+  allowedHosts: string[];
+  secureCookies: boolean;
+}
+
+function exactOrigin(value: string, variable: string, hosted: boolean): string {
+  try {
+    const url = new URL(value);
+    if (
+      url.origin === value &&
+      !value.includes("*") &&
+      (url.protocol === "https:" ||
+        (!hosted &&
+          url.protocol === "http:" &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+    )
+      return url.origin;
+  } catch {
+    /* Report the variable only. */
+  }
+  throw new ConfigurationError(variable);
+}
+
 @Injectable()
 export class Configuration {
   private readonly encryption =
@@ -87,6 +113,65 @@ export class Configuration {
     process.env.FIELD_ENCRYPTION_KEY_RING !== undefined
       ? readEncryptionKeyRing()
       : undefined;
+  get auth(): AuthConfiguration {
+    const deployment = this.deploymentEnvironment;
+    const hosted = deployment === "production" || deployment === "preview";
+    const secret = required("BETTER_AUTH_SECRET");
+    if (Buffer.byteLength(secret) < 32)
+      throw new ConfigurationError("BETTER_AUTH_SECRET");
+    const baseURL = exactOrigin(
+      required("BETTER_AUTH_URL"),
+      "BETTER_AUTH_URL",
+      hosted,
+    );
+    const trustedOrigins = new Set([baseURL]);
+    for (const entry of process.env.BETTER_AUTH_TRUSTED_ORIGINS?.split(",") ??
+      []) {
+      trustedOrigins.add(
+        exactOrigin(entry.trim(), "BETTER_AUTH_TRUSTED_ORIGINS", hosted),
+      );
+    }
+    // A same-origin website rewrite may forward the API deployment's Host.
+    const allowedHosts = new Set([new URL(baseURL).host]);
+    for (const entry of process.env.AUTH_ALLOWED_HOSTS?.split(",") ?? []) {
+      const host = entry.trim();
+      if (
+        new URL(exactOrigin("https://" + host, "AUTH_ALLOWED_HOSTS", true))
+          .host !== host
+      )
+        throw new ConfigurationError("AUTH_ALLOWED_HOSTS");
+      allowedHosts.add(host);
+    }
+    return {
+      secret,
+      baseURL,
+      trustedOrigins: [...trustedOrigins],
+      allowedHosts: [...allowedHosts],
+      secureCookies: baseURL.startsWith("https:"),
+    };
+  }
+  get identityMail() {
+    const url = required("AUTH_SMTP_URL");
+    try {
+      if (new URL(url).protocol !== "smtps:") throw new Error();
+    } catch {
+      throw new ConfigurationError("AUTH_SMTP_URL");
+    }
+    return { url, from: required("AUTH_EMAIL_FROM") };
+  }
+  get adminBootstrap() {
+    const secret = required("ADMIN_BOOTSTRAP_HMAC_SECRET");
+    if (
+      Buffer.byteLength(secret) < 32 ||
+      [
+        process.env.LICENSE_KEY_HMAC_PEPPER,
+        process.env.BETTER_AUTH_SECRET,
+        process.env.DEVICE_ID_HMAC_PEPPER,
+      ].includes(secret)
+    )
+      throw new ConfigurationError("ADMIN_BOOTSTRAP_HMAC_SECRET");
+    return { secret, expected: required("ADMIN_BOOTSTRAP_EMAIL_HMAC") };
+  }
   get fieldEncryption(): EncryptionKeyRing {
     if (!this.encryption)
       throw new ConfigurationError("FIELD_ENCRYPTION_KEY_RING");

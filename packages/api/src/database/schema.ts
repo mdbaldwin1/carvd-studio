@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  bigint,
+  boolean,
   check,
   jsonb,
   index,
@@ -278,4 +280,108 @@ export const adminAuditEvents = pgTable(
   ) is true`,
     ),
   ],
+);
+
+const authTimestamps = () => ({
+  createdAt: time("created_at").notNull().defaultNow(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});
+export const authUsers = pgTable("auth_users", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
+  ...authTimestamps(),
+});
+const authUserId = () =>
+  text("user_id")
+    .notNull()
+    .references(() => authUsers.id, { onDelete: "cascade" });
+export const authSessions = pgTable(
+  "auth_sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: authUserId(),
+    token: text("token").notNull().unique(),
+    expiresAt: time("expires_at").notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    // Application-owned. Better Auth must never copy this to a rotated session.
+    totpVerifiedAt: time("totp_verified_at"),
+    ...authTimestamps(),
+  },
+  (t) => [index("auth_session_user").on(t.userId)],
+);
+export const authAccounts = pgTable(
+  "auth_accounts",
+  {
+    id: text("id").primaryKey(),
+    userId: authUserId(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: time("access_token_expires_at"),
+    refreshTokenExpiresAt: time("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    ...authTimestamps(),
+  },
+  (t) => [
+    index("auth_account_user").on(t.userId),
+    unique("auth_account_identity").on(t.providerId, t.accountId),
+  ],
+);
+export const authVerifications = pgTable(
+  "auth_verifications",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: time("expires_at").notNull(),
+    ...authTimestamps(),
+  },
+  (t) => [index("auth_verification_identifier").on(t.identifier)],
+);
+export const authTwoFactors = pgTable(
+  "auth_two_factors",
+  {
+    id: text("id").primaryKey(),
+    userId: authUserId().unique(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    verified: boolean("verified").default(true),
+    failedVerificationCount: integer("failed_verification_count").default(0),
+    lockedUntil: time("locked_until"),
+  },
+  (t) => [index("auth_two_factor_secret").on(t.secret)],
+);
+export const authRateLimits = pgTable("auth_rate_limits", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+export const applicationRole = pgEnum("application_role", [
+  "customer",
+  "affiliate",
+  "admin",
+]);
+export const appProfiles = pgTable("app_profiles", {
+  userId: authUserId().primaryKey(),
+  role: applicationRole("role").notNull().default("customer"),
+  suspended: boolean("suspended").notNull().default(false),
+});
+// A first-admin promotion is consumed permanently, including after demotion.
+export const adminBootstrap = pgTable(
+  "admin_bootstrap",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    userId: text("user_id").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [check("admin_bootstrap_singleton", sql`${t.singleton} is true`)],
 );
