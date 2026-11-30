@@ -108,6 +108,44 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         encrypt.mockRestore();
       }
     });
+    it.each(["dry-run", "apply"] as const)(
+      "counts corrupt stored license HMACs across the database despite an incoming key collision in %s",
+      async (mode) => {
+        const source = manifest();
+        source.licenses.push({
+          ...source.licenses[0]!,
+          id: "omitted-license",
+          key: randomUUID(),
+        });
+        expect(
+          (await context.commerce.applyLegacyManifest(source, "apply")).ok,
+        ).toBe(true);
+        // Only the persisted lookup hashes change. Both encrypted keys remain authentic.
+        await context.db.execute(
+          sql`update licenses set key_hmac=encode(sha256(id::text::bytea),'hex')`,
+        );
+        source.licenses.pop();
+        source.licenses[0]!.activationLimit = 2;
+        const result = await context.commerce.applyLegacyManifest(source, mode);
+        expect(result).toMatchObject({
+          ok: false,
+          conflicts: [{ code: "key_collision", recordId: "license-1" }],
+          recovery: {
+            missingCustomerEmails: 0,
+            missingLicenseKeys: 0,
+            mismatchedCustomerEmails: 0,
+            mismatchedLicenseKeys: 2,
+          },
+        });
+        expect(
+          (
+            await context.db.execute(
+              sql`select distinct activation_limit from licenses`,
+            )
+          ).rows,
+        ).toEqual([{ activation_limit: 1 }]);
+      },
+    );
     it("rejects authentic but wrong recovered values before applying unrelated business changes", async () => {
       const source = manifest();
       await context.commerce.applyLegacyManifest(source, "apply");

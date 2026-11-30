@@ -61,7 +61,7 @@ npm --silent run legacy:import --workspace=@carvd/api -- --apply < "$CARVD_MANIF
 
 `CARVD_MANIFEST_PATH` is an operator shell variable pointing to an encrypted-at-rest, access-restricted untracked manifest. Review dry-run/reconciliation before apply. Imports are transactional and replayable; retain the same peppers and exact key case. The CLI is not a public administration endpoint. See the [cutover runbook](../../docs/runbooks/license-api-cutover.md) for production ordering, backups, limitations, and recovery.
 
-The recovery counts in the CLI report cover all stored customers and licenses, including records outside the input manifest. A nonzero count fails the release gate. Reapply the archived manifest to backfill missing values whose HMACs match. Investigate authentication or HMAC mismatches before retrying; these abort the transaction. A partial backfill can commit its matching rows while the gate still reports gaps elsewhere.
+Both dry-run and apply require a configured active encryption version and key ring, including when the manifest and database are empty. The recovery counts in the CLI report cover all stored customers and licenses, including records outside the input manifest. A nonzero count fails the release gate. Reapply the archived manifest to backfill missing values whose HMACs match. Investigate authentication or HMAC mismatches before retrying; these abort the transaction. A partial backfill can commit its matching rows while the gate still reports gaps elsewhere.
 
 ## Tests and disposable database policy
 

@@ -226,6 +226,8 @@ export class CommerceRepository {
     if (manifest.provider !== "lemonsqueezy")
       report.conflicts.push({ code: "invalid_manifest", recordId: "manifest" });
     if (report.conflicts.length) return report;
+    // Even an empty operator rehearsal must verify recovery configuration.
+    void this.configuration.fieldEncryption;
     try {
       return await this.access.get().transaction(async (tx) => {
         await tx.execute(
@@ -561,7 +563,39 @@ export class CommerceRepository {
           recordId: safeId(row.providerOrderId),
         });
     }
-    if (report.conflicts.length) throw new ImportConflictError(report);
+    const eligibleCustomerIds = new Set(eligibleCustomers.map((row) => row.id));
+    const emailRecovery = await this.recovery.inspect(
+      tx,
+      "customer",
+      manifest.customers.map((row) => ({
+        id: sourceId("customer", row.id),
+        plaintext: row.email,
+        authoritative: eligibleCustomerIds.has(row.id),
+      })),
+      scope,
+    );
+    const keyRecovery = await this.recovery.inspect(
+      tx,
+      "license",
+      manifest.licenses.map((row, index) => ({
+        id: licenseRows[index]!.id,
+        plaintext: normalizeLicenseKey(row.key),
+        authoritative: true,
+      })),
+      scope,
+    );
+    report.recovery = {
+      missingCustomerEmails: emailRecovery.missing,
+      missingLicenseKeys: keyRecovery.missing,
+      mismatchedCustomerEmails: emailRecovery.mismatched,
+      mismatchedLicenseKeys: keyRecovery.mismatched,
+    };
+    if (
+      report.conflicts.length ||
+      emailRecovery.mismatched ||
+      keyRecovery.mismatched
+    )
+      throw new ImportConflictError(report);
     const reconciledLicenseIds = licenseRows.map((row) => row.id);
     const releaseRows = reconciledLicenseIds.length
       ? await tx
@@ -667,35 +701,6 @@ export class CommerceRepository {
         });
       }
     }
-    const eligibleCustomerIds = new Set(eligibleCustomers.map((row) => row.id));
-    const emailRecovery = await this.recovery.inspect(
-      tx,
-      "customer",
-      manifest.customers.map((row) => ({
-        id: sourceId("customer", row.id),
-        plaintext: row.email,
-        authoritative: eligibleCustomerIds.has(row.id),
-      })),
-      scope,
-    );
-    const keyRecovery = await this.recovery.inspect(
-      tx,
-      "license",
-      manifest.licenses.map((row, index) => ({
-        id: licenseRows[index]!.id,
-        plaintext: normalizeLicenseKey(row.key),
-        authoritative: true,
-      })),
-      scope,
-    );
-    report.recovery = {
-      missingCustomerEmails: emailRecovery.missing,
-      missingLicenseKeys: keyRecovery.missing,
-      mismatchedCustomerEmails: emailRecovery.mismatched,
-      mismatchedLicenseKeys: keyRecovery.mismatched,
-    };
-    if (emailRecovery.mismatched || keyRecovery.mismatched)
-      throw new ImportConflictError(report);
     const writes = new Set<string>();
     const count = (
       entity: ImportEntity,

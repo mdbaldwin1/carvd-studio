@@ -1,7 +1,10 @@
+import { NestFactory } from "@nestjs/core";
+import { ConfigurationError } from "../config/configuration";
+import { CommerceModule } from "./commerce.module";
 import { sql } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   LegacyImportService,
   validateLegacyManifest,
@@ -237,6 +240,43 @@ describe("normalized legacy manifest", () => {
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "legacy reconciliation with real persistence",
   () => {
+    it.each([
+      { mode: "dry-run", empty: true },
+      { mode: "apply", empty: true },
+      { mode: "dry-run", empty: false },
+    ] as const)(
+      "requires recovery configuration before $mode with empty=$empty",
+      async ({ mode, empty }) => {
+        const context = await integrationContext();
+        vi.stubEnv("FIELD_ENCRYPTION_ACTIVE_VERSION", undefined);
+        vi.stubEnv("FIELD_ENCRYPTION_KEY_RING", undefined);
+        vi.stubEnv("DATABASE_URL", context.databaseUrl);
+        const app = await NestFactory.createApplicationContext(CommerceModule, {
+          logger: false,
+        });
+        try {
+          await context.reset();
+          const source = fixture();
+          if (empty) {
+            for (const name of [
+              "licenses",
+              "orders",
+              "customers",
+              "instances",
+              "mappings",
+            ])
+              source[name] = [];
+          }
+          await expect(
+            app.get(LegacyImportService).import(source, mode, true),
+          ).rejects.toThrow(ConfigurationError);
+        } finally {
+          await app.close();
+          await context.close();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
     it("reports recovery gaps outside a partial manifest through the redacted operator report", async () => {
       const context = await integrationContext();
       try {
