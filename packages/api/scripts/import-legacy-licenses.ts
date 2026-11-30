@@ -7,6 +7,7 @@ import {
   validateLegacyManifest,
 } from "../src/commerce/legacy-import.service";
 import { legacyTestMode } from "./export-lemonsqueezy";
+import { resolveDeploymentEnvironment } from "../src/config/configuration";
 interface ServiceContext {
   service: Pick<LegacyImportService, "import">;
   close: () => Promise<void>;
@@ -31,7 +32,7 @@ export async function runImport(
     if (args.length !== 1 || !["--dry-run", "--apply"].includes(args[0]!))
       throw new Error("legacy_import_mode_required");
     const testMode = legacyTestMode(env);
-    if (env.CARVD_DEPLOYMENT_ENV === "production" && testMode)
+    if (resolveDeploymentEnvironment(env) === "production" && testMode)
       throw new Error("legacy_mode_mismatch");
     const chunks: Buffer[] = [];
     let bytes = 0;

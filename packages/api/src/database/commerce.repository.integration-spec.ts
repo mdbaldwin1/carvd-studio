@@ -124,6 +124,79 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       await reconciliation;
       expect(outcome).toBe("completed");
     });
+    it("reports a provider instance already associated with another scoped license", async () => {
+      const first = manifest("First-Key");
+      first.instances.push({
+        id: "shared-instance",
+        licenseId: "license-1",
+        deviceName: "First Device",
+        activatedAt: "2026-01-01T00:00:00Z",
+        deactivatedAt: null,
+      });
+      await context.commerce.applyLegacyManifest(first, "apply");
+      const second = manifest("Second-Key");
+      second.customers[0]!.id = "customer-2";
+      second.orders[0]!.id = "order-2";
+      second.orders[0]!.customerId = "customer-2";
+      second.licenses[0]!.id = "license-2";
+      second.licenses[0]!.orderId = "order-2";
+      second.instances.push({
+        id: "shared-instance",
+        licenseId: "license-2",
+        deviceName: "Second Device",
+        activatedAt: "2026-01-02T00:00:00Z",
+        deactivatedAt: null,
+      });
+
+      for (const mode of ["dry-run", "apply"] as const)
+        expect(
+          await context.commerce.applyLegacyManifest(second, mode),
+        ).toMatchObject({
+          ok: false,
+          conflicts: [
+            { code: "association_conflict", recordId: "shared-instance" },
+          ],
+        });
+    });
+    it("revokes siblings through persisted non-derived purchase and grant identities", async () => {
+      const seed = manifest();
+      await context.commerce.applyLegacyManifest(seed, "apply");
+      await context.db.execute(sql`
+        insert into purchases (id, customer_id, plan_id, provider, provider_order_id, status, purchased_at)
+        select '11111111-1111-4111-8111-111111111111', customer_id, plan_id, 'lemonsqueezy', 'natural-order', 'paid', purchased_at from purchases limit 1
+      `);
+      await context.db.execute(sql`
+        insert into entitlements (id, customer_id, code, source_type, source_id, status, starts_at)
+        select '22222222-2222-4222-8222-222222222222', customer_id, 'desktop_v1', 'purchase', '11111111-1111-4111-8111-111111111111', 'active', purchased_at from purchases where id = '11111111-1111-4111-8111-111111111111'
+      `);
+      await context.db.execute(sql`
+        insert into licenses (id, customer_id, entitlement_id, key_hmac, key_last_four, activation_limit, status, source, source_license_id)
+        select '33333333-3333-4333-8333-333333333333', customer_id, '22222222-2222-4222-8222-222222222222', ${licenseKeyHmac("Natural-Key-1", "synthetic-key-pepper")}, 'ey-1', 1, 'active', 'lemonsqueezy', 'natural-license-1' from purchases where id = '11111111-1111-4111-8111-111111111111'
+      `);
+      await context.db.execute(sql`
+        insert into licenses (id, customer_id, entitlement_id, key_hmac, key_last_four, activation_limit, status, source, source_license_id)
+        select '44444444-4444-4444-8444-444444444444', customer_id, '22222222-2222-4222-8222-222222222222', ${licenseKeyHmac("Natural-Key-2", "synthetic-key-pepper")}, 'ey-2', 1, 'active', 'lemonsqueezy', 'natural-license-2' from purchases where id = '11111111-1111-4111-8111-111111111111'
+      `);
+      const update = manifest("Natural-Key-1");
+      update.orders[0]!.id = "natural-order";
+      update.orders[0]!.status = "refunded";
+      update.orders[0]!.refundedAt = "2026-03-01T00:00:00Z";
+      update.licenses[0]!.id = "natural-license-1";
+      update.licenses[0]!.orderId = "natural-order";
+      expect(
+        await context.commerce.applyLegacyManifest(update, "apply"),
+      ).toMatchObject({ ok: true });
+      expect(
+        await context.db.execute(
+          sql`select source_license_id, status from licenses where source_license_id like 'natural-license-%' order by source_license_id`,
+        ),
+      ).toMatchObject({
+        rows: [
+          { source_license_id: "natural-license-1", status: "revoked" },
+          { source_license_id: "natural-license-2", status: "revoked" },
+        ],
+      });
+    });
     it("rejects year zero in the direct complete-export boundary", async () => {
       const source = manifest();
       source.instanceSnapshot = {

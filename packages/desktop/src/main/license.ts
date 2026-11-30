@@ -50,6 +50,14 @@ function isDevTestKey(key: string): boolean {
   );
 }
 
+function isReservedPackagedKey(key: string): boolean {
+  return app.isPackaged && key === DEV_LICENSE_KEY;
+}
+
+function rejectedReservedKey(): LicenseVerificationResult {
+  return { valid: false, error: 'License key was not recognized.' };
+}
+
 function devData(): LicenseData {
   return {
     email: 'developer@test.local',
@@ -173,6 +181,7 @@ async function migrateOrActivate(key: string): Promise<LicenseVerificationResult
 /** Normal launches verify locally; skipCache is reserved for an explicitly requested online refresh. */
 export function verifyLicense(licenseKey: string, skipCache = false): Promise<LicenseVerificationResult> {
   const key = licenseKey.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, '');
+  if (isReservedPackagedKey(key)) return Promise.resolve(rejectedReservedKey());
   const operationKey = `${skipCache ? 'refresh' : 'verify'}:${key}`;
   const existing = pending.get(operationKey);
   if (existing) return existing;
@@ -215,6 +224,7 @@ async function verify(key: string, refresh: boolean): Promise<LicenseVerificatio
 
 export function activateLicenseKey(licenseKey: string): Promise<LicenseVerificationResult> {
   const key = licenseKey.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, '');
+  if (isReservedPackagedKey(key)) return Promise.resolve(rejectedReservedKey());
   return serialize(() => (isDevTestKey(key) ? verify(key, false) : migrateOrActivate(key)));
 }
 

@@ -326,12 +326,16 @@ describe('certificate-first license lifecycle', () => {
   it('never accepts the development test key from a packaged build', async () => {
     Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
     vi.stubEnv('NODE_ENV', 'development');
-    vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
     expect(await activateLicenseKey('DEV-TEST-LICENSE-KEY')).toMatchObject({
       valid: false,
       error: 'License key was not recognized.'
     });
-    expect(activateRemoteLicense).toHaveBeenCalled();
+    expect(await verifyLicense('DEV-TEST-LICENSE-KEY', true)).toMatchObject({
+      valid: false,
+      error: 'License key was not recognized.'
+    });
+    expect(activateRemoteLicense).not.toHaveBeenCalled();
+    expect(validateRemoteLicense).not.toHaveBeenCalled();
   });
 
   it('never treats a development test-key cache as a paid migration cache in production', async () => {

@@ -11,7 +11,10 @@ const input = () =>
     resolve(__dirname, "../test/fixtures/legacy-manifest.v1.json"),
     "utf8",
   );
-const env = { LEGACY_TEST_MODE: "true" };
+const env = {
+  LEGACY_TEST_MODE: "true",
+  CARVD_DEPLOYMENT_ENV: "test",
+};
 const io = () => {
   const out: string[] = [],
     err: string[] = [];
@@ -66,7 +69,10 @@ describe("streamed legacy importer", () => {
   it("rejects oversized streams and mode mismatch before opening persistence", async () => {
     for (const [stream, target] of [
       [Readable.from([Buffer.alloc(64 * 1024 * 1024 + 1)]), env],
-      [Readable.from([input()]), { LEGACY_TEST_MODE: "false" }],
+      [
+        Readable.from([input()]),
+        { LEGACY_TEST_MODE: "false", CARVD_DEPLOYMENT_ENV: "test" },
+      ],
     ] as const) {
       const output = io();
       let opened = false;
@@ -79,24 +85,31 @@ describe("streamed legacy importer", () => {
       expect(opened).toBe(false);
     }
   });
-  it("rejects test-mode input for production before opening persistence", async () => {
-    const output = io();
-    let opened = false;
-    expect(
-      await runImport(
-        ["--apply"],
-        Readable.from([input()]),
-        { LEGACY_TEST_MODE: "true", CARVD_DEPLOYMENT_ENV: "production" },
-        output,
-        async () => {
-          opened = true;
-          throw new Error("must not initialize");
-        },
-      ),
-    ).toBe(1);
-    expect(opened).toBe(false);
-    expect(output.out).toEqual([]);
-  });
+  it.each([
+    { CARVD_DEPLOYMENT_ENV: "production" },
+    { VERCEL_ENV: "production" },
+    { CARVD_DEPLOYMENT_ENV: "preview", VERCEL_ENV: "production" },
+  ])(
+    "rejects test-mode input for production boundary $CARVD_DEPLOYMENT_ENV/$VERCEL_ENV before opening persistence",
+    async (deployment) => {
+      const output = io();
+      let opened = false;
+      expect(
+        await runImport(
+          ["--apply"],
+          Readable.from([input()]),
+          { LEGACY_TEST_MODE: "true", ...deployment },
+          output,
+          async () => {
+            opened = true;
+            throw new Error("must not initialize");
+          },
+        ),
+      ).toBe(1);
+      expect(opened).toBe(false);
+      expect(output.out).toEqual([]);
+    },
+  );
   it("redacts database failures and closes the service context", async () => {
     const output = io();
     let closed = false;

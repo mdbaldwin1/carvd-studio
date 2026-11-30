@@ -20,27 +20,33 @@ function required(variable: string): string {
   return value;
 }
 
+export function resolveDeploymentEnvironment(
+  env: Record<string, string | undefined> = process.env,
+): DeploymentEnvironment {
+  const explicit = env.CARVD_DEPLOYMENT_ENV;
+  const vercel = env.VERCEL_ENV;
+  if (
+    explicit !== undefined &&
+    !["production", "preview", "development", "test"].includes(explicit)
+  )
+    throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+  if (
+    vercel !== undefined &&
+    !["production", "preview", "development"].includes(vercel)
+  )
+    throw new ConfigurationError("VERCEL_ENV");
+  if (explicit !== undefined && vercel !== undefined && explicit !== vercel)
+    throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+  const deployment = explicit ?? vercel;
+  if (deployment === undefined)
+    throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
+  return deployment as DeploymentEnvironment;
+}
+
 @Injectable()
 export class Configuration {
   get deploymentEnvironment(): DeploymentEnvironment {
-    const explicit = process.env.CARVD_DEPLOYMENT_ENV;
-    const vercel = process.env.VERCEL_ENV;
-    if (
-      explicit !== undefined &&
-      !["production", "preview", "development", "test"].includes(explicit)
-    )
-      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
-    if (
-      vercel !== undefined &&
-      !["production", "preview", "development"].includes(vercel)
-    )
-      throw new ConfigurationError("VERCEL_ENV");
-    if (explicit !== undefined && vercel !== undefined && explicit !== vercel)
-      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
-    const deployment = explicit ?? vercel;
-    if (deployment === undefined)
-      throw new ConfigurationError("CARVD_DEPLOYMENT_ENV");
-    return deployment as DeploymentEnvironment;
+    return resolveDeploymentEnvironment();
   }
   get databaseUrl(): string {
     return required("DATABASE_URL");

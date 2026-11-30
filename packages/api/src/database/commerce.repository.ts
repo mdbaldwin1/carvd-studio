@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { createHash, createHmac } from "node:crypto";
-import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
 import { isPostgresText, isPostgresUtcTimestamp } from "./postgres-values";
 import {
@@ -241,6 +241,12 @@ export class CommerceRepository {
     if (report.conflicts.length) throw new ImportConflictError(report);
     const sourceId = (kind: string, id: string) =>
       idFor(manifest.provider, kind, id);
+    const textValues = (values: string[]) => sql`
+      select value from jsonb_array_elements_text(${JSON.stringify(values)}::jsonb)
+    `;
+    const uuidValues = (values: string[]) => sql`
+      select value::uuid from jsonb_array_elements_text(${JSON.stringify(values)}::jsonb)
+    `;
     const customerIds = manifest.customers.map((row) =>
       sourceId("customer", row.id),
     );
@@ -256,29 +262,66 @@ export class CommerceRepository {
     const incomingKeyHmacs = manifest.licenses.map((row) =>
       licenseKeyHmac(row.key, this.configuration.licenseKeyHmacPepper),
     );
-    const licenseConditions: SQL[] = [];
-    if (manifest.licenses.length)
-      licenseConditions.push(
-        and(
-          eq(licenses.source, manifest.provider),
-          inArray(
-            licenses.sourceLicenseId,
-            manifest.licenses.map((row) => row.id),
-          ),
-        )!,
-        inArray(licenses.keyHmac, incomingKeyHmacs),
-      );
-    if (grantIds.length)
-      licenseConditions.push(inArray(licenses.entitlementId, grantIds));
-    // Match activation's lock order (license first), but never lock customers
-    // outside the incoming provider identities and affected order siblings.
-    const existingLicenses = licenseConditions.length
+    const orderIds = manifest.orders.map((row) => row.id);
+    const sourceLicenseIds = manifest.licenses.map((row) => row.id);
+    const existingCustomers = customerIds.length
       ? await tx
           .select()
-          .from(licenses)
-          .where(or(...licenseConditions))
-          .for("update")
+          .from(customers)
+          .where(sql`${customers.id} in (${uuidValues(customerIds)})`)
       : [];
+    const existingPurchases = orderIds.length
+      ? await tx.select().from(purchases).where(sql`
+            ${purchases.id} in (${uuidValues(purchaseIds)})
+            or (${purchases.provider} = ${manifest.provider}
+              and ${purchases.providerOrderId} in (${textValues(orderIds)}))
+          `)
+      : [];
+    const resolvedPurchaseIds = manifest.orders.map(
+      (row) =>
+        existingPurchases.find(
+          (purchase) =>
+            purchase.provider === manifest.provider &&
+            purchase.providerOrderId === row.id,
+        )?.id ?? sourceId("purchase", row.id),
+    );
+    const existingGrants = resolvedPurchaseIds.length
+      ? await tx.select().from(entitlements).where(sql`
+            ${entitlements.id} in (${uuidValues(grantIds)})
+            or (${entitlements.sourceType} = 'purchase'
+              and ${entitlements.sourceId} in (${uuidValues(resolvedPurchaseIds)}))
+          `)
+      : [];
+    const resolvedGrantIds = manifest.orders.map((row, index) => {
+      const purchaseId = resolvedPurchaseIds[index]!;
+      return (
+        existingGrants.find(
+          (grant) =>
+            grant.sourceType === "purchase" &&
+            grant.sourceId === purchaseId &&
+            grant.code === "desktop_v1",
+        )?.id ?? sourceId("entitlement", row.id)
+      );
+    });
+    // Match activation's lock order (license first), but never lock customers
+    // outside the incoming provider identities and affected order siblings.
+    const existingLicenses =
+      sourceLicenseIds.length ||
+      incomingKeyHmacs.length ||
+      resolvedGrantIds.length
+        ? await tx
+            .select()
+            .from(licenses)
+            .where(
+              sql`
+            (${licenses.source} = ${manifest.provider}
+              and ${licenses.sourceLicenseId} in (${textValues(sourceLicenseIds)}))
+            or ${licenses.keyHmac} in (${textValues(incomingKeyHmacs)})
+            or ${licenses.entitlementId} in (${uuidValues(resolvedGrantIds)})
+          `,
+            )
+            .for("update")
+        : [];
     // Both callers hold the commerce advisory lock. Compare provider timestamps
     // in PostgreSQL so microseconds survive and overlapping hydration cannot
     // overwrite a version that committed while this request was in flight.
@@ -313,10 +356,7 @@ export class CommerceRepository {
       manifest.instanceSnapshot && completeIds.size
         ? await tx.execute<{ source_license_id: string }>(sql`
         select source_license_id from licenses where source = ${manifest.provider}
-        and source_license_id in (${sql.join(
-          [...completeIds].map((id) => sql`${id}`),
-          sql`, `,
-        )})
+        and source_license_id in (${textValues([...completeIds])})
         and source_instances_updated_at >= ${manifest.instanceSnapshot.capturedAt}::timestamptz
       `)
         : { rows: [] };
@@ -336,55 +376,26 @@ export class CommerceRepository {
     );
     report.skipped.activations +=
       manifest.instances.length - eligibleInstances.length;
-    const existingCustomers = customerIds.length
-      ? await tx
-          .select()
-          .from(customers)
-          .where(inArray(customers.id, customerIds))
-      : [];
-    const existingPurchases = manifest.orders.length
-      ? await tx
-          .select()
-          .from(purchases)
-          .where(
-            or(
-              inArray(purchases.id, purchaseIds),
-              and(
-                eq(purchases.provider, manifest.provider),
-                inArray(
-                  purchases.providerOrderId,
-                  manifest.orders.map((row) => row.id),
-                ),
-              ),
-            ),
-          )
-      : [];
-    const existingGrants = grantIds.length
-      ? await tx
-          .select()
-          .from(entitlements)
-          .where(
-            or(
-              inArray(entitlements.id, grantIds),
-              and(
-                eq(entitlements.sourceType, "purchase"),
-                inArray(entitlements.sourceId, purchaseIds),
-              ),
-            ),
-          )
-      : [];
     const scopedLicenseIds = [
       ...new Set([
         ...incomingLicenseIds,
         ...existingLicenses.map((row) => row.id),
       ]),
     ];
-    const existingActivations = scopedLicenseIds.length
-      ? await tx
-          .select()
-          .from(activations)
-          .where(inArray(activations.licenseId, scopedLicenseIds))
-      : [];
+    const incomingActivationIds = eligibleInstances.map((row) =>
+      sourceId("instance", row.id),
+    );
+    const incomingLegacyInstanceIds = eligibleInstances.map((row) => row.id);
+    const existingActivations =
+      scopedLicenseIds.length ||
+      incomingActivationIds.length ||
+      incomingLegacyInstanceIds.length
+        ? await tx.select().from(activations).where(sql`
+            ${activations.licenseId} in (${uuidValues(scopedLicenseIds)})
+            or ${activations.id} in (${uuidValues(incomingActivationIds)})
+            or ${activations.legacyInstanceId} in (${textValues(incomingLegacyInstanceIds)})
+          `)
+        : [];
     const existingProducts = await tx
       .select()
       .from(products)
@@ -547,7 +558,7 @@ export class CommerceRepository {
           .select()
           .from(legacyActivationReleases)
           .where(
-            inArray(legacyActivationReleases.licenseId, reconciledLicenseIds),
+            sql`${legacyActivationReleases.licenseId} in (${uuidValues(reconciledLicenseIds)})`,
           )
       : [];
     const activationRows = eligibleInstances.map((row) => {
@@ -588,7 +599,9 @@ export class CommerceRepository {
     });
     for (const row of activationRows) {
       const existing = existingActivations.find(
-        (activation) => activation.id === row.id,
+        (activation) =>
+          activation.id === row.id ||
+          activation.legacyInstanceId === row.legacyInstanceId,
       );
       if (existing && existing.licenseId !== row.licenseId)
         report.conflicts.push({
@@ -761,10 +774,7 @@ export class CommerceRepository {
         .update(licenses)
         .set({ status: "revoked", updatedAt: new Date() })
         .where(
-          inArray(
-            licenses.id,
-            withdrawnSiblings.map((row) => row.id),
-          ),
+          sql`${licenses.id} in (${uuidValues(withdrawnSiblings.map((row) => row.id))})`,
         );
     for (const row of providerOwnedActivations.filter((row) =>
       writes.has(`activations:${row.id}`),
@@ -797,8 +807,10 @@ export class CommerceRepository {
       }
     }
     if (manifest.instanceSnapshot) {
-      for (const id of completeIds) {
-        if (staleInstanceIds.has(id)) continue;
+      const freshCompleteIds = [...completeIds].filter(
+        (id) => !staleInstanceIds.has(id),
+      );
+      if (freshCompleteIds.length)
         await tx
           .update(licenses)
           .set({
@@ -807,10 +819,9 @@ export class CommerceRepository {
           .where(
             and(
               eq(licenses.source, manifest.provider),
-              eq(licenses.sourceLicenseId, id),
+              sql`${licenses.sourceLicenseId} in (${textValues(freshCompleteIds)})`,
             ),
           );
-      }
     }
     return report;
   }
