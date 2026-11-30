@@ -338,3 +338,11 @@ Future cloud products add authenticated accounts and additional entitlements wit
 - The API can remain idle without an always-on compute charge.
 - The desktop has no runtime dependency on Lemon Squeezy after cutover.
 - The schema can represent a future subscription entitlement without altering existing perpetual-license records.
+
+## Post-review hardening
+
+The deactivation boundary records release intent even when a retained Lemon Squeezy instance has not reached the database yet. A license-scoped legacy release tombstone is consumed by later provider reconciliation so a late instance is inserted inactive and cannot strand a seat. Tombstones never create active records or consume migration replacement allowance.
+
+Packaged desktop builds never honor the development test key, regardless of runtime environment variables. Operator imports reject test-mode manifests whenever the deployment environment is production, before database initialization. Public activation text must be representable by PostgreSQL and therefore excludes NUL.
+
+Commerce reconciliation retains the global commerce advisory lock for ordering provider mutations, but database reads and row locks are scoped to incoming source IDs, key hashes, affected purchases/grants, snapshot licenses, and their activations. Unrelated license rows must remain available to activation and deactivation transactions while reconciliation is in progress.

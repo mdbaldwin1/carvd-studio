@@ -540,3 +540,33 @@ Watch 5xx, signature failures, bridge failures, migration-pending counts, activa
 - [ ] **Step 9: Complete branch/PR workflow**
 
 Run the final branch review, push a `codex/` feature branch, open a PR targeting `develop`, attach the PR to this task, and follow the repository's squash-merge/release process. Do not push directly to `develop` or `main`.
+
+### Task 9: Resolve final licensing hardening findings
+
+**Files:**
+
+- Modify: `packages/api/src/database/schema.ts`, `packages/api/src/database/license.repository.ts`, `packages/api/src/database/commerce.repository.ts`
+- Create: additive Drizzle migration and snapshot for legacy release tombstones
+- Modify: `packages/api/scripts/import-legacy-licenses.ts`, `packages/api/src/licensing/dto/activate-license.dto.ts`
+- Modify: `packages/desktop/src/main/license.ts`
+- Test: corresponding API integration, CLI, HTTP-boundary, concurrency, and desktop main-process suites
+
+- [ ] **Step 1: Persist release intent before a provider instance exists**
+
+Write a failing database test that deactivates a known license with a not-yet-imported legacy instance, then imports that active instance and proves it remains inactive. Add a license-scoped tombstone and consume it during reconciliation without allocating an activation or spending replacement allowance.
+
+- [ ] **Step 2: Close production-only trust boundaries**
+
+Write failing tests proving a packaged desktop rejects the development key and a production import rejects test mode before opening persistence. Add the smallest guards using Electron's packaged state and `CARVD_DEPLOYMENT_ENV`.
+
+- [ ] **Step 3: Reject PostgreSQL-invalid activation text**
+
+Write failing HTTP tests for NUL in `deviceName` and `legacyInstanceId`, then reuse the bounded non-NUL validation already applied to deactivation.
+
+- [ ] **Step 4: Scope reconciliation reads and row locks**
+
+Write a database concurrency test that holds an unrelated license lock while reconciling a different manifest and proves reconciliation completes before the unrelated lock is released. Query and lock only incoming source identities, key collisions, affected grant siblings, and scoped activations while preserving refund and complete-snapshot semantics.
+
+- [ ] **Step 5: Verify and review**
+
+Run API lint, typecheck, build, complete database-backed tests, legacy CLI tests, desktop lint/typecheck/main tests, and the licensing end-to-end flow. Request an independent scoped review before the final whole-branch review.
