@@ -1,6 +1,7 @@
 import { lazy } from "react";
 import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./ProtectedRoute";
+import { SignOutBoundary } from "./SignOutButton";
 
 const SignInPage = lazy(() => import("../pages/auth/SignInPage"));
 const AdminLayout = lazy(() => import("../pages/admin/AdminLayout"));
@@ -23,24 +24,26 @@ const AffiliateDashboardPage = lazy(
 export default function WorkspaceRoutes() {
   const missing = <h1>Page not found</h1>;
   return (
-    <Routes>
-      <Route path="sign-in/*" element={<SignInPage />} />
-      <Route element={<ProtectedRoute role="admin" />}>
-        <Route path="admin" element={<AdminLayout />}>
-          <Route index element={<AdminDashboardPage />} />
-          <Route path="customers" element={<CustomersPage />} />
-          <Route path="customers/:id" element={<CustomerDetailPage />} />
-          <Route path="licenses" element={<LicensesPage />} />
-          <Route path="audit" element={<AuditPage />} />
-          <Route path="*" element={missing} />
+    <SignOutBoundary>
+      <Routes>
+        <Route path="sign-in/*" element={<SignInPage />} />
+        <Route element={<ProtectedRoute role="admin" />}>
+          <Route path="admin" element={<AdminLayout />}>
+            <Route index element={<AdminDashboardPage />} />
+            <Route path="customers" element={<CustomersPage />} />
+            <Route path="customers/:id" element={<CustomerDetailPage />} />
+            <Route path="licenses" element={<LicensesPage />} />
+            <Route path="audit" element={<AuditPage />} />
+            <Route path="*" element={missing} />
+          </Route>
         </Route>
-      </Route>
-      <Route element={<ProtectedRoute role="affiliate" />}>
-        <Route path="affiliate" element={<AffiliateLayout />}>
-          <Route index element={<AffiliateDashboardPage />} />
-          <Route path="*" element={missing} />
+        <Route element={<ProtectedRoute role="affiliate" />}>
+          <Route path="affiliate" element={<AffiliateLayout />}>
+            <Route index element={<AffiliateDashboardPage />} />
+            <Route path="*" element={missing} />
+          </Route>
         </Route>
-      </Route>
-    </Routes>
+      </Routes>
+    </SignOutBoundary>
   );
 }

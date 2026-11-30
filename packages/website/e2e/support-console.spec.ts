@@ -81,3 +81,102 @@ test("reveals a masked key with the keyboard, dismisses it and opens its custome
   ).toBeVisible();
   await expect(page.getByText(key)).toHaveCount(0);
 });
+
+test("keeps the workspace closed during sign-out and requires a fresh session after failure", async ({
+  page,
+}) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  let signOutStarted!: () => void,
+    failSignOut!: () => void,
+    verifyStarted!: () => void,
+    finishVerification!: () => void;
+  const started = new Promise<void>((resolve) => {
+    signOutStarted = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    failSignOut = resolve;
+  });
+  const verifying = new Promise<void>((resolve) => {
+    verifyStarted = resolve;
+  });
+  const verified = new Promise<void>((resolve) => {
+    finishVerification = resolve;
+  });
+  let rechecking = false,
+    commands = 0;
+  await page.route("**/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/get-session")) {
+      if (rechecking) {
+        verifyStarted();
+        await verified;
+      }
+      return route.fulfill({
+        json: {
+          user: {
+            id: "staff",
+            role: "admin",
+            emailVerified: true,
+            suspended: false,
+          },
+          session: { id: "session", userId: "staff" },
+        },
+      });
+    }
+    if (path.endsWith("/sign-out")) {
+      signOutStarted();
+      await pending;
+      return route.fulfill({ status: 400, json: { code: "SIGN_OUT_FAILED" } });
+    }
+    if (path === "/v1/admin/licenses")
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id,
+              customerId: id,
+              entitlementId: id,
+              keyLastFour: "WXYZ",
+              status: "active",
+              activationLimit: 2,
+              source: "manual",
+              createdAt: "2026-01-01",
+              replacedByLicenseId: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+    commands++;
+    return route.fulfill({ json: { key: "synthetic-private-key" } });
+  });
+  await page.goto("/admin/licenses");
+  const reveal = page.getByRole("button", { name: "Reveal key" });
+  await expect(reveal).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await started;
+  try {
+    // A new reveal cannot be initiated while the original request is unresolved.
+    if (await reveal.count()) {
+      await reveal.click();
+      await page.getByRole("button", { name: "Confirm" }).click();
+    }
+    expect(commands).toBe(0);
+    await expect(reveal).toHaveCount(0);
+    await expect(page.getByRole("navigation")).toHaveCount(0);
+  } finally {
+    failSignOut();
+  }
+  await expect(page.getByRole("alert")).toContainText("Sign-out");
+  await expect(reveal).toHaveCount(0);
+  rechecking = true;
+  await page.getByRole("link", { name: "Check session" }).click();
+  await verifying;
+  try {
+    await expect(reveal).toHaveCount(0);
+    await expect(page.getByText("Checking your session…")).toBeVisible();
+  } finally {
+    finishVerification();
+  }
+  await expect(reveal).toBeVisible();
+});

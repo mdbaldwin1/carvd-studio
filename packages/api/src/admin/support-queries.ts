@@ -27,7 +27,8 @@ import {
 
 const customerColumns = {
   id: customers.id,
-  displayName: customers.displayName,
+  // Imported names may contain an address. Keep it out of every ordinary projection.
+  displayName: sql<string>`case when strpos(${customers.displayName}, '@') > 0 then '' else ${customers.displayName} end`,
   createdAt: customers.createdAt,
 };
 const licenseColumns = {

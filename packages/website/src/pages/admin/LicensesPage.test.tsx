@@ -122,3 +122,17 @@ it("makes an unanswered command retryable with its original idempotency key", as
     new window.Headers(first.headers).get("Idempotency-Key"),
   );
 });
+
+it("closes the license workspace when a sensitive command reports revoked access", async () => {
+  open("/admin/licenses");
+  const dialog = await dialogFor("Reveal key");
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  confirm(dialog);
+  expect(
+    await screen.findByRole("heading", {
+      name: "Administrator session unavailable",
+    }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Reveal key" })).toBeNull();
+  expect(screen.queryByRole("navigation")).toBeNull();
+});

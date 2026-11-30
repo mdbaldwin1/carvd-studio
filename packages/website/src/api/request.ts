@@ -1,5 +1,8 @@
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly requiresRecentTotp = false,
+  ) {
     super(`Request failed (${status})`);
   }
 }
@@ -16,7 +19,12 @@ export async function apiRequest<T>(
     cache: "no-store",
     referrerPolicy: "no-referrer",
   });
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok)
+    throw new ApiError(
+      response.status,
+      response.status === 403 &&
+        response.headers.get("Carvd-Auth-Challenge") === "recent-totp",
+    );
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }

@@ -5,6 +5,7 @@ import {
   type ExceptionFilter,
 } from "@nestjs/common";
 import type { Response } from "express";
+import { RecentAdminAuthRequired } from "../../auth/recent-auth.guard";
 import {
   LicenseSecurityError,
   type LicenseApiErrorCode,
@@ -36,6 +37,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
       status = statusByCode[code];
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
+      if (exception instanceof RecentAdminAuthRequired)
+        response.setHeader("Carvd-Auth-Challenge", "recent-totp");
       code = status >= 500 ? "internal_error" : "invalid_request";
     } else if (
       typeof exception === "object" &&

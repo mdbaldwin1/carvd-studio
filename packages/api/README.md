@@ -65,6 +65,8 @@ Both dry-run and apply require a configured active encryption version and key ri
 
 Migration 0008 records which license suffixes are safe for support to display and search. After upgrading a database with imported licenses, apply the verified archived manifest to restore suffixes for keys longer than four characters. Imported suffixes stay hidden until this check succeeds. Carvd-issued version 1 licenses retain their visible suffix through the migration.
 
+Ordinary support customer responses use an empty display name when the imported value contains an address. An eligible administrator whose sensitive command requires fresh TOTP receives HTTP 403 with `Carvd-Auth-Challenge: recent-totp`. Other 403 responses close the website administration workspace.
+
 PostgreSQL admits up to 12 new sensitive commands of each kind per administrator in a rolling minute. Key and email reveal, resend, complimentary issuance and affiliate invitation also allow three attempts per target and action across administrators. An invitation targets the normalized recipient address. Business failures consume an attempt. Reusing a completed idempotency receipt consumes no additional capacity. A new request over a limit returns HTTP 429.
 
 ## Tests and disposable database policy

@@ -163,7 +163,12 @@ it.each(["timeout", "close", "navigation", "unmount", "sign-out", "pagehide"])(
 it("explains fresh authentication and removes support data on a rejected session", async () => {
   open(detail);
   const dialog = await dialogFor("Reveal email");
-  fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  fetchMock.mockResolvedValueOnce(
+    new Response(null, {
+      status: 403,
+      headers: { "Carvd-Auth-Challenge": "recent-totp" },
+    }),
+  );
   confirm(dialog);
   expect(await dialog.findByRole("alert")).toHaveTextContent(
     /sign.*in.*authenticator/i,

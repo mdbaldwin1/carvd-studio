@@ -82,7 +82,8 @@ export async function supportRequest<T>(
     if (
       !options.signal?.aborted &&
       error instanceof ApiError &&
-      (error.status === 401 || (!sensitive && error.status === 403))
+      (error.status === 401 ||
+        (error.status === 403 && !(sensitive && error.requiresRecentTotp)))
     )
       window.dispatchEvent(new window.Event(accessDeniedEvent));
     throw error;

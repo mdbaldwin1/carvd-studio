@@ -109,6 +109,36 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       .set("Origin", "https://foreign.example")
       .expect(403);
   });
+  it("redacts imported display names containing email from directory, detail and search responses", async () => {
+    const email = "buyer@example.invalid";
+    const snapshot = manifest(key);
+    snapshot.customers[0]!.displayName = "Buyer <" + email + ">";
+    await s.context.commerce.applyLegacyManifest(snapshot, "apply");
+    for (const response of [
+      await read("customers").expect(200),
+      await read("customers/" + customer).expect(200),
+      await search({ email }).expect(200),
+    ]) {
+      const row = response.body.items?.[0] ?? response.body;
+      expect(row).toMatchObject({ id: customer, displayName: "" });
+      expect(response.text).not.toContain(email);
+    }
+  });
+  it("challenges only eligible administrators for recent TOTP", async () => {
+    const path = `licenses/${license}/reveal`;
+    for (const suspended of [true, false]) {
+      await s.as(suspended ? "admin" : "customer", {
+        suspended,
+        recent: false,
+      });
+      const denied = await action(path).expect(403);
+      expect(denied.headers["carvd-auth-challenge"]).toBeUndefined();
+    }
+    await s.as("admin", { recent: false });
+    const expired = await action(path).expect(403);
+    expect(expired.headers["carvd-auth-challenge"]).toBe("recent-totp");
+    await read("licenses").expect(200);
+  });
   it("returns protected headers on reads, validation errors, and denied access", async () => {
     for (const response of [
       await read("summary"),

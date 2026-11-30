@@ -15,7 +15,6 @@ import {
 } from "../../api/admin";
 import { Button } from "../ui/button";
 import KeyRevealDialog from "./KeyRevealDialog";
-import { signOutStartedEvent } from "../../auth/SignOutButton";
 
 const commands = {
   email: {
@@ -174,13 +173,11 @@ export default function ConfirmAdminAction({
     document.addEventListener("click", followLink, true);
     window.addEventListener("popstate", dismiss);
     window.addEventListener("pagehide", dismiss);
-    window.addEventListener(signOutStartedEvent, dismiss);
     return () => {
       request.current?.abort();
       document.removeEventListener("click", followLink, true);
       window.removeEventListener("popstate", dismiss);
       window.removeEventListener("pagehide", dismiss);
-      window.removeEventListener(signOutStartedEvent, dismiss);
       element.close();
       if (trigger instanceof HTMLElement && trigger.isConnected)
         trigger.focus();

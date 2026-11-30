@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiRequest } from "../../api/request";
+import { supportRequest } from "../../api/admin";
 import { Card } from "../../components/ui/card";
 
 const measures = {
@@ -14,7 +14,7 @@ export default function AdminDashboardPage() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    apiRequest<Summary>("/v1/admin/summary", { signal: controller.signal })
+    supportRequest<Summary>("/v1/admin/summary", { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) setSummary(data);
       })

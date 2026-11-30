@@ -260,3 +260,17 @@ it("preserves access to the suspended affiliate's own workspace with a visible s
   open("/affiliate");
   expect(await screen.findByText(/membership is suspended/i)).toBeVisible();
 });
+
+it("applies the same access-denied boundary when the administrator overview read is refused", async () => {
+  client.useSession.mockReturnValue(session("admin"));
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    new Response(null, { status: 403 }),
+  );
+  open("/admin");
+  expect(
+    await screen.findByRole("heading", {
+      name: "Administrator session unavailable",
+    }),
+  ).toBeVisible();
+  expect(screen.queryByRole("navigation")).toBeNull();
+});
