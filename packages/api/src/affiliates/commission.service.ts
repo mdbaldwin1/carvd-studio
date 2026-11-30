@@ -12,6 +12,34 @@ const exponents = new Map<string, number>(
 export const currencyExponent = (currency: string) =>
   exponents.get(currency.toLowerCase());
 
+function inLedgerUnits(
+  currency: string,
+  numerator: bigint,
+  denominator: bigint,
+) {
+  const code = currency.toLowerCase();
+  const ledgerScale = code === "mga" ? 100n : 1n;
+  const chargeScale = code === "isk" || code === "ugx" ? 100n : 1n;
+  return (numerator * ledgerScale) / (denominator * chargeScale);
+}
+export function attributionAmounts<
+  T extends { currency: string; netCharge: string; totalCharge: string },
+>({ netCharge, totalCharge, ...attribution }: T) {
+  return {
+    ...attribution,
+    netMinor: inLedgerUnits(
+      attribution.currency,
+      BigInt(netCharge),
+      1n,
+    ).toString(),
+    totalMinor: inLedgerUnits(
+      attribution.currency,
+      BigInt(totalCharge),
+      1n,
+    ).toString(),
+  };
+}
+
 /** One integer division floors the cumulative entitlement only once, including tax allocation. */
 export function commissionDue(
   net: bigint,
@@ -21,11 +49,9 @@ export function commissionDue(
   currency = "usd",
 ) {
   if (total <= 0n || refunded >= total) return 0n;
-  const code = currency.toLowerCase();
-  const ledgerScale = code === "mga" ? 100n : 1n;
-  const chargeScale = code === "isk" || code === "ugx" ? 100n : 1n;
-  return (
-    (net * (total - refunded) * BigInt(rateBps) * ledgerScale) /
-    (total * 10000n * chargeScale)
+  return inLedgerUnits(
+    currency,
+    net * (total - refunded) * BigInt(rateBps),
+    total * 10000n,
   );
 }

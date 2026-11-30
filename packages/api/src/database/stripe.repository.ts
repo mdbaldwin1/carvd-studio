@@ -18,6 +18,7 @@ import {
   stripeId,
   type PaymentChange,
 } from "../commerce/stripe/stripe-events";
+import { settlementIdentityHmac } from "../affiliates/referral-token.service";
 import { AdminRepository } from "./admin.repository";
 import {
   DRIZZLE_DATABASE,
@@ -247,6 +248,7 @@ export class StripeRepository {
       if (intent.paymentId && intent.paymentId !== paymentId)
         throw new BadRequestException();
       const update: Partial<typeof intents.$inferInsert> = { sessionId };
+      let buyer: { tag: string; customerId: string } | undefined;
       if (paymentId) update.paymentId = paymentId;
       if (change.kind !== "checkout") {
         if (!payment || typeof payment === "string" || !payment.latest_charge)
@@ -302,12 +304,20 @@ export class StripeRepository {
         )
           throw new BadRequestException();
         if (!intent.purchaseId) {
-          update.purchaseId = await this.fulfill(
+          const fulfilled = await this.fulfill(
             tx,
             paid,
             sessionId,
             receipt.date,
           );
+          update.purchaseId = fulfilled.purchaseId;
+          buyer = {
+            customerId: fulfilled.customerId,
+            tag: settlementIdentityHmac(
+              this.config.licenseKeyHmacPepper,
+              digest(paid.email.trim().toLowerCase()),
+            ),
+          };
           update.netAmount = paid.net;
           update.totalAmount = paid.total;
           update.currency = paid.currency;
@@ -343,10 +353,17 @@ export class StripeRepository {
         : [];
       // Persist financial observation with its receipt. Accounting executes only after
       // this transaction has committed the buyer's access and delivery outbox.
+      const identity =
+        current!.totalAmount &&
+        (intent.attributionId || (coupons.length === 1 && coupons[0]))
+          ? buyer
+          : undefined;
       await tx.insert(affiliateSettlementJobs).values({
         receiptId: marker.id,
         intentId: intent.id,
         sale,
+        buyerTag: identity?.tag,
+        buyerCustomerId: identity?.customerId,
         coupons,
         refunded: sale ? 0 : current!.refundedAmount,
         disputed: sale ? false : disputed,
@@ -480,7 +497,7 @@ export class StripeRepository {
     await tx
       .insert(deliveryOutbox)
       .values({ licenseId, recipientHash: emailHash });
-    return purchase!.id;
+    return { purchaseId: purchase!.id, customerId: owner!.id };
   }
 
   private async reconcile(tx: DatabaseTransaction, intent: Intent) {

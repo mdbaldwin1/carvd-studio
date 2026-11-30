@@ -10,6 +10,7 @@ import {
   DRIZZLE_DATABASE,
   type DatabaseAccess,
 } from "../database/database.provider";
+import { attributionAmounts } from "../affiliates/commission.service";
 import { customerEmailHmac } from "../database/recovery.repository";
 import {
   activations,
@@ -212,49 +213,53 @@ export class SupportQueries {
         return this.licenses(page, customerId);
       case "audit":
         return this.audit(page, customerId);
-      case "purchases":
+      case "purchases": {
+        const rows = await db
+          .select({
+            id: purchases.id,
+            planId: purchases.planId,
+            provider: purchases.provider,
+            providerOrderId: purchases.providerOrderId,
+            status: purchases.status,
+            purchasedAt: purchases.purchasedAt,
+            refundedAt: purchases.refundedAt,
+            affiliateAttribution: {
+              affiliateId: affiliateSales.affiliateId,
+              evidence: affiliateSales.evidence,
+              details: affiliateSales.evidenceDetails,
+              version: affiliateSales.version,
+              eligibility: affiliateSales.eligibility,
+              rateBps: affiliateSales.rateBps,
+              windowDays: affiliateSales.windowDays,
+              holdDays: affiliateSales.holdDays,
+              basis: affiliateSales.basis,
+              currency: affiliateSales.currency,
+              currencyExponent: affiliateSales.exponent,
+              netCharge: sql<string>`${affiliateSales.net}::text`,
+              totalCharge: sql<string>`${affiliateSales.total}::text`,
+              maturesAt: affiliateSales.maturesAt,
+            },
+          })
+          .from(purchases)
+          .leftJoin(affiliateSales, eq(affiliateSales.purchaseId, purchases.id))
+          .where(
+            and(
+              eq(purchases.customerId, customerId),
+              page.cursor ? gt(purchases.id, page.cursor) : undefined,
+            ),
+          )
+          .orderBy(purchases.id)
+          .limit(limit + 1);
         return pageOf(
-          await db
-            .select({
-              id: purchases.id,
-              planId: purchases.planId,
-              provider: purchases.provider,
-              providerOrderId: purchases.providerOrderId,
-              status: purchases.status,
-              purchasedAt: purchases.purchasedAt,
-              refundedAt: purchases.refundedAt,
-              affiliateAttribution: {
-                affiliateId: affiliateSales.affiliateId,
-                evidence: affiliateSales.evidence,
-                details: affiliateSales.evidenceDetails,
-                version: affiliateSales.version,
-                eligibility: affiliateSales.eligibility,
-                rateBps: affiliateSales.rateBps,
-                windowDays: affiliateSales.windowDays,
-                holdDays: affiliateSales.holdDays,
-                basis: affiliateSales.basis,
-                currency: affiliateSales.currency,
-                currencyExponent: affiliateSales.exponent,
-                netMinor: sql<string>`${affiliateSales.net}::text`,
-                totalMinor: sql<string>`${affiliateSales.total}::text`,
-                maturesAt: affiliateSales.maturesAt,
-              },
-            })
-            .from(purchases)
-            .leftJoin(
-              affiliateSales,
-              eq(affiliateSales.purchaseId, purchases.id),
-            )
-            .where(
-              and(
-                eq(purchases.customerId, customerId),
-                page.cursor ? gt(purchases.id, page.cursor) : undefined,
-              ),
-            )
-            .orderBy(purchases.id)
-            .limit(limit + 1),
+          rows.map((row) => ({
+            ...row,
+            affiliateAttribution: row.affiliateAttribution
+              ? attributionAmounts(row.affiliateAttribution)
+              : null,
+          })),
           limit,
         );
+      }
       case "entitlements":
         return pageOf(
           await db

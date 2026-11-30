@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Affiliate payout reservations now wait for received refunds and disputes. Delayed commissions use identity and agreement evidence from the sale, and admin purchase amounts use the same currency units as the ledger.
 - Legacy license imports now retain encrypted recovery copies of license keys and customer email addresses. Import reports flag missing or inconsistent recovery data before cutover.
 - Move licensing from Lemon Squeezy to Carvd while preserving existing keys and perpetual offline access, including paid access during migration outages.
 - Updated the one-time price for new Carvd Studio licenses to $99.99; existing licenses keep their access and free updates.

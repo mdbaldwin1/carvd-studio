@@ -775,6 +775,23 @@ export const affiliateEligibility = pgTable(
     ),
   ],
 );
+export const affiliateIdentityHistory = pgTable(
+  "affiliate_identity_history",
+  {
+    sequence: bigserial("sequence", { mode: "bigint" }).primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliateMembers.id),
+    sealedDigest: text("sealed_digest").notNull(),
+    customerId: uuid("customer_id"),
+    effectiveAt: time("effective_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    index("affiliate_identity_at").on(t.affiliateId, t.effectiveAt, t.sequence),
+  ],
+);
 export const affiliateSettlementJobs = pgTable(
   "affiliate_settlement_jobs",
   {
@@ -785,6 +802,8 @@ export const affiliateSettlementJobs = pgTable(
       .references(() => providerEvents.id),
     intentId: uuid("intent_id").notNull(),
     sale: boolean("sale").notNull(),
+    buyerTag: text("buyer_tag"),
+    buyerCustomerId: uuid("buyer_customer_id"),
     coupons: jsonb("coupons").notNull(),
     refunded: integer("refunded").notNull(),
     disputed: boolean("disputed").notNull(),

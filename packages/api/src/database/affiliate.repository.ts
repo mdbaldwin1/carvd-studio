@@ -15,10 +15,15 @@ import type {
   AffiliateHistory,
 } from "../affiliates/affiliates.service";
 import {
+  attributionAmounts,
   commissionDue,
   currencyExponent,
 } from "../affiliates/commission.service";
-import { issueToken, referralHash } from "../affiliates/referral-token.service";
+import {
+  issueToken,
+  referralHash,
+  settlementIdentityHmac,
+} from "../affiliates/referral-token.service";
 import type {
   AdminCommandContext,
   AffiliateAction,
@@ -59,6 +64,8 @@ export type AffiliateSource = {
 };
 export interface SettledReferral {
   source: AffiliateSource;
+  buyerTag?: string | null;
+  buyerCustomerId?: string | null;
   newPurchase?: boolean;
   purchaseId: string;
   attributionId: string | null;
@@ -405,40 +412,53 @@ export class AffiliateRepository implements AffiliateProgramPort {
       const candidate = await tx.execute<{
         id: string;
         evidence: string;
+        version: string;
         details: Record<string, string>;
-      }>(sql`select m.id,case when r.id is not null then 'click' else 'coupon' end as evidence,
+      }>(sql`select m.id,accepted.version,case when r.id is not null then 'click' else 'coupon' end as evidence,
         case when r.id is not null then jsonb_build_object('tokenId',r.id,'issuedAt',r.issued_at,'expiresAt',r.expires_at)
           else jsonb_build_object('couponId',c.coupon,'boundAt',c.bound_at) end as details
         from affiliate_members m join purchases p on p.id=${s.purchaseId}
+        join lateral (select a.version from affiliate_acceptances a where a.affiliate_id=m.id and a.accepted_at<=p.purchased_at order by a.accepted_at desc limit 1) accepted on true
+        join affiliate_terms agreement on agreement.version=accepted.version
         join lateral (select h.active from affiliate_eligibility h where h.affiliate_id=m.id and h.effective_at<=p.purchased_at order by h.effective_at desc,h.sequence desc limit 1) historic on historic.active
         left join affiliate_tokens r on r.affiliate_id=m.id and r.id=${s.attributionId} and r.issued_at<=p.purchased_at
+          and r.issued_at+make_interval(days=>agreement.window_days)>=p.purchased_at+interval '1 second'
           and r.expires_at>=p.purchased_at+interval '1 second' and (r.revoked_at is null or r.revoked_at>=p.purchased_at+interval '1 second')
         left join affiliate_coupons c on c.affiliate_id=m.id and c.coupon=${coupon ?? null} and c.bound_at<=p.purchased_at where (r.id is not null or c.coupon is not null)
         and not exists(select 1 from affiliate_eligibility h where h.affiliate_id=m.id and not h.active and h.effective_at>p.purchased_at and h.effective_at<p.purchased_at+interval '1 second')
+        and not exists(select 1 from affiliate_acceptances a where a.affiliate_id=m.id and a.accepted_at>p.purchased_at and a.accepted_at<p.purchased_at+interval '1 second')
         order by (r.id is not null) desc limit 1 for update of m`);
       const member = candidate.rows[0];
       if (!member) return;
-      const details = (
-        await tx.execute<{
-          owner_email: string;
-          buyer_hash: string;
-          invited_hash: string;
-          linked: boolean;
-        }>(sql`select u.email as owner_email,c.email_hash as buyer_hash,i.email_hash as invited_hash,ca.customer_id=c.id as linked
-        from affiliate_members m join affiliate_invitations i on i.id=m.id join auth_users u on u.id=m.user_id left join customer_accounts ca on ca.user_id=m.user_id
-        join purchases p on p.id=${s.purchaseId} join customers c on c.id=p.customer_id where m.id=${member.id}`)
-      ).rows[0]!;
+      // Treat any matching identity during the signed timestamp's whole second as self.
+      // Historical observations without comparable evidence remain available for review.
+      const identity = await tx.execute<{
+        digest: string;
+        customer_id: string | null;
+        baseline: boolean;
+      }>(sql`with cutoff as (
+          select purchased_at as start_at,purchased_at+interval '1 second' as end_at from purchases where id=${s.purchaseId}
+        ), identities as (
+          (select h.sealed_digest,h.customer_id,true as baseline from affiliate_identity_history h,cutoff c where h.affiliate_id=${member.id} and h.effective_at<=c.start_at order by h.effective_at desc,h.sequence desc limit 1)
+          union all select h.sealed_digest,h.customer_id,false from affiliate_identity_history h,cutoff c where h.affiliate_id=${member.id} and h.effective_at>c.start_at and h.effective_at<c.end_at
+        ) select affiliate_open_identity_digest(sealed_digest) as digest,customer_id,baseline from identities`);
       const self =
-        details.linked ||
-        details.buyer_hash === details.invited_hash ||
-        details.buyer_hash === this.emailHash(details.owner_email);
+        !s.buyerTag ||
+        !s.buyerCustomerId ||
+        !identity.rows.some((row) => row.baseline) ||
+        identity.rows.some(
+          (row) =>
+            row.customer_id === s.buyerCustomerId ||
+            settlementIdentityHmac(
+              this.config.licenseKeyHmacPepper,
+              row.digest,
+            ) === s.buyerTag,
+        );
       sale = (
         await tx.execute<SaleSnapshot>(sql`insert into affiliate_sales(purchase_id,affiliate_id,version,rate_bps,window_days,hold_days,basis,currency,exponent,net,total,evidence,evidence_details,eligibility,matures_at)
         select p.id,m.id,t.version,t.rate_bps,t.window_days,t.hold_days,t.basis,${s.currency.toUpperCase()},${exponent},${s.net},${s.total},${member.evidence},${JSON.stringify(member.details)}::jsonb,${self ? "self_review" : "eligible"},
         p.purchased_at+make_interval(days=>t.hold_days) from affiliate_members m join purchases p on p.id=${s.purchaseId}
-        join lateral (select a.version from affiliate_acceptances a where a.affiliate_id=m.id and a.accepted_at<=p.purchased_at and not exists(select 1 from affiliate_acceptances newer where newer.affiliate_id=m.id and newer.accepted_at>p.purchased_at and newer.accepted_at<p.purchased_at+interval '1 second')
-          order by a.accepted_at desc limit 1) accepted on true
-        join affiliate_terms t on t.version=accepted.version where m.id=${member.id} returning *`)
+        join affiliate_terms t on t.version=${member.version} where m.id=${member.id} returning *`)
       ).rows[0];
       if (!sale || self) return;
     } else {
@@ -531,6 +551,8 @@ export class AffiliateRepository implements AffiliateProgramPort {
       const rows = await tx.execute<{
         sequence: string;
         sale: boolean;
+        buyer_tag: string | null;
+        buyer_customer_id: string | null;
         coupons: string[];
         refunded: number;
         disputed: boolean;
@@ -545,6 +567,8 @@ export class AffiliateRepository implements AffiliateProgramPort {
             await this.reconcile(stage, {
               purchaseId: intent.purchaseId!,
               newPurchase: job.sale,
+              buyerTag: job.buyer_tag,
+              buyerCustomerId: job.buyer_customer_id,
               attributionId: intent.attributionId,
               couponIds: job.coupons,
               currency: intent.currency!,
@@ -630,14 +654,20 @@ export class AffiliateRepository implements AffiliateProgramPort {
             kind: string;
             purchase_id: string | null;
             source: AffiliateSource | null;
-            attribution: Record<string, unknown> | null;
+            attribution:
+              | (Record<string, unknown> & {
+                  currency: string;
+                  netCharge: string;
+                  totalCharge: string;
+                })
+              | null;
             reason: string | null;
             reference: string | null;
             paid_on: string | null;
             method: string | null;
             matures_at: string;
           }>(sql`select e.id,e.kind,e.purchase_id,e.source,e.reason,e.reference,e.paid_on::text,e.payout_method as method,e.matures_at,
-              (select jsonb_build_object('version',a.version,'evidence',a.evidence,'details',a.evidence_details,'eligibility',a.eligibility,'rateBps',a.rate_bps,'basis',a.basis,'currency',a.currency,'netMinor',a.net::text,'totalMinor',a.total::text,'windowDays',a.window_days,'holdDays',a.hold_days) from affiliate_sales a where a.purchase_id=e.purchase_id) as attribution from affiliate_entries e where e.affiliate_id=${id} and id in (${sql.join(ids, sql`,`)}) order by created_at desc,id desc`)
+              (select jsonb_build_object('version',a.version,'evidence',a.evidence,'details',a.evidence_details,'eligibility',a.eligibility,'rateBps',a.rate_bps,'basis',a.basis,'currency',a.currency,'netCharge',a.net::text,'totalCharge',a.total::text,'windowDays',a.window_days,'holdDays',a.hold_days) from affiliate_sales a where a.purchase_id=e.purchase_id) as attribution from affiliate_entries e where e.affiliate_id=${id} and id in (${sql.join(ids, sql`,`)}) order by created_at desc,id desc`)
         ).rows
       : [];
     const reservations = await this.access.get().execute<{
@@ -659,7 +689,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
         kind: r.kind,
         purchaseId: r.purchase_id,
         source: r.source,
-        attribution: r.attribution,
+        attribution: r.attribution ? attributionAmounts(r.attribution) : null,
         reason: r.reason,
         reference: r.reference,
         paidOn: r.paid_on,
@@ -701,7 +731,7 @@ export class AffiliateRepository implements AffiliateProgramPort {
           await tx.execute(
             sql`select pg_advisory_xact_lock(hashtext('carvd-affiliate-eligibility'))`,
           );
-        if (action === "complimentary")
+        if (action === "complimentary" || action === "reserve")
           await tx.execute(
             sql`select pg_advisory_xact_lock(hashtext('carvd-commerce'))`,
           );
@@ -1001,6 +1031,22 @@ export class AffiliateRepository implements AffiliateProgramPort {
     if (action === "reserve") {
       if (!/^[1-9]\d{0,18}$/.test(data.expectedMinor ?? ""))
         throw new BadRequestException();
+      // Serialize this check with Stripe receipt commits. A previously sealed batch
+      // remains recordable; each new selection requires up-to-date corrections.
+      const pending =
+        await tx.execute(sql`select 1 from affiliate_settlement_jobs j
+        join stripe_purchase_intents i on i.id=j.intent_id
+        left join affiliate_sales s on s.purchase_id=i.purchase_id
+        where upper(i.currency)=${currency} and not j.sale and j.processed_at is null and (
+          s.affiliate_id=${id} or (s.purchase_id is null and exists (
+            select 1 from affiliate_settlement_jobs initial where initial.intent_id=i.id and initial.sale and initial.processed_at is null and (
+              exists(select 1 from affiliate_tokens t where t.id=i.attribution_id and t.affiliate_id=${id}) or
+              exists(select 1 from affiliate_coupons c where c.affiliate_id=${id} and initial.coupons=jsonb_build_array(c.coupon))
+            )
+          ))
+        ) limit 1`);
+      if (pending.rowCount)
+        throw new ConflictException("affiliate_reconciliation_pending");
       const available = sql`select e.id,e.amount ${entryJoins} where e.affiliate_id=${id} and e.currency=${currency} and approval.entry_id is not null and allocation.entry_id is null`;
       const batch = await tx.execute<{
         id: string;

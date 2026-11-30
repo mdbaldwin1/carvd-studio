@@ -1,3 +1,4 @@
+import { settlementIdentityHmac } from "../affiliates/referral-token.service";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -202,6 +203,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       );
       const sale = {
         purchaseId: purchase,
+        buyerCustomerId: (
+          await ctx.db.execute<{ id: string }>(
+            sql`select customer_id as id from purchases where id=${purchase}`,
+          )
+        ).rows[0]!.id,
+        buyerTag: settlementIdentityHmac(
+          process.env.LICENSE_KEY_HMAC_PEPPER!,
+          "a".repeat(64),
+        ),
         attributionId: attribution,
         couponIds: [],
         currency: "usd",
