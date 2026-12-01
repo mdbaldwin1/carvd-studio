@@ -477,6 +477,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
         claimed: 1,
         sent: 1,
       });
+      await vi.waitFor(async () => {
+        const [counts] = (
+          await ctx.db.execute<{ leased: number; sent: number }>(sql`select
+            count(*) filter (where status='leased')::int as leased,
+            count(*) filter (where status='sent')::int as sent
+          from delivery_outbox`)
+        ).rows;
+        expect(counts).toEqual({ leased: 1, sent: 5 });
+      });
       await ctx.db.execute(
         sql`update delivery_outbox set available_at=now() where status='leased'`,
       );
