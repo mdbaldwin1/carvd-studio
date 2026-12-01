@@ -14,7 +14,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, sql } from "drizzle-orm";
 import { trustedClientAddress } from "../common/client-address";
-import { identityMail, verifyOpaqueEmail } from "./auth-mail";
+import { identityMail, confirmationPlugin } from "./auth-mail";
 import getRawBody from "raw-body";
 import type { NextFunction, Request, Response } from "express";
 import {
@@ -79,6 +79,13 @@ function createIdentity(
     onAPIError: { throw: true },
     telemetry: { enabled: false },
     rateLimit: { enabled: true, storage: "database" },
+    disabledPaths: ["/verify-email"],
+    verification: {
+      storeIdentifier: {
+        default: "plain",
+        overrides: { "reset-password:": "hashed" },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
@@ -87,6 +94,7 @@ function createIdentity(
     },
     emailVerification: {
       sendOnSignUp: true,
+      sendOnSignIn: true,
       expiresIn: mail.verificationLifetimeSeconds,
       sendVerificationEmail: mail.sendVerification,
     },
@@ -105,6 +113,7 @@ function createIdentity(
       ipAddress: { ipAddressHeaders: ["x-carvd-client-ip"] },
     },
     plugins: [
+      confirmationPlugin,
       twoFactor({ issuer: "Carvd Studio" }),
       customSession(async ({ session, user }) => {
         const [row] = await db
@@ -135,7 +144,6 @@ function createIdentity(
       }),
     ],
     hooks: {
-      before: verifyOpaqueEmail,
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/two-factor/verify-totp") return;
         const result = ctx.context.returned;
@@ -167,6 +175,8 @@ export class AuthService {
     @Inject(Configuration) private readonly configuration: Configuration,
   ) {}
   private settingsFor(req: Request) {
+    if (process.env.AUTH_RESTORE_LOCK === "true")
+      throw new ServiceUnavailableException();
     let settings: AuthConfiguration;
     try {
       settings = this.configuration.auth;
@@ -254,6 +264,15 @@ export class AuthService {
   async handle(req: Request, res: Response) {
     res.set("Cache-Control", "no-store").set("Referrer-Policy", "no-referrer");
     const settings = this.settingsFor(req);
+    // Retired capability-bearing routes must not reach the provider or its path-keyed limiter.
+    if (
+      /^\/v1\/auth\/(?:verify-email(?:\/|$)|reset-password\/[^/])/i.test(
+        req.path,
+      ) ||
+      (req.path.replace(/\/$/, "") === "/v1/auth/reset-password" &&
+        req.query.token !== undefined)
+    )
+      throw new ForbiddenException();
     const headers = this.headers(req);
     let body: Uint8Array<ArrayBuffer> | undefined;
     if (req.method !== "GET" && req.method !== "HEAD") {

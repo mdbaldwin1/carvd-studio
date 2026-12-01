@@ -1,3 +1,4 @@
+import type { MailAction } from "../App";
 import { lazy } from "react";
 import { Routes, Route } from "react-router-dom";
 import ProtectedRoute from "./ProtectedRoute";
@@ -37,14 +38,25 @@ const AffiliateDetailPage = lazy(
   () => import("../pages/admin/AffiliateDetailPage"),
 );
 const CommissionsPage = lazy(() => import("../pages/admin/CommissionsPage"));
-export default function WorkspaceRoutes() {
+export default function WorkspaceRoutes({
+  mailAction,
+  clearMailAction,
+}: { mailAction?: MailAction | null; clearMailAction?: () => void } = {}) {
   const missing = <h1>Page not found</h1>;
   return (
     <SignOutBoundary>
       <Routes>
         <Route path="checkout/success" element={<CheckoutSuccessPage />} />
         <Route path="checkout/cancel" element={<CheckoutCancelPage />} />
-        <Route path="sign-in/*" element={<SignInPage />} />
+        <Route
+          path="sign-in/*"
+          element={
+            <SignInPage
+              mailAction={mailAction}
+              clearMailAction={clearMailAction}
+            />
+          }
+        />
         <Route element={<ProtectedRoute role="admin" />}>
           <Route path="admin" element={<AdminLayout />}>
             <Route index element={<AdminDashboardPage />} />

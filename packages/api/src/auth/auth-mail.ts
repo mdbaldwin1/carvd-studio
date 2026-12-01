@@ -1,6 +1,10 @@
+import { URLSearchParams } from "node:url";
 import { randomBytes, createHash } from "node:crypto";
 import { runWithTransaction } from "@better-auth/core/context";
-import { APIError, createAuthMiddleware, verifyEmail } from "better-auth/api";
+import { APIError, createAuthEndpoint, verifyEmail } from "better-auth/api";
+import { waitUntil } from "@vercel/functions";
+import { Logger } from "@nestjs/common";
+import { z } from "zod";
 import nodemailer from "nodemailer";
 import type { Configuration, AuthConfiguration } from "../config/configuration";
 import type { Database } from "../database/database.provider";
@@ -26,7 +30,12 @@ export function identityMail(
   async function send(to: string, subject: string, url: string) {
     const { url: transport, from } = config.identityMail;
     await nodemailer
-      .createTransport(transport)
+      .createTransport({
+        url: transport,
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 15000,
+      })
       .sendMail({ from, to, subject, text: subject + "\n\n" + url });
   }
   return {
@@ -41,52 +50,66 @@ export function identityMail(
       await db.insert(authVerifications).values({
         id,
         identifier: id,
-        value: JSON.stringify({ token, callbackURL: signInURL(request) }),
+        value: JSON.stringify({ token }),
         expiresAt: new Date(Date.now() + verificationLifetimeSeconds * 1000),
       });
-      const link = new URL("/v1/auth/verify-email", settings.baseURL);
-      link.searchParams.set("token", opaque);
+      const link = new URL(signInURL(request));
+      link.hash = new URLSearchParams({ verify: opaque }).toString();
       await send(user.email, "Verify your Carvd Studio email", link.href);
     },
     async sendReset(
-      { user, url }: { user: { email: string }; url: string },
+      { user, token }: { user: { email: string }; token: string },
       request?: globalThis.Request,
     ) {
-      const link = new URL(url);
-      link.searchParams.set("callbackURL", signInURL(request));
-      await send(user.email, "Reset your Carvd Studio password", link.href);
+      const link = new URL(signInURL(request));
+      link.hash = new URLSearchParams({ reset: token }).toString();
+      // The serverless invocation stays alive for the bounded SMTPS operation.
+      // The reset capability stays in memory until the message has been handed off.
+      waitUntil(
+        send(user.email, "Reset your Carvd Studio password", link.href).catch(
+          () =>
+            Logger.warn(
+              "Account recovery mail delivery failed.",
+              "IdentityMail",
+            ),
+        ),
+      );
     },
   };
 }
 
-// The provider's normal redirect throws. Issue it after the transaction commits,
-// so a failed user update restores the handle and a successful click consumes it.
-export const verifyOpaqueEmail = createAuthMiddleware(async (ctx) => {
-  if (ctx.path !== "/verify-email") return;
-  const opaque = ctx.query?.token;
-  const invalid = () =>
-    new APIError("BAD_REQUEST", {
-      code: "INVALID_TOKEN",
-      message: "Invalid or expired verification link.",
-    });
-  if (typeof opaque !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(opaque))
-    throw invalid();
-  const redirect = await runWithTransaction(ctx.context.adapter, async () => {
-    const record = await ctx.context.internalAdapter.consumeVerificationValue(
-      keyFor(opaque),
-    );
-    if (!record) throw invalid();
-    const { token, callbackURL } = JSON.parse(record.value) as {
-      token: string;
-      callbackURL: string;
-    };
-    await verifyEmail({
-      ...ctx,
-      method: "GET",
-      query: { token },
-      asResponse: false,
-    });
-    return callbackURL;
-  });
-  throw ctx.redirect(redirect);
-});
+export const confirmationPlugin = {
+  id: "carvd-email-confirmation",
+  endpoints: {
+    confirmEmail: createAuthEndpoint(
+      "/confirm-email",
+      {
+        method: "POST",
+        body: z.object({ token: z.string().regex(/^[a-zA-Z0-9_-]{43}$/) }),
+      },
+      async (ctx) => {
+        await runWithTransaction(ctx.context.adapter, async () => {
+          const record =
+            await ctx.context.internalAdapter.consumeVerificationValue(
+              keyFor(ctx.body.token),
+            );
+          if (!record)
+            throw new APIError("BAD_REQUEST", {
+              code: "INVALID_TOKEN",
+              message: "Invalid or expired verification link.",
+            });
+          const { token } = JSON.parse(record.value) as { token: string };
+          await verifyEmail({
+            context: ctx.context,
+            headers: ctx.headers,
+            request: ctx.request,
+            method: "GET",
+            query: { token },
+            asResponse: false,
+          });
+        });
+        return ctx.json({ verified: true });
+      },
+    ),
+  },
+};

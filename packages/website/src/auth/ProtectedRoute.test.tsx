@@ -192,11 +192,11 @@ it("offers a neutral forgot-password confirmation", async () => {
 });
 it("exchanges the emailed reset token from memory after removing it from browser history", async () => {
   client.resetPassword.mockResolvedValue({ error: null });
-  open("/sign-in?token=test-reset");
+  open("/sign-in#reset=test-reset");
   fireEvent.change(await screen.findByLabelText("New password"), {
     target: { value: "new-password" },
   });
-  expect(window.location.search).toBe("");
+  expect(window.location.search + window.location.hash).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
   await waitFor(() =>
     expect(client.resetPassword).toHaveBeenCalledWith({
@@ -350,3 +350,32 @@ it.each([false, true])(
     expect(client.twoFactor.verifyTotp).toHaveBeenCalledTimes(totp ? 1 : 0);
   },
 );
+
+it("clears a verification fragment before rendering and waits for explicit approval", async () => {
+  const token = "v".repeat(43);
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ verified: true }));
+  open("/sign-in#verify=" + token);
+  expect(window.location.hash + window.location.search).toBe("");
+  const action = await screen.findByRole("button", {
+    name: "Confirm my email",
+  });
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(action);
+  await screen.findByText(/email verified/i);
+  expect(fetcher).toHaveBeenCalledWith(
+    "/v1/auth/confirm-email",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  );
+  expect(
+    JSON.stringify([
+      window.history.state,
+      window.sessionStorage,
+      window.localStorage,
+    ]),
+  ).not.toContain(token);
+});

@@ -25,6 +25,23 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     afterAll(async () => {
       await context?.close();
     });
+    it("persists no short license key or address-bearing commerce display name during import or replay", async () => {
+      const source = manifest("XY");
+      source.customers[0]!.displayName = "Customer <buyer@example.invalid>";
+      for (const mode of ["apply", "apply"] as const) {
+        expect(
+          (await context.commerce.applyLegacyManifest(source, mode)).ok,
+        ).toBe(true);
+        expect(
+          (await context.db.execute(sql`select key_last_four from licenses`))
+            .rows,
+        ).toEqual([{ key_last_four: "" }]);
+        expect(
+          (await context.db.execute(sql`select display_name from customers`))
+            .rows,
+        ).toEqual([{ display_name: "" }]);
+      }
+    });
     it("backfills matching recovery rows even when provider timestamps are stale, while preserving newer customer data", async () => {
       const source = manifest();
       source.licenses[0]!.sourceUpdatedAt = "2026-01-01T00:00:00Z";

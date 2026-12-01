@@ -1,3 +1,4 @@
+import { URLSearchParams } from "node:url";
 import {
   Controller,
   Get,
@@ -7,6 +8,9 @@ import {
   UseGuards,
   type INestApplication,
 } from "@nestjs/common";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { authSessions } from "../database/schema";
 import { inspect } from "node:util";
 import { AppModule } from "../app.module";
 import type { AuthenticatedRequest } from "./auth";
@@ -142,9 +146,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         sql`alter table auth_verifications rename column value to fixture_unavailable`,
       );
       try {
-        const failure = await request(app.getHttpServer())
-          .get("/v1/auth/reset-password/" + marker + "?callbackURL=/sign-in")
-          .set("Host", host);
+        const failure = await body("reset-password").send({
+          token: marker,
+          newPassword: randomBytes(16).toString("hex"),
+        });
         expect(failure.status).toBeGreaterThanOrEqual(500);
         expect(inspect(capture.mock.calls, { depth: 8 }).includes(marker)).toBe(
           false,
@@ -185,17 +190,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       const link = new URL(
         transport.sendMail.mock.calls[0]![0].text.match(/https:\/\/\S+/)![0],
       );
-      expect(link.searchParams.get("token")).toMatch(/^[a-zA-Z0-9_-]{43}$/);
-      expect([...link.searchParams.keys()]).toEqual(["token"]);
-      const visit = () =>
-        request(app.getHttpServer())
-          .get(link.pathname + link.search)
-          .set("Host", host);
-      const outcomes = await Promise.all([visit(), visit()]);
-      expect(outcomes.map((r) => r.status).sort()).toEqual([302, 400]);
-      expect(outcomes.find((r) => r.status === 302)?.headers.location).toBe(
+      expect(link.origin + link.pathname + link.search).toBe(
         origin + "/sign-in",
       );
+      const token = new URLSearchParams(link.hash.slice(1)).get("verify");
+      expect(token).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+      await request(app.getHttpServer()).get(link.pathname).set("Host", host);
+      expect(
+        (await context.db.execute(sql`select email_verified from auth_users`))
+          .rows,
+      ).toEqual([{ email_verified: false }]);
+      await body("sign-in/email").send(credentials).expect(403);
+      const visit = () =>
+        body("confirm-email").send({
+          token: new URLSearchParams(link.hash.slice(1)).get("verify"),
+        });
+      const outcomes = await Promise.all([visit(), visit()]);
+      expect(outcomes.map((r) => r.status).sort()).toEqual([200, 400]);
+      expect(outcomes.find((r) => r.status === 200)?.body).toEqual({
+        verified: true,
+      });
       expect(
         (await context.db.execute(sql`select email_verified from auth_users`))
           .rows,
@@ -210,9 +224,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         transport.sendMail.mock.calls[0]![0].text.match(/https:\/\/\S+/)![0],
       );
       const visit = () =>
-        request(app.getHttpServer())
-          .get(link.pathname + link.search)
-          .set("Host", host);
+        body("confirm-email").send({
+          token: new URLSearchParams(link.hash.slice(1)).get("verify"),
+        });
       const verified = async () =>
         (await context.db.execute(sql`select email_verified from auth_users`))
           .rows;
@@ -229,7 +243,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         );
       }
       const retries = await Promise.all([visit(), visit()]);
-      expect(retries.map((r) => r.status).sort()).toEqual([302, 400]);
+      expect(retries.map((r) => r.status).sort()).toEqual([200, 400]);
       expect(await verified()).toEqual([{ email_verified: true }]);
       await visit().expect(400);
     });
@@ -244,9 +258,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       await context.db.execute(
         sql`update auth_verifications set expires_at=now()-interval '1 minute'`,
       );
-      await request(app.getHttpServer())
-        .get(link.pathname + link.search)
-        .set("Host", host)
+      await body("confirm-email")
+        .send({ token: new URLSearchParams(link.hash.slice(1)).get("verify") })
         .expect(400);
       expect(
         (await context.db.execute(sql`select email_verified from auth_users`))
@@ -272,16 +285,23 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           .at(-1)![0]
           .text.match(/https:\/\/\S+/)![0],
       );
-      const callback = await request(app.getHttpServer())
-        .get(link.pathname + link.search)
-        .set("Host", host)
-        .expect(302);
-      const location = new URL(callback.headers.location!);
-      expect(location.origin + location.pathname).toBe(origin + "/sign-in");
-      const token = location.searchParams.get("token");
+      expect(link.origin + link.pathname + link.search).toBe(
+        origin + "/sign-in",
+      );
+      const token = new URLSearchParams(link.hash.slice(1)).get("reset");
       expect(token).toBeTruthy();
+      const tokenAbsent = async () => {
+        const dbKeys = (
+          await context.db.execute(
+            sql`select identifier as key from auth_verifications union all select key from auth_rate_limits`,
+          )
+        ).rows;
+        expect(JSON.stringify(dbKeys).includes(token!)).toBe(false);
+      };
+      await tokenAbsent();
       const newPassword = randomBytes(24).toString("hex");
       await body("reset-password").send({ token, newPassword }).expect(200);
+      await tokenAbsent();
       await body("reset-password")
         .send({ token, newPassword: credentials.password })
         .expect(400);
@@ -295,6 +315,79 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         .set("Cookie", cookie)
         .expect(200);
       expect(oldSession.body).toBeNull();
+    });
+    it("returns the public reset acknowledgement while SMTP remains pending", async () => {
+      await context.truncateFixture(
+        sql`truncate auth_users,auth_rate_limits,auth_verifications cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      transport.sendMail.mockImplementationOnce(async () => {
+        await pending;
+      });
+      const absent = await body("request-password-reset")
+        .send({ email: "missing@example.invalid" })
+        .expect(200);
+      try {
+        const existing = await body("request-password-reset")
+          .send({ email: credentials.email })
+          .timeout(2000)
+          .expect(200);
+        expect(existing.body).toEqual(absent.body);
+      } finally {
+        release();
+      }
+    });
+    it("quarantines restored identities and invalidates restored cookies and challenges", async () => {
+      await context.truncateFixture(
+        sql`truncate auth_users,auth_rate_limits,auth_verifications cascade`,
+      );
+      await body("sign-up/email").send(credentials).expect(200);
+      await context.db.execute(sql`update auth_users set email_verified=true`);
+      const signed = await body("sign-in/email").send(credentials).expect(200);
+      const cookie = signed
+        .get("Set-Cookie")!
+        .find((v) => v.includes("session_token="))!
+        .split(";")[0]!;
+      const [snapshot] = await context.db.select().from(authSessions);
+      await body("sign-out").set("Cookie", cookie).send({}).expect(200);
+      await context.db.insert(authSessions).values(snapshot!);
+      await body("request-password-reset")
+        .send({ email: credentials.email })
+        .expect(200);
+      vi.stubEnv("AUTH_RESTORE_LOCK", "true");
+      const session = () =>
+        request(app.getHttpServer())
+          .get("/v1/auth/get-session")
+          .set("Host", host)
+          .set("Cookie", cookie);
+      await session().expect(503);
+      await context.db.execute(
+        sql.raw(
+          readFileSync(
+            resolve(__dirname, "../../scripts/quarantine-restored-auth.sql"),
+            "utf8",
+          ),
+        ),
+      );
+      vi.stubEnv("AUTH_RESTORE_LOCK", undefined);
+      expect((await session().expect(200)).body).toBeNull();
+      expect(
+        (
+          await context.db.execute(
+            sql`select count(*)::int as n from auth_verifications`,
+          )
+        ).rows,
+      ).toEqual([{ n: 0 }]);
+      expect(
+        (await body("sign-in/email").send(credentials)).status,
+      ).toBeGreaterThanOrEqual(400);
+      await context.db.execute(sql`delete from auth_restore_quarantines`);
+      await body("sign-in/email").send(credentials).expect(200);
+      expect((await session().expect(200)).body).toBeNull();
     });
     it("supports credentialed preflight and actual responses on protected Nest routes only for configured browser origins", async () => {
       const api = request(app.getHttpServer());
@@ -379,11 +472,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         const email = transport.sendMail.mock.calls[0]?.[0];
         expect(email?.to).toBe(credentials.email);
         const link = new URL(email!.text.match(/https:\/\/\S+/)![0]);
-        expect(link.origin).toBe("https://" + host);
-        await request(app.getHttpServer())
-          .get(link.pathname + link.search)
-          .set("Host", host)
-          .expect((r) => expect([200, 302]).toContain(r.status));
+        expect(link.origin).toBe(origin);
+        await body("confirm-email")
+          .send({
+            token: new URLSearchParams(link.hash.slice(1)).get("verify"),
+          })
+          .expect(200);
         const signIn = await body("sign-in/email")
           .send(credentials)
           .expect(200);
@@ -412,7 +506,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           .send({ email: credentials.email })
           .expect(200);
         expect(transport.sendMail.mock.calls.at(-1)?.[0].text).toContain(
-          "/reset-password/",
+          "/sign-in#reset=",
         );
       },
     );

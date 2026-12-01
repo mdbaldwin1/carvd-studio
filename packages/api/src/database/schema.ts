@@ -341,6 +341,10 @@ const authUserId = () =>
   text("user_id")
     .notNull()
     .references(() => authUsers.id, { onDelete: "cascade" });
+export const authRestoreQuarantines = pgTable("auth_restore_quarantines", {
+  userId: authUserId().primaryKey(),
+  quarantinedAt: time("quarantined_at").defaultNow().notNull(),
+});
 export const authSessions = pgTable(
   "auth_sessions",
   {

@@ -440,7 +440,7 @@ export class CommerceRepository {
         row.email,
         this.configuration.licenseKeyHmacPepper,
       ),
-      displayName: row.displayName,
+      displayName: row.displayName.includes("@") ? "" : row.displayName,
     }));
     const purchaseRows = manifest.orders.map((row) => {
       const existing = existingPurchases.find(
@@ -526,7 +526,7 @@ export class CommerceRepository {
         customerId: purchase.customerId,
         entitlementId: grant.id,
         keyHmac,
-        keyLastFour: normalizedKey.slice(-4),
+        keyLastFour: normalizedKey.length > 4 ? normalizedKey.slice(-4) : "",
         keySuffixSafe: normalizedKey.length > 4,
         activationLimit:
           existingSource?.adminActivationLimit ?? row.activationLimit,

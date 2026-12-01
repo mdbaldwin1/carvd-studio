@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Account verification requires an explicit confirmation, and password recovery links keep their credentials out of web requests and history. Restored accounts can be quarantined pending identity reconciliation.
+- Imported commerce records discard unsafe license suffixes and email-bearing display names. Desktop upgrade prompts now use the hosted pricing page so purchases follow the selected provider.
+
 - Sign-in can retry a session check after credentials or an authenticator code are accepted. Support confirmations keep keyboard focus in the workspace, and checkout can retry within the page when browser storage is unavailable.
 - Public website analytics omit URL queries and referral details. Administration shows recent commerce failures and payout amounts due per currency without offsetting one affiliate’s balance against another’s debt.
 

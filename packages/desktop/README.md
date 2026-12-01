@@ -139,7 +139,7 @@ npm run package:mac
 
 ### Lemon Squeezy Checkout URL
 
-Set `VITE_LEMON_SQUEEZY_CHECKOUT_URL` to override the default purchase URL used by desktop upgrade prompts.
+Desktop upgrade prompts open the hosted pricing page. To select a staging pricing page at build time, set `VITE_DESKTOP_PURCHASE_URL` to its HTTPS URL.
 
 ```bash
 # from packages/desktop

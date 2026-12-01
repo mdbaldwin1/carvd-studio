@@ -2,10 +2,19 @@ import { useLayoutEffect, useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import type { MailAction } from "../../App";
+import { apiRequest } from "../../api/request";
 import { authClient } from "../../auth/auth-client";
 import { AccessUnavailable, workspaceFor } from "../../auth/ProtectedRoute";
 
-type Mode = "register" | "signIn" | "forgot" | "reset" | "totp" | "session";
+type Mode =
+  | "register"
+  | "signIn"
+  | "forgot"
+  | "reset"
+  | "totp"
+  | "session"
+  | "verify";
 const titles = {
   register: "Create an account",
   signIn: "Sign in",
@@ -13,6 +22,7 @@ const titles = {
   reset: "Reset password",
   totp: "Verify your sign-in",
   session: "Verify your session",
+  verify: "Confirm your email address",
 };
 const actions = {
   register: "Register",
@@ -21,18 +31,27 @@ const actions = {
   reset: "Reset password",
   totp: "Verify code",
   session: "Try again",
+  verify: "Confirm my email",
 };
 
-export default function SignInPage() {
+export default function SignInPage({
+  mailAction,
+  clearMailAction,
+}: {
+  mailAction?: MailAction | null;
+  clearMailAction?: () => void;
+}) {
   const { search } = useLocation();
   const navigate = useNavigate();
   const params = new URLSearchParams(search);
-  const [token, setToken] = useState(() => params.get("token"));
-  const [mode, setMode] = useState<Mode>(() =>
-    token ? "reset" : params.has("error") ? "forgot" : "signIn",
+  const [token, setToken] = useState(() => mailAction?.token ?? null);
+  const [mode, setMode] = useState<Mode>(
+    () =>
+      mailAction?.kind ??
+      (params.has("error") || params.has("token") ? "forgot" : "signIn"),
   );
   const [error, setError] = useState(
-    params.has("error")
+    params.has("error") || params.has("token")
       ? "This reset link is invalid or has expired. Request another link."
       : "",
   );
@@ -40,9 +59,9 @@ export default function SignInPage() {
   const [pending, setPending] = useState(false);
   const session = authClient.useSession();
   useLayoutEffect(() => {
-    // Better Auth redirects with a one-time token. Keep it only in this component.
+    clearMailAction?.();
     if (search) navigate("/sign-in", { replace: true });
-  }, [search, navigate]);
+  }, [search, navigate, clearMailAction]);
   function changeMode(next: Mode) {
     setToken(null);
     setMode(next);
@@ -64,6 +83,17 @@ export default function SignInPage() {
     const field = (key: string) => String(fields.get(key) ?? "");
     try {
       switch (mode) {
+        case "verify": {
+          if (!token) throw new Error();
+          await apiRequest("/v1/auth/confirm-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+          });
+          changeMode("signIn");
+          setMessage("Email verified. Sign in to continue.");
+          break;
+        }
         case "register": {
           const result = await authClient.signUp.email({
             name: field("name"),
@@ -128,10 +158,12 @@ export default function SignInPage() {
     } catch {
       setError(
         {
+          verify:
+            "The verification link could not be confirmed. Sign in again to request a fresh email.",
           register:
             "Registration could not be confirmed. Check your email or try again.",
           signIn:
-            "Sign-in failed. Check your email and password, then try again.",
+            "Sign-in failed. Check your credentials and look for a verification email if your account is new.",
           forgot: "The reset request failed. Please try again.",
           reset:
             "The password could not be reset. You can request another reset link.",
@@ -174,6 +206,12 @@ export default function SignInPage() {
       <Card className="account-card">
         <h1>{titles[mode]}</h1>
         <form key={mode} onSubmit={submit}>
+          {mode === "verify" && (
+            <p>
+              Confirm only if you created this Carvd Studio account. If you did
+              not register, close this page.
+            </p>
+          )}
           {mode === "register" && (
             <>
               <p>Use the email address on your affiliate invitation.</p>

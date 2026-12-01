@@ -155,3 +155,53 @@ test("submits the forgotten password and emailed reset forms through the real au
   await expect(page.getByRole("status")).toContainText("Password updated");
   expect(reset).toBe(true);
 });
+
+test("keeps emailed capabilities out of HTTP URLs and waits for the owner's confirmation", async ({
+  page,
+}) => {
+  const verify = "v".repeat(43),
+    reset = "r".repeat(24);
+  const paths: string[] = [];
+  let confirmations = 0,
+    resets = 0;
+  page.on("request", (request) => paths.push(request.url()));
+  await page.route("**/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/v1/auth/confirm-email") {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({ token: verify });
+      confirmations++;
+      return route.fulfill({ json: { verified: true } });
+    }
+    if (path === "/v1/auth/reset-password") {
+      const body = route.request().postDataJSON();
+      expect(body.token).toBe(reset);
+      expect(body.newPassword).toBe("owner-password");
+      resets++;
+      return route.fulfill({ json: { status: true } });
+    }
+    return route.fulfill({ json: null });
+  });
+  await page.goto("/sign-in#verify=" + verify);
+  const confirm = page.getByRole("button", { name: "Confirm my email" });
+  await expect(confirm).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("");
+  expect(confirmations).toBe(0);
+  await confirm.click();
+  await expect(page.getByText(/email verified/i)).toBeVisible();
+  await page.goto("/sign-in#reset=" + reset);
+  await page.getByLabel("New password").fill("owner-password");
+  expect(new URL(page.url()).hash).toBe("");
+  await page.getByRole("button", { name: "Reset password" }).click();
+  await expect(page.getByText(/password updated/i)).toBeVisible();
+  expect(confirmations).toBe(1);
+  expect(resets).toBe(1);
+  expect(
+    paths.some((path) => path.includes(reset) || path.includes(verify)),
+  ).toBe(false);
+  expect(
+    await page.evaluate(() =>
+      JSON.stringify([history.state, localStorage, sessionStorage]),
+    ),
+  ).not.toMatch(/v{43}|r{24}/);
+});
