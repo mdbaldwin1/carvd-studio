@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Customer support shows each purchase’s refunded amount and status, along with certificates issued since the history migration. Audit history opens with the newest activity.
 - The administration overview shows license recovery gaps, delivery failures, Stripe fulfillment, affiliate reviews and payout balances by currency.
 
 - Invited affiliates can accept their agreement, share a referral link, and track sales, adjustments and payouts by currency. Administrators can manage members, review commissions and reserve a batch before recording an external payment.

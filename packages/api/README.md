@@ -177,6 +177,10 @@ The dashboard’s recent-failure window is the closed interval from the database
 
 For payouts, net approved sums signed balances and can include debts. Due is calculated per member and currency as the positive remainder of approved amounts after open reservations, then summed across members. The member count includes each positive remainder once. An open reservation has its own amount, and the existing reservation and reconciliation controls still govern whether a new batch can be created.
 
+### Customer support history
+
+The staff customer view includes refunded amounts and refund status in the original purchase currency. Authorized staff can page through successful certificate issuances at `GET /v1/admin/customers/:id/certificates`. Recording begins at migration 0016. Follow the opaque next cursor for older entries in certificate and audit history.
+
 ### Mail confirmation and account recovery
 
 Account email opens the website sign-in page with a one-time fragment. The website clears the fragment from the current history entry and keeps the capability in memory. The mailbox owner selects **Confirm my email** to verify the account, or enters a new password to complete a reset. A link preview leaves the account and capability available to the owner. If an old verification link was retired during migration, signing in with the correct credentials sends a fresh confirmation. Request a new reset if the original reset link expired.

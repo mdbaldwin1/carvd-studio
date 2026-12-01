@@ -148,7 +148,10 @@ test("submits the forgotten password and emailed reset forms through the real au
   await page.getByRole("button", { name: "Send reset link" }).click();
   await expect(page.getByRole("status")).toContainText("receive a reset link");
   expect(requested).toBe(true);
-  await page.goto("/sign-in?token=one-time-opaque");
+  await page.goto("/sign-in?token=expired-legacy-token");
+  await expect(page).toHaveURL("/sign-in");
+  await expect(page.getByLabel("New password")).toHaveCount(0);
+  await page.goto("/sign-in#reset=one-time-opaque");
   await page.getByLabel("New password").fill("new-password");
   await expect(page).toHaveURL("/sign-in");
   await page.getByRole("button", { name: "Reset password" }).click();
