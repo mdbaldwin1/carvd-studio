@@ -1,8 +1,11 @@
 import type { INestApplication, RawBodyRequest } from "@nestjs/common";
 import type { Request, Response, NextFunction } from "express";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { setImmediate } from "node:timers";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import vercelHandler, { createApp } from "../src/main";
+import vercelHandler, { createApp, dispatchRequest } from "../src/main";
 import { HealthModule } from "../src/health/health.module";
 import { LicensingModule } from "../src/licensing/licensing.module";
 import { EntitlementsModule } from "../src/entitlements/entitlements.module";
@@ -43,6 +46,24 @@ describe("Nest application bootstrap", () => {
     expect(vercelHandler).toEqual(expect.any(Function));
     const response = await request(vercelHandler).get("/v1/health").expect(200);
     expect(response.body).toEqual({ status: "ok" });
+  });
+
+  it("keeps the Vercel invocation open until Express finishes the response", async () => {
+    const response = new EventEmitter() as ServerResponse;
+    let settled = false;
+    const pending = dispatchRequest(
+      (_request, result) => {
+        setImmediate(() => result.emit("finish"));
+      },
+      {} as IncomingMessage,
+      response,
+    ).then(() => {
+      settled = true;
+    });
+
+    expect(settled).toBe(false);
+    await pending;
+    expect(settled).toBe(true);
   });
 
   it("exposes process health under the global v1 prefix without secrets", async () => {

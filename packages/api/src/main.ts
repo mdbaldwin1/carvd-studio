@@ -108,12 +108,43 @@ async function createVercelServer(): Promise<RequestListener> {
   return app.getHttpAdapter().getInstance() as RequestListener;
 }
 
+export async function dispatchRequest(
+  server: RequestListener,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      res.off("finish", finish);
+      res.off("close", finish);
+      res.off("error", fail);
+    };
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const fail = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    res.once("finish", finish);
+    res.once("close", finish);
+    res.once("error", fail);
+    try {
+      server(req, res);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 export default async function handler(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
   const server = await (vercelServer ??= createVercelServer());
-  server(req, res);
+  await dispatchRequest(server, req, res);
 }
 
 // Vercel invokes the exported handler; local development owns a listening port.
