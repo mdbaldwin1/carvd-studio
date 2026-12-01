@@ -524,16 +524,18 @@ export class StripeRepository {
       .where(eq(purchases.id, intent.purchaseId!))
       .returning({ id: purchases.id });
     const [grant] = await tx
-      .update(entitlements)
-      .set({ status: withdrawn ? "revoked" : open ? "suspended" : "active" })
+      .select({ id: entitlements.id })
+      .from(entitlements)
       .where(
         and(
           eq(entitlements.sourceType, "purchase"),
           eq(entitlements.sourceId, purchase!.id),
           eq(entitlements.code, "desktop_v1"),
         ),
-      )
-      .returning({ id: entitlements.id });
+      );
+    if (!grant) throw new ServiceUnavailableException();
+    // Activation locks its license before sharing the grant. Update every current
+    // license first, including replacements whose issuance source is manual.
     await tx
       .update(licenses)
       .set({
@@ -542,11 +544,15 @@ export class StripeRepository {
       })
       .where(
         and(
-          eq(licenses.entitlementId, grant!.id),
+          eq(licenses.entitlementId, grant.id),
           isNull(licenses.adminRevokedAt),
           isNull(licenses.replacedByLicenseId),
         ),
       );
+    await tx
+      .update(entitlements)
+      .set({ status: withdrawn ? "revoked" : open ? "suspended" : "active" })
+      .where(eq(entitlements.id, grant.id));
     return open || lost;
   }
 }

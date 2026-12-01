@@ -1,3 +1,4 @@
+import { AdminRepository } from "./admin.repository";
 import { SupportQueries } from "../admin/support-queries";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID, createHmac, createHash } from "node:crypto";
@@ -1712,6 +1713,84 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
       },
     ]);
   });
+  it.each([0, 2])(
+    "locks the current license before the entitlement during concurrent activation after %i replacements",
+    async (replacements) => {
+      await checkout(key()).expect(201);
+      await completed().expect(200);
+      let licenseId = (
+        await ctx.db.execute<{ id: string }>(sql`select id from licenses`)
+      ).rows[0]!.id;
+      for (let i = 0; i < replacements; i++) {
+        ({ licenseId } = await app.get(AdminRepository).replaceLicense({
+          licenseId,
+          actorId: key(),
+          requestId: key(),
+          idempotencyKey: key(),
+        }));
+      }
+      const [current] = (
+        await ctx.db.execute<{ key_hmac: string; entitlement_id: string }>(
+          sql`select key_hmac,entitlement_id from licenses where id=${licenseId}`,
+        )
+      ).rows;
+      const activation = {
+        keyHmac: current!.key_hmac,
+        deviceIdHash: "a".repeat(64),
+        deviceName: "Local device",
+        at: new Date(),
+      };
+      let activate:
+        | ReturnType<typeof ctx.licenses.activateInstallation>
+        | undefined;
+      let reconcile: Promise<number> | undefined;
+      let licenseFirst = false;
+      try {
+        await ctx.db.transaction(async (gate) => {
+          const gatePid = (
+            await gate.execute<{ pid: number }>(
+              sql`select pg_backend_pid() as pid`,
+            )
+          ).rows[0]!.pid;
+          // Hold the grant so that the real activation is paused after taking its license lock.
+          await gate.execute(
+            sql`select id from entitlements where id=${current!.entitlement_id} for no key update`,
+          );
+          activate = ctx.licenses.activateInstallation(activation);
+          const activationPid = await vi.waitFor(async () => {
+            const row = (
+              await ctx.db.execute<{
+                pid: number;
+              }>(sql`select pid from pg_stat_activity
+            where datname=current_database() and ${gatePid}=any(pg_blocking_pids(pid)) and query like '%for share%'`)
+            ).rows[0];
+            if (!row) throw new Error("waiting for activation");
+            return row.pid;
+          });
+          reconcile = dispute().then((r) => r.status);
+          licenseFirst = await vi.waitFor(async () => {
+            const row = (
+              await ctx.db.execute<{ license_first: boolean }>(sql`select
+            (${activationPid}=any(pg_blocking_pids(pid)) and query like '%"licenses"%') as license_first
+            from pg_stat_activity where datname=current_database() and pid<>${activationPid}
+            and (${gatePid}=any(pg_blocking_pids(pid)) or ${activationPid}=any(pg_blocking_pids(pid)))`)
+            ).rows[0];
+            if (!row) throw new Error("waiting for reconciliation");
+            return row.license_first;
+          });
+        });
+      } finally {
+        // Release the gate before waiting for either operation, even on a test failure.
+        await Promise.allSettled([activate, reconcile]);
+      }
+      expect(licenseFirst).toBe(true);
+      await expect(activate).resolves.toMatchObject({ licenseId });
+      await expect(reconcile).resolves.toBe(200);
+      await expect(
+        ctx.licenses.activateInstallation(activation),
+      ).rejects.toThrow("license_disabled");
+    },
+  );
   it("suspends disputed access, restores won disputes and ignores a stale opening", async () => {
     await checkout(key()).expect(201);
     await dispute().expect(200);
