@@ -37,6 +37,8 @@ Better Auth accepts a single signing/encryption secret in this application. Plan
 
 ### Gate browser identity after a restore
 
+Rehearse locally before the operator exercise. Set `TEST_DATABASE_URL` to a disposable loopback PostgreSQL database ending in `_test`. Its role needs permission to create disposable databases. Put matching PostgreSQL client tools on the path, then run `npm run build --workspace=@carvd/api` and `npm run test:restore-auth --workspace=@carvd/api` from the repository root. The rehearsal creates two empty sibling databases, takes a real logical backup, changes the fixture password and role, restores the earlier copy, runs the quarantine gate and checks revoked and fresh sessions. It removes its temporary databases and dump after the run.
+
 Restore into an isolated database with browser ingress, auth email, payment webhooks and workers closed. Set `AUTH_RESTORE_LOCK=true` before any restored API instance starts. This closes Better Auth and role-bearing browser requests. Preserve the original snapshot and restricted incident evidence. Run the following transaction against the working restore, with its database connection supplied through protected operator configuration.
 
 ```sh

@@ -11,6 +11,7 @@
     "lint": "eslint src test scripts --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:restore-auth": "node --require tsx/cjs test/rehearse-auth-restore.cjs",
     "test:unit": "vitest run src",
     "test:e2e": "vitest run e2e-spec.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",

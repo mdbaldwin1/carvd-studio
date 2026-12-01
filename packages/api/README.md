@@ -187,4 +187,6 @@ Account email opens the website sign-in page with a one-time fragment. The websi
 
 Reset lookup identifiers are hashed. The API hands reset mail to the current serverless invocation with bounded SMTP connection, greeting and socket timeouts. The public reset acknowledgement is independent of SMTP completion. Monitor the fixed account-recovery delivery-failure log and request a fresh email after a transport failure. The API retains no plaintext reset message in a queue. Restrict mail-provider access and HTTP/body logging. Review existing host logs and backups under the retention policy when deploying migration 0015.
 
+Run `npm run test:restore-auth --workspace=@carvd/api` against a disposable loopback PostgreSQL instance to rehearse the full snapshot, revocation and recovery sequence. Build the API first and provide PostgreSQL client tools and a test role with permission to create databases.
+
 When restoring a database, set `AUTH_RESTORE_LOCK=true` on every API instance before routing any browser traffic to it. The [browser identity restore gate](../../docs/runbooks/stripe-commerce-cutover.md#gate-browser-identity-after-a-restore) describes the executable quarantine and account reconciliation procedure.
