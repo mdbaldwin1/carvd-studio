@@ -29,6 +29,12 @@ export interface License {
   createdAt: string;
 }
 export interface Purchase {
+  refund: {
+    state: "none" | "partial" | "full";
+    amountMinor: string;
+    currency: string;
+    currencyExponent?: number;
+  } | null;
   affiliateAttribution?:
     | (NonNullable<import("./affiliates").LedgerItem["attribution"]> & {
         affiliateId: string;
@@ -58,6 +64,12 @@ export interface Device {
   deviceName: string;
   activatedAt: string;
   deactivatedAt: string | null;
+}
+export interface CertificateIssuance {
+  id: string;
+  activationId: string;
+  licenseId: string;
+  issuedAt: string;
 }
 export interface AuditEvent {
   id: string;

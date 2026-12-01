@@ -1,6 +1,7 @@
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Configuration } from "../config/configuration";
+import type { ActivationMutationResult } from "../database/contracts";
 import { LicenseRepository } from "../database/license.repository";
 import { CertificateService } from "../security/certificate.service";
 import { LicenseKeyService } from "../security/license-key.service";
@@ -43,12 +44,21 @@ const grant = {
 
 describe("licensing service boundary", () => {
   const repository = {
-    activateInstallation: vi.fn(),
+    activateAndIssueCertificate: vi.fn(),
     findLicenseForValidation: vi.fn(),
     listEntitlements: vi.fn(),
     findActiveInstallation: vi.fn(),
     deactivateInstallation: vi.fn(),
   };
+  function mockIssuedActivation(result: ActivationMutationResult) {
+    repository.activateAndIssueCertificate.mockImplementation(
+      async (_input, sign) => ({
+        licenseId: result.licenseId,
+        activationId: result.activationId,
+        certificate: sign(result),
+      }),
+    );
+  }
   let service: LicensingService;
   beforeEach(() => {
     vi.resetAllMocks();
@@ -68,7 +78,7 @@ describe("licensing service boundary", () => {
       new CertificateService(configuration),
       configuration,
     );
-    repository.activateInstallation.mockResolvedValue({
+    mockIssuedActivation({
       licenseId: license.id,
       activationId: "activation-id",
       customerId: license.customerId,
@@ -93,14 +103,17 @@ describe("licensing service boundary", () => {
       .digest("hex");
     const subject =
       "8787a3dfc27016efec737a468c8a1a92491710e26cb22524f08026f5622033c0";
-    expect(repository.activateInstallation).toHaveBeenCalledWith({
-      keyHmac: createHmac("sha256", "synthetic-key-pepper")
-        .update("Test-Key")
-        .digest("hex"),
-      deviceIdHash: databaseHash,
-      deviceName: "Workbench",
-      at,
-    });
+    expect(repository.activateAndIssueCertificate).toHaveBeenCalledWith(
+      {
+        keyHmac: createHmac("sha256", "synthetic-key-pepper")
+          .update("Test-Key")
+          .digest("hex"),
+        deviceIdHash: databaseHash,
+        deviceName: "Workbench",
+        at,
+      },
+      expect.any(Function),
+    );
     expect(Object.keys(result).sort()).toEqual([
       "activationId",
       "certificate",
@@ -144,7 +157,7 @@ describe("licensing service boundary", () => {
         expected,
       );
       expect(payload.deviceSubject).toBe(expected);
-      const mutation = repository.activateInstallation.mock.calls[0]![0];
+      const mutation = repository.activateAndIssueCertificate.mock.calls[0]![0];
       expect(mutation.deviceIdHash).not.toBe(payload.deviceSubject);
       expect(mutation.deviceIdHash).toBe(
         createHmac("sha256", "synthetic-device-pepper")
@@ -155,7 +168,7 @@ describe("licensing service boundary", () => {
   );
 
   it("forwards migration evidence to the atomic repository without disclosing replacement internals", async () => {
-    repository.activateInstallation.mockResolvedValue({
+    mockIssuedActivation({
       licenseId: license.id,
       activationId: "migrated-id",
       customerId: license.customerId,
@@ -167,8 +180,9 @@ describe("licensing service boundary", () => {
       legacyInstanceId: "opaque-instance",
     });
     expect(result.activationId).toBe("migrated-id");
-    expect(repository.activateInstallation).toHaveBeenCalledWith(
+    expect(repository.activateAndIssueCertificate).toHaveBeenCalledWith(
       expect.objectContaining({ legacyInstanceId: "opaque-instance" }),
+      expect.any(Function),
     );
     expect(result).not.toHaveProperty("migrationReplacement");
   });
@@ -182,7 +196,7 @@ describe("licensing service boundary", () => {
   ] as const)(
     "preserves the repository's %s machine code without signing",
     async (code) => {
-      repository.activateInstallation.mockRejectedValue(
+      repository.activateAndIssueCertificate.mockRejectedValue(
         new LicenseSecurityError(code),
       );
       vi.stubEnv("LICENSE_SIGNING_PRIVATE_KEY", "invalid-signing-material");

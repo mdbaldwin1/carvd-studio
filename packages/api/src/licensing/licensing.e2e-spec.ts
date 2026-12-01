@@ -199,6 +199,46 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       }).expect(200);
     });
 
+    it("rolls back the slot when signing fails and withholds the certificate when history cannot commit", async () => {
+      const privateKey = process.env.LICENSE_SIGNING_PRIVATE_KEY!;
+      vi.stubEnv("LICENSE_SIGNING_PRIVATE_KEY", "unusable");
+      try {
+        assertCode(await post("activate", input).expect(500), "internal_error");
+      } finally {
+        vi.stubEnv("LICENSE_SIGNING_PRIVATE_KEY", privateKey);
+      }
+      expect(
+        (await context.db.execute(sql`select id from activations`)).rows,
+      ).toEqual([]);
+      expect(
+        (await context.db.execute(sql`select * from certificate_issuances`))
+          .rows,
+      ).toEqual([]);
+      await context.db.execute(
+        sql`alter table certificate_issuances add constraint history_write_failure check(false) not valid`,
+      );
+      try {
+        assertCode(await post("activate", input).expect(500), "internal_error");
+        expect(
+          (await context.db.execute(sql`select id from activations`)).rows,
+        ).toEqual([]);
+      } finally {
+        await context.db.execute(
+          sql`alter table certificate_issuances drop constraint history_write_failure`,
+        );
+      }
+      await post("activate", input).expect(200);
+      expect(
+        (await context.db.execute(sql`select * from certificate_issuances`))
+          .rows,
+      ).toEqual([
+        {
+          id: expect.any(String),
+          activation_id: expect.any(String),
+          issued_at: expect.any(String),
+        },
+      ]);
+    });
     it("permits exactly one concurrent final-slot HTTP winner", async () => {
       const responses = await Promise.all([
         post("activate", input),

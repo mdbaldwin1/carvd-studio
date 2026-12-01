@@ -5,16 +5,24 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, eq, exists, gt, sql, type SQL } from "drizzle-orm";
+import { isISO8601, isUUID } from "class-validator";
+import type { PgColumn } from "drizzle-orm/pg-core";
+import { and, desc, eq, exists, gt, sql, type SQL } from "drizzle-orm";
 import { Configuration } from "../config/configuration";
 import {
   DRIZZLE_DATABASE,
   type DatabaseAccess,
 } from "../database/database.provider";
-import { attributionAmounts } from "../affiliates/commission.service";
+import {
+  attributionAmounts,
+  chargeToMinorUnits,
+  currencyExponent,
+} from "../affiliates/commission.service";
 import { customerEmailHmac } from "../database/recovery.repository";
 import {
   activations,
+  certificateIssuances,
+  stripePurchaseIntents,
   adminAuditEvents,
   customers,
   entitlements,
@@ -25,8 +33,28 @@ import {
 import {
   type CustomerSearchDto,
   type PageDto,
+  type HistoryPageDto,
   pageOf,
 } from "./dto/support.dto";
+
+// Keep PostgreSQL's full microseconds across pages; a JavaScript Date loses the last three digits.
+const historyTimestamp = (column: PgColumn) =>
+  sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+function earlierThan(page: HistoryPageDto, time: PgColumn, id: PgColumn) {
+  if (page.cursor === undefined) return undefined;
+  const [at, after, extra] = page.cursor.split("_");
+  if (
+    !at ||
+    !after ||
+    extra !== undefined ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(at) ||
+    at.startsWith("0000") ||
+    !isISO8601(at, { strict: true }) ||
+    !isUUID(after)
+  )
+    throw new BadRequestException();
+  return sql`(${time}, ${id}) < (${at}::timestamptz, ${after}::uuid)`;
+}
 
 const customerColumns = {
   id: customers.id,
@@ -160,7 +188,33 @@ export class SupportQueries {
       .limit(limit + 1);
     return pageOf(rows, limit);
   }
-  async audit(page: PageDto, customerId?: string) {
+  async certificates(customerId: string, page: HistoryPageDto) {
+    await this.customer(customerId);
+    const limit = page.limit ?? 25;
+    const c = certificateIssuances;
+    const rows = await this.access
+      .get()
+      .select({
+        id: c.id,
+        activationId: c.activationId,
+        licenseId: activations.licenseId,
+        issuedAt: historyTimestamp(c.issuedAt),
+      })
+      .from(c)
+      .innerJoin(activations, eq(activations.id, c.activationId))
+      .innerJoin(licenses, eq(licenses.id, activations.licenseId))
+      .where(
+        and(
+          eq(licenses.customerId, customerId),
+          earlierThan(page, c.issuedAt, c.id),
+        ),
+      )
+      .orderBy(desc(c.issuedAt), desc(c.id))
+      .limit(limit + 1);
+    return pageOf(rows, limit, (row) => row.issuedAt + "_" + row.id);
+  }
+  async audit(page: HistoryPageDto, customerId?: string) {
+    if (customerId) await this.customer(customerId);
     const db = this.access.get(),
       limit = page.limit ?? 25,
       a = adminAuditEvents;
@@ -179,15 +233,15 @@ export class SupportQueries {
         targetType: a.targetType,
         targetId: a.targetId,
         requestId: a.requestId,
-        createdAt: a.createdAt,
+        createdAt: historyTimestamp(a.createdAt),
         metadata: a.metadata,
       })
       .from(a)
-      .where(and(scope, page.cursor ? gt(a.id, page.cursor) : undefined))
-      .orderBy(a.id)
+      .where(and(scope, earlierThan(page, a.createdAt, a.id)))
+      .orderBy(desc(a.createdAt), desc(a.id))
       .limit(limit + 1);
     // The database check constraint restricts metadata to each command's explicit fields.
-    return pageOf(rows, limit);
+    return pageOf(rows, limit, (row) => row.createdAt + "_" + row.id);
   }
   async section(customerId: string, section: string, page: PageDto) {
     await this.customer(customerId);
@@ -196,8 +250,6 @@ export class SupportQueries {
     switch (section) {
       case "licenses":
         return this.licenses(page, customerId);
-      case "audit":
-        return this.audit(page, customerId);
       case "purchases": {
         const rows = await db
           .select({
@@ -208,6 +260,11 @@ export class SupportQueries {
             status: purchases.status,
             purchasedAt: purchases.purchasedAt,
             refundedAt: purchases.refundedAt,
+            settlement: {
+              refunded: stripePurchaseIntents.refundedAmount,
+              total: stripePurchaseIntents.totalAmount,
+              currency: stripePurchaseIntents.currency,
+            },
             affiliateAttribution: {
               affiliateId: affiliateSales.affiliateId,
               evidence: affiliateSales.evidence,
@@ -226,6 +283,13 @@ export class SupportQueries {
             },
           })
           .from(purchases)
+          .leftJoin(
+            stripePurchaseIntents,
+            and(
+              eq(purchases.provider, "stripe"),
+              eq(stripePurchaseIntents.purchaseId, purchases.id),
+            ),
+          )
           .leftJoin(affiliateSales, eq(affiliateSales.purchaseId, purchases.id))
           .where(
             and(
@@ -236,8 +300,25 @@ export class SupportQueries {
           .orderBy(purchases.id)
           .limit(limit + 1);
         return pageOf(
-          rows.map((row) => ({
+          rows.map(({ settlement, ...row }) => ({
             ...row,
+            refund:
+              settlement?.currency && settlement.total !== null
+                ? {
+                    state:
+                      settlement.refunded === 0
+                        ? "none"
+                        : settlement.refunded === settlement.total
+                          ? "full"
+                          : "partial",
+                    amountMinor: chargeToMinorUnits(
+                      settlement.currency,
+                      BigInt(settlement.refunded),
+                    ),
+                    currency: settlement.currency.toUpperCase(),
+                    currencyExponent: currencyExponent(settlement.currency),
+                  }
+                : null,
             affiliateAttribution: row.affiliateAttribution
               ? attributionAmounts(row.affiliateAttribution)
               : null,

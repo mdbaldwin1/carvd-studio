@@ -25,21 +25,16 @@ function inLedgerUnits(
   const chargeScale = code === "isk" || code === "ugx" ? 100n : 1n;
   return (numerator * ledgerScale) / (denominator * chargeScale);
 }
+export function chargeToMinorUnits(currency: string, charge: bigint) {
+  return inLedgerUnits(currency, charge, 1n).toString();
+}
 export function attributionAmounts<
   T extends { currency: string; netCharge: string; totalCharge: string },
 >({ netCharge, totalCharge, ...attribution }: T) {
   return {
     ...attribution,
-    netMinor: inLedgerUnits(
-      attribution.currency,
-      BigInt(netCharge),
-      1n,
-    ).toString(),
-    totalMinor: inLedgerUnits(
-      attribution.currency,
-      BigInt(totalCharge),
-      1n,
-    ).toString(),
+    netMinor: chargeToMinorUnits(attribution.currency, BigInt(netCharge)),
+    totalMinor: chargeToMinorUnits(attribution.currency, BigInt(totalCharge)),
   };
 }
 

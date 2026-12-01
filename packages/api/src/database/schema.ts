@@ -197,6 +197,20 @@ export const activations = pgTable(
     check("activation_device_hash", sql`${t.deviceIdHash} ~ '^[a-f0-9]{64}$'`),
   ],
 );
+export const certificateIssuances = pgTable(
+  "certificate_issuances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    activationId: uuid("activation_id")
+      .notNull()
+      .references(() => activations.id),
+    issuedAt: time("issued_at").notNull(),
+  },
+  (t) => [
+    index("certificate_issuance_activation").on(t.activationId),
+    index("certificate_issuance_time").on(t.issuedAt, t.id),
+  ],
+);
 export const legacyActivationReleases = pgTable(
   "legacy_activation_releases",
   {
@@ -289,6 +303,7 @@ export const adminAuditEvents = pgTable(
     metadata: jsonb("metadata").notNull(),
   },
   (t) => [
+    index("admin_audit_time").on(t.createdAt, t.id),
     unique("admin_audit_idempotency").on(
       t.actorId,
       t.action,

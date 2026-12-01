@@ -23,6 +23,7 @@ import {
   ConfirmDto,
   CustomerSearchDto,
   InviteDto,
+  HistoryPageDto,
   PageDto,
 } from "./dto/support.dto";
 import { SupportQueries } from "./support-queries";
@@ -31,6 +32,7 @@ const SensitivePost = (path: string) =>
   applyDecorators(Post(path), HttpCode(200), UseGuards(RecentAdminAuthGuard));
 const TargetId = () => Param("id", new ParseUUIDPipe());
 const Page = () => Query(strictValidationPipe(PageDto));
+const HistoryPage = () => Query(strictValidationPipe(HistoryPageDto));
 const Confirmed = () => Body(strictValidationPipe(ConfirmDto));
 
 @Controller("admin")
@@ -56,6 +58,18 @@ export class AdminController {
   @Get("customers/:id") customer(@TargetId() id: string) {
     return this.queries.customer(id);
   }
+  @Get("customers/:id/audit") customerAudit(
+    @TargetId() id: string,
+    @HistoryPage() page: HistoryPageDto,
+  ) {
+    return this.queries.audit(page, id);
+  }
+  @Get("customers/:id/certificates") certificates(
+    @TargetId() id: string,
+    @HistoryPage() page: HistoryPageDto,
+  ) {
+    return this.queries.certificates(id, page);
+  }
   @Get("customers/:id/:section") section(
     @TargetId() id: string,
     @Param("section") section: string,
@@ -66,7 +80,7 @@ export class AdminController {
   @Get("licenses") licenses(@Page() page: PageDto) {
     return this.queries.licenses(page);
   }
-  @Get("audit") audit(@Page() page: PageDto) {
+  @Get("audit") audit(@HistoryPage() page: HistoryPageDto) {
     return this.queries.audit(page);
   }
   @SensitivePost("licenses/:id/reveal")

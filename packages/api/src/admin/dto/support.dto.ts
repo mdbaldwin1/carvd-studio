@@ -17,7 +17,7 @@ import type { AuthenticatedRequest } from "../../auth/auth";
 
 const optional = () =>
   ValidateIf((_object, value: unknown) => value !== undefined);
-export class PageDto {
+class PageLimitDto {
   @optional()
   @Transform(({ value }) =>
     typeof value === "string" && /^[1-9][0-9]{0,2}$/.test(value)
@@ -28,9 +28,16 @@ export class PageDto {
   @Min(1)
   @Max(100)
   limit?: number;
-
+}
+export class PageDto extends PageLimitDto {
   @optional()
   @IsUUID()
+  cursor?: string;
+}
+export class HistoryPageDto extends PageLimitDto {
+  @optional()
+  @IsString()
+  @MaxLength(64)
   cursor?: string;
 }
 export class CustomerSearchDto extends PageDto {
@@ -94,10 +101,14 @@ export function commandContext(
   };
 }
 
-export function pageOf<T extends { id: string }>(rows: T[], limit: number) {
+export function pageOf<T extends { id: string }>(
+  rows: T[],
+  limit: number,
+  cursor: (row: T) => string = (row) => row.id,
+) {
   const items = rows.slice(0, limit);
   return {
     items,
-    nextCursor: rows.length > limit ? items[items.length - 1]!.id : null,
+    nextCursor: rows.length > limit ? cursor(items[items.length - 1]!) : null,
   };
 }

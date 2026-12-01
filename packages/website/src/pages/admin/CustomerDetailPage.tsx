@@ -1,6 +1,8 @@
 import AttributionEvidence from "../../components/admin/AttributionEvidence";
+import { money } from "../../api/affiliates";
 import { Link, useParams } from "react-router-dom";
 import type {
+  CertificateIssuance,
   Customer,
   Device,
   Entitlement,
@@ -72,6 +74,25 @@ function Detail({ id }: { id: string }) {
                           ["Provider", purchase.provider],
                           ["Status", purchase.status],
                           ["Purchased", when(purchase.purchasedAt)],
+                          [
+                            "Refund status",
+                            purchase.refund &&
+                              {
+                                none: "No refund",
+                                partial: "Partially refunded",
+                                full: "Fully refunded",
+                              }[purchase.refund.state],
+                          ],
+                          [
+                            "Refunded amount",
+                            purchase.refund && purchase.refund.state !== "none"
+                              ? money(
+                                  purchase.refund.amountMinor,
+                                  purchase.refund.currency,
+                                  purchase.refund.currencyExponent,
+                                )
+                              : null,
+                          ],
                           ["Refunded", when(purchase.refundedAt)],
                           ["Purchase ID", purchase.id],
                           ["Plan ID", purchase.planId],
@@ -155,6 +176,22 @@ function Detail({ id }: { id: string }) {
                         />
                       )}
                     </>
+                  )}
+                </SupportRecords>
+                <SupportRecords<CertificateIssuance>
+                  path={`${path}/certificates`}
+                  title="Certificate history"
+                  revision={revision}
+                  empty="No recorded certificate issuances."
+                >
+                  {(issuance) => (
+                    <RecordFields
+                      fields={[
+                        ["Issued", when(issuance.issuedAt)],
+                        ["License ID", issuance.licenseId],
+                        ["Device ID", issuance.activationId],
+                      ]}
+                    />
                   )}
                 </SupportRecords>
                 <AuditRecords path={`${path}/audit`} revision={auditRevision} />

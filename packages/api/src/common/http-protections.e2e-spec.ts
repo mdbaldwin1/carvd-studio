@@ -24,7 +24,7 @@ describe("global HTTP protections", () => {
   beforeAll(async () => {
     app = await createApp();
     const repository = app.get(LicenseRepository);
-    vi.spyOn(repository, "activateInstallation").mockImplementation(
+    vi.spyOn(repository, "activateAndIssueCertificate").mockImplementation(
       async () => {
         domainCalls++;
         throw new Error(

@@ -39,30 +39,29 @@ export class LicensingService {
     request: ActivateLicenseRequest,
   ): Promise<ActivateLicenseResponse> {
     const identity = this.identity(request);
-    const result = await this.repository.activateInstallation({
-      ...identity,
-      deviceName: request.deviceName,
-      ...(request.legacyInstanceId === undefined
-        ? {}
-        : { legacyInstanceId: request.legacyInstanceId }),
-    });
-    return {
-      licenseId: result.licenseId,
-      activationId: result.activationId,
-      certificate: this.certificates.signCertificate({
-        version: 1,
-        licenseId: result.licenseId,
-        deviceSubject: createHash("sha256")
-          .update(
-            `carvd-installation-v1\0${request.installationId.toLowerCase()}`,
-            "utf8",
-          )
-          .digest("hex"),
-        entitlements: result.entitlements,
-        productScope: "carvd-studio:1.x",
-        issuedAt: identity.at.toISOString(),
-      }),
-    };
+    return this.repository.activateAndIssueCertificate(
+      {
+        ...identity,
+        deviceName: request.deviceName,
+        ...(request.legacyInstanceId === undefined
+          ? {}
+          : { legacyInstanceId: request.legacyInstanceId }),
+      },
+      (result) =>
+        this.certificates.signCertificate({
+          version: 1,
+          licenseId: result.licenseId,
+          deviceSubject: createHash("sha256")
+            .update(
+              `carvd-installation-v1\0${request.installationId.toLowerCase()}`,
+              "utf8",
+            )
+            .digest("hex"),
+          entitlements: result.entitlements,
+          productScope: "carvd-studio:1.x",
+          issuedAt: identity.at.toISOString(),
+        }),
+    );
   }
 
   async validate(

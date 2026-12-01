@@ -73,6 +73,7 @@ export function fixture(path: string) {
   if (section === cid) return customer;
   if (section === "customers" || section === "search") return page([customer]);
   if (section === "licenses") return page([license]);
+  if (section === "certificates") return page([]);
   if (section === "devices") return page([device]);
   if (section === "audit") return page([audit]);
   if (section === "entitlements")

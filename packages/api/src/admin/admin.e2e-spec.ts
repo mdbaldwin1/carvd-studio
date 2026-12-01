@@ -1,5 +1,5 @@
 import type { Response } from "supertest";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import {
   afterAll,
@@ -44,6 +44,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
     "customers",
     "licenses",
     "audit",
+    `customers/${customer}/certificates`,
     `customers/${customer}`,
     ...sections.map((section) => `customers/${customer}/${section}`),
   ];
@@ -477,6 +478,180 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
         ]);
     }
     await read("customers/" + randomUUID()).expect(404);
+  });
+  it("shows the authoritative cumulative refund by purchase in its settled currency", async () => {
+    const path = `customers/${customer}/purchases`;
+    const legacy = (await read(path).expect(200)).body.items[0];
+    const [purchase] = (
+      await s.context.db.execute(sql`
+      insert into purchases (customer_id,plan_id,provider,provider_order_id,status,purchased_at)
+      values (${customer},${legacy.planId},'stripe','support-order','paid',now()) returning id
+    `)
+    ).rows;
+    await s.context.db.execute(sql`
+      insert into stripe_purchase_intents(idempotency_hash,request_hash,offer_price,offer_product,site_origin,purchase_id,status,currency,net_amount,total_amount,refunded_amount,payment_id)
+      values ('private-hash','private-request','price','product','https://example.invalid',${purchase!.id},'fulfilled','isk',20000,20000,1200,'private-payment-id')
+    `);
+    const response = await read(path).expect(200);
+    expect(
+      response.body.items.find(
+        (item: { id: string }) => item.id === purchase!.id,
+      ),
+    ).toMatchObject({
+      status: "paid",
+      refundedAt: null,
+      refund: {
+        state: "partial",
+        amountMinor: "12",
+        currency: "ISK",
+        currencyExponent: 0,
+      },
+    });
+    expect(
+      response.body.items.find((item: { id: string }) => item.id === legacy.id)
+        .refund,
+    ).toBeNull();
+    expect(response.text).not.toMatch(
+      /private-hash|private-request|private-payment-id/,
+    );
+    for (const [amount, state, minor] of [
+      [0, "none", "0"],
+      [20000, "full", "200"],
+    ] as const) {
+      await s.context.db.execute(
+        sql`update stripe_purchase_intents set refunded_amount=${amount} where purchase_id=${purchase!.id}`,
+      );
+      const records = (await read(path).expect(200)).body.items;
+      expect(
+        records.find((item: { id: string }) => item.id === purchase!.id).refund,
+      ).toEqual({
+        state,
+        amountMinor: minor,
+        currency: "ISK",
+        currencyExponent: 0,
+      });
+    }
+  });
+  it("pages only certificates signed for this customer and never derives issuance from imported activations", async () => {
+    const path = `customers/${customer}/certificates`;
+    expect((await read(path).expect(200)).body).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    vi.stubEnv("LICENSE_SIGNING_KEY_ID", "history-test");
+    vi.stubEnv(
+      "LICENSE_SIGNING_PRIVATE_KEY",
+      generateKeyPairSync("ed25519")
+        .privateKey.export({ type: "pkcs8", format: "pem" })
+        .toString(),
+    );
+    const input = {
+      licenseKey: key,
+      installationId: randomUUID(),
+      deviceName: "Support test",
+      legacyInstanceId: "instance-1",
+    };
+    const first = await s
+      .api("post", "licenses/activate")
+      .send(input)
+      .expect(200);
+    const second = await s
+      .api("post", "licenses/activate")
+      .send(input)
+      .expect(200);
+    await s
+      .api("post", "licenses/validate")
+      .send({ licenseKey: key, installationId: input.installationId })
+      .expect(200);
+    const [other] = await s.context.db
+      .insert(customers)
+      .values({ displayName: "Other", emailHash: "a".repeat(64) })
+      .returning();
+    expect(
+      (await read(`customers/${other!.id}/certificates`).expect(200)).body
+        .items,
+    ).toEqual([]);
+    const issuedAt = (token: string) =>
+      JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString())
+        .issuedAt;
+    const newest = (await read(path).query({ limit: 1 }).expect(200)).body;
+    const older = (
+      await read(path)
+        .query({ limit: 1, cursor: newest.nextCursor })
+        .expect(200)
+    ).body;
+    for (const [page, signed] of [
+      [newest, second],
+      [older, first],
+    ]) {
+      expect(page.items).toEqual([
+        {
+          id: expect.any(String),
+          licenseId: license,
+          activationId: device,
+          issuedAt: expect.any(String),
+        },
+      ]);
+      expect(new Date(page.items[0].issuedAt).toISOString()).toBe(
+        issuedAt(signed.body.certificate),
+      );
+    }
+    expect(newest.items[0].id).not.toBe(older.items[0].id);
+    expect(older.nextCursor).toBeNull();
+    await read(path).query({ limit: 101 }).expect(400);
+  });
+  it("pages global and customer audit newest first with microsecond precision and a UUID tiebreaker", async () => {
+    const [auditCustomer] = await s.context.db
+      .insert(customers)
+      .values({ displayName: "Audit fixture", emailHash: "c".repeat(64) })
+      .returning();
+    const target = auditCustomer!.id;
+    const { stamp } = (
+      await s.context.db.execute(
+        sql`select to_char(greatest(now(),max(created_at)) + interval '1 day','YYYY-MM-DD') as stamp from admin_audit_events`,
+      )
+    ).rows[0]!;
+    const insert = async (prefix: string, fraction: string) => {
+      const id = prefix + randomUUID().slice(1);
+      await s.context.db.execute(sql`
+        insert into admin_audit_events(id,actor_id,action,target_type,target_id,result_id,idempotency_hash,payload_hash,request_id,metadata,created_at)
+        values (${id},${s.userId},'customer.reveal-email','customer',${target},${target},encode(sha256(convert_to(${id},'UTF8')),'hex'),repeat('a',64),${id},'{}',${stamp + "T12:00:00." + fraction + "Z"}::timestamptz)
+      `);
+      return id;
+    };
+    const older = await insert("e", "123455"),
+      tiedLow = await insert("1", "123456"),
+      tiedHigh = await insert("f", "123456"),
+      newest = await insert("0", "123457");
+    const paths = ["audit", `customers/${target}/audit`];
+    const firstPages = await Promise.all(
+      paths.map(async (path) => ({
+        path,
+        first: (await read(path).query({ limit: 2 }).expect(200)).body,
+      })),
+    );
+    await insert("c", "123458");
+    for (const { path, first } of firstPages) {
+      expect(first.items.map((item: { id: string }) => item.id)).toEqual([
+        newest,
+        tiedHigh,
+      ]);
+      const second = (
+        await read(path)
+          .query({ limit: 2, cursor: first.nextCursor })
+          .expect(200)
+      ).body;
+      expect(second.items.map((item: { id: string }) => item.id)).toEqual([
+        tiedLow,
+        older,
+      ]);
+      for (const cursor of [
+        "invalid",
+        newest,
+        `2026-02-31T00:00:00.000000Z_${newest}`,
+      ])
+        await read(path).query({ cursor }).expect(400);
+    }
   });
   it("commits one reveal audit before decrypting, refuses replay, and returns only the requested plaintext", async () => {
     const decrypt = vi.spyOn(s.app.get(FieldEncryptionService), "decrypt");

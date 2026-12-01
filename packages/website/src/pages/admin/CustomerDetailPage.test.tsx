@@ -269,3 +269,61 @@ it("focuses the success message after the selected device is deactivated", async
   ).toBeNull();
   expect(screen.getByText("Device deactivated.")).toHaveFocus();
 });
+
+it("displays the partial refund in settlement units and pages certificate issuances", async () => {
+  const cursor = "2026-01-01T00:00:00.000000Z_" + did;
+  fetchMock.mockImplementation(async (path) => {
+    const url = new URL(path, "http://localhost");
+    if (url.pathname.endsWith("/purchases"))
+      return response(
+        page([
+          {
+            id: lid,
+            provider: "stripe",
+            status: "paid",
+            purchasedAt: "2026-01-01",
+            refundedAt: null,
+            refund: {
+              state: "partial",
+              amountMinor: "12345",
+              currency: "KWD",
+              currencyExponent: 3,
+            },
+          },
+        ]),
+      );
+    if (url.pathname.endsWith("/certificates")) {
+      if (url.searchParams.get("cursor") === cursor) return response(page([]));
+      return response(
+        page(
+          [
+            {
+              id: did,
+              licenseId: lid,
+              activationId: cid,
+              issuedAt: "2026-04-03T12:34:56Z",
+            },
+          ],
+          cursor,
+        ),
+      );
+    }
+    return response(fixture(path));
+  });
+  open(detail);
+  const purchases = within(
+    await screen.findByRole("region", { name: "Purchases" }),
+  );
+  expect(await purchases.findByText("Partially refunded")).toBeVisible();
+  expect(purchases.getByText("KWD 12.345")).toBeVisible();
+  const history = within(
+    await screen.findByRole("region", { name: "Certificate history" }),
+  );
+  expect(await history.findByText(lid)).toBeVisible();
+  expect(history.getByText(cid)).toBeVisible();
+  expect(history.getByText("Issued")).toBeVisible();
+  fireEvent.click(history.getByRole("button", { name: "Next page" }));
+  expect(
+    await history.findByText("No recorded certificate issuances."),
+  ).toBeVisible();
+});
