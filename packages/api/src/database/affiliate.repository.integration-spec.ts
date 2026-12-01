@@ -8,6 +8,7 @@ import {
   manifest,
 } from "../../test/integration/database-helper";
 import { createApp } from "../main";
+import { AdminRepository } from "./admin.repository";
 import { AffiliateRepository } from "./affiliate.repository";
 import { authUsers } from "./schema";
 
@@ -95,6 +96,85 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         sql`update affiliate_tokens set expires_at=issued_at where affiliate_id=${affiliate}`,
       );
       expect(await resolve()).toBeNull();
+    });
+    it("resolves a historical complimentary grant through replacements on the portal and new or retried commands", async () => {
+      await ctx.db.transaction((tx) =>
+        repo.invite(tx, { invitationId: affiliate, email }),
+      );
+      await ctx.db.execute(
+        sql`update auth_users set email_verified=true where id=${user}`,
+      );
+      await repo.claim(
+        user,
+        affiliate,
+        "1",
+        (await repo.invitations(user)).invitation!.claimToken,
+      );
+      const context = () => ({
+        actorId: user,
+        requestId: randomUUID(),
+        idempotencyKey: randomUUID(),
+      });
+      const initial = context();
+      const replay = () =>
+        repo.command(initial, affiliate, "complimentary", {
+          createCustomer: "true",
+        });
+      const original = (await replay()).resultId;
+      const admin = app.get(AdminRepository);
+      const middle = (
+        await admin.replaceLicense({ ...context(), licenseId: original })
+      ).licenseId;
+      const current = (
+        await admin.replaceLicense({ ...context(), licenseId: middle })
+      ).licenseId;
+      // Retain the historical anchor found on memberships written before this fix.
+      await ctx.db.execute(
+        sql`update affiliate_members set complimentary_license_id=${original} where id=${affiliate}`,
+      );
+      expect
+        .soft((await repo.program(user)).complimentaryLicenseId)
+        .toBe(current);
+      expect.soft(await replay()).toEqual({ resultId: current });
+      expect
+        .soft(await repo.command(context(), affiliate, "complimentary", {}))
+        .toEqual({ resultId: current });
+      const receipts = await ctx.db
+        .execute(sql`select result_id from admin_audit_events
+        where target_id=${affiliate} and action='affiliate.complimentary' order by created_at`);
+      expect
+        .soft(receipts.rows)
+        .toEqual([{ result_id: original }, { result_id: current }]);
+      const counts = async () =>
+        (
+          await ctx.db.execute(sql`select
+        (select count(*) from licenses where entitlement_id=(select entitlement_id from licenses where id=${original}))::int as keys,
+        (select count(*) from delivery_outbox where license_id=${original})::int as jobs`)
+        ).rows;
+      expect(await counts()).toEqual([{ keys: 3, jobs: 1 }]);
+
+      // A malformed historical link must never expose a key from a different grant.
+      const owner = (
+        await ctx.db.execute<{ customer_id: string }>(
+          sql`select customer_id from licenses where id=${current}`,
+        )
+      ).rows[0]!;
+      const unrelated = (
+        await admin.issueLicense({
+          ...context(),
+          customerId: owner.customer_id,
+          activationLimit: 1,
+        })
+      ).licenseId;
+      await ctx.db.execute(
+        sql`update licenses set status='revoked',replaced_by_license_id=${unrelated} where id=${current}`,
+      );
+      expect((await repo.program(user)).complimentaryLicenseId).toBeNull();
+      await expect(replay()).rejects.toThrow();
+      await expect(
+        repo.command(context(), affiliate, "complimentary", {}),
+      ).rejects.toThrow();
+      expect(await counts()).toEqual([{ keys: 3, jobs: 1 }]);
     });
     it("requires fresh acceptance before custom terms take effect and preserves the complimentary license after suspension", async () => {
       await ctx.db.transaction((tx) =>

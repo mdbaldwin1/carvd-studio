@@ -10,7 +10,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQLWrapper } from "drizzle-orm";
 import type {
   AffiliateProgramPort,
   AffiliateHistory,
@@ -95,6 +95,29 @@ const entryJoins = sql`from affiliate_entries e
   left join affiliate_allocations allocation on allocation.entry_id=e.id`;
 const active = sql`join app_profiles profile on profile.user_id=m.user_id and profile.role='affiliate' and not profile.suspended
   join auth_users u on u.id=m.user_id and u.email_verified`;
+// Memberships and immutable receipts may name an earlier key. Follow only the
+// recorded replacements for that customer and entitlement. UNION also bounds a corrupt cycle.
+function currentComplimentaryLicense(origin: SQLWrapper | string) {
+  return sql<string | null>`(with recursive chain as (
+    select id,customer_id,entitlement_id,replaced_by_license_id from licenses where id=${origin}
+    union
+    select l.id,l.customer_id,l.entitlement_id,l.replaced_by_license_id from licenses l
+    join chain c on l.id=c.replaced_by_license_id and l.customer_id=c.customer_id and l.entitlement_id=c.entitlement_id
+  ) select id from chain where replaced_by_license_id is null)`;
+}
+
+async function resolveComplimentaryLicense(
+  db: Pick<DatabaseTransaction, "execute">,
+  origin: string,
+) {
+  const result = await db.execute<{ id: string | null }>(
+    sql`select ${currentComplimentaryLicense(origin)} as id`,
+  );
+  const current = result.rows[0]?.id;
+  if (!current) throw new ConflictException("invalid_license_replacement");
+  return current;
+}
+
 const reasons = [
   "rounding_correction",
   "sale_correction",
@@ -260,7 +283,9 @@ export class AffiliateRepository implements AffiliateProgramPort {
         holdDays: affiliateTerms.holdDays,
         attributionWindowDays: affiliateTerms.windowDays,
         referralCode: affiliateMembers.code,
-        complimentaryLicenseId: affiliateMembers.complimentaryLicenseId,
+        complimentaryLicenseId: currentComplimentaryLicense(
+          affiliateMembers.complimentaryLicenseId,
+        ),
       })
       .from(affiliateMembers)
       .innerJoin(
@@ -815,6 +840,14 @@ export class AffiliateRepository implements AffiliateProgramPort {
         return this.recordCommissionCommand(tx, id, action, data);
       },
     );
+    // An idempotent replay can return an older, immutable issuance receipt.
+    if (action === "complimentary")
+      return {
+        resultId: await resolveComplimentaryLicense(
+          this.access.get(),
+          resultId,
+        ),
+      };
     return { resultId };
   }
 
@@ -922,7 +955,8 @@ export class AffiliateRepository implements AffiliateProgramPort {
     data: Record<string, string>,
   ) {
     const id = member.id;
-    if (member.complimentaryLicenseId) return member.complimentaryLicenseId;
+    if (member.complimentaryLicenseId)
+      return resolveComplimentaryLicense(tx, member.complimentaryLicenseId);
     const [owner] = await tx
       .select()
       .from(authUsers)
