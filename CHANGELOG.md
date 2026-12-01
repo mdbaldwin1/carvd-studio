@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Vercel API invocations remain open until Express finishes the response, preserving queued verification and password-recovery email delivery.
 - Account verification requires an explicit confirmation, and password recovery links keep their credentials out of web requests and history. Browser authentication stays closed during recovery until every restored identity is reconciled. Registration and recovery acknowledgements return while account mail is being delivered.
 - Imported commerce records discard unsafe license suffixes and email-bearing display names. Desktop upgrade prompts now use the hosted pricing page so purchases follow the selected provider.
 - A won Stripe dispute or corrected full refund resumes a waiting license email when access returns. Affiliate portals and grant confirmations show the current replacement for a complimentary license.
