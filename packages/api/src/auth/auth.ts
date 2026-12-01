@@ -34,6 +34,7 @@ import {
   authVerifications,
   authTwoFactors,
   authRateLimits,
+  authRestoreQuarantines,
   appProfiles,
 } from "../database/schema";
 
@@ -194,12 +195,16 @@ export class AuthService {
       throw new ForbiddenException();
     return settings;
   }
-  private getIdentity(settings: AuthConfiguration) {
-    return (this.identity ??= createIdentity(
-      this.database.get(),
-      settings,
-      this.configuration,
-    ));
+  private async getIdentity(settings: AuthConfiguration) {
+    const db = this.database.get();
+    // A restore starts with browser ingress closed. Reopening requires every
+    // held identity's reconciliation transaction (including its purge) to commit.
+    const held = await db
+      .select({ id: authRestoreQuarantines.userId })
+      .from(authRestoreQuarantines)
+      .limit(1);
+    if (held.length) throw new ServiceUnavailableException();
+    return (this.identity ??= createIdentity(db, settings, this.configuration));
   }
   private headers(req: Request) {
     const headers = fromNodeHeaders(req.headers);
@@ -210,7 +215,7 @@ export class AuthService {
     return headers;
   }
   async principal(req: Request): Promise<Principal | null> {
-    const auth = this.getIdentity(this.settingsFor(req));
+    const auth = await this.getIdentity(this.settingsFor(req));
     const data = await auth.api.getSession({
       headers: this.headers(req),
       query: { disableCookieCache: true, disableRefresh: true },
@@ -288,7 +293,8 @@ export class AuthService {
         }),
       );
     }
-    const response = await this.getIdentity(settings).handler(
+    const auth = await this.getIdentity(settings);
+    const response = await auth.handler(
       new globalThis.Request(settings.baseURL + req.originalUrl, {
         method: req.method,
         headers,

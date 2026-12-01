@@ -3,6 +3,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { runWithTransaction } from "@better-auth/core/context";
 import { APIError, createAuthEndpoint, verifyEmail } from "better-auth/api";
 import { waitUntil } from "@vercel/functions";
+import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { Logger } from "@nestjs/common";
 import { z } from "zod";
 import nodemailer from "nodemailer";
@@ -38,6 +39,14 @@ export function identityMail(
       })
       .sendMail({ from, to, subject, text: subject + "\n\n" + url });
   }
+  function deliver(to: string, subject: string, link: URL) {
+    // The capability stays in memory for this invocation's bounded SMTP handoff.
+    waitUntil(
+      send(to, subject, link.href).catch(() => {
+        Logger.warn("Account mail delivery failed.", "IdentityMail");
+      }),
+    );
+  }
   return {
     verificationLifetimeSeconds,
     async sendVerification(
@@ -50,12 +59,12 @@ export function identityMail(
       await db.insert(authVerifications).values({
         id,
         identifier: id,
-        value: JSON.stringify({ token }),
+        value: await symmetricEncrypt({ key: settings.secret, data: token }),
         expiresAt: new Date(Date.now() + verificationLifetimeSeconds * 1000),
       });
       const link = new URL(signInURL(request));
       link.hash = new URLSearchParams({ verify: opaque }).toString();
-      await send(user.email, "Verify your Carvd Studio email", link.href);
+      deliver(user.email, "Verify your Carvd Studio email", link);
     },
     async sendReset(
       { user, token }: { user: { email: string }; token: string },
@@ -63,17 +72,7 @@ export function identityMail(
     ) {
       const link = new URL(signInURL(request));
       link.hash = new URLSearchParams({ reset: token }).toString();
-      // The serverless invocation stays alive for the bounded SMTPS operation.
-      // The reset capability stays in memory until the message has been handed off.
-      waitUntil(
-        send(user.email, "Reset your Carvd Studio password", link.href).catch(
-          () =>
-            Logger.warn(
-              "Account recovery mail delivery failed.",
-              "IdentityMail",
-            ),
-        ),
-      );
+      deliver(user.email, "Reset your Carvd Studio password", link);
     },
   };
 }
@@ -98,7 +97,10 @@ export const confirmationPlugin = {
               code: "INVALID_TOKEN",
               message: "Invalid or expired verification link.",
             });
-          const { token } = JSON.parse(record.value) as { token: string };
+          const token = await symmetricDecrypt({
+            key: ctx.context.secret,
+            data: record.value,
+          });
           await verifyEmail({
             context: ctx.context,
             headers: ctx.headers,

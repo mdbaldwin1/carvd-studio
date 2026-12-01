@@ -10,7 +10,7 @@ import {
 } from "@nestjs/common";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { authSessions } from "../database/schema";
+import { authVerifications } from "../database/schema";
 import { inspect } from "node:util";
 import { AppModule } from "../app.module";
 import type { AuthenticatedRequest } from "./auth";
@@ -341,23 +341,73 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         release();
       }
     });
-    it("quarantines restored identities and invalidates restored cookies and challenges", async () => {
+    it("acknowledges initial and duplicate registration while verification mail is still pending", async () => {
       await context.truncateFixture(
         sql`truncate auth_users,auth_rate_limits,auth_verifications cascade`,
       );
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let delivered = false;
+      transport.sendMail.mockImplementationOnce(async () => {
+        await pending;
+        delivered = true;
+      });
+      try {
+        const first = await body("sign-up/email")
+          .send(credentials)
+          .timeout(2000)
+          .expect(200);
+        const duplicate = await body("sign-up/email")
+          .send(credentials)
+          .timeout(2000)
+          .expect(200);
+        expect(Object.keys(first.body).sort()).toEqual(
+          Object.keys(duplicate.body).sort(),
+        );
+        expect(delivered).toBe(false);
+        expect(transport.sendMail).toHaveBeenCalledTimes(1);
+      } finally {
+        finish();
+      }
+      await vi.waitFor(() => expect(delivered).toBe(true));
+    });
+    it("keeps all browser authentication closed until the final reconciled release commits and purges capabilities", async () => {
+      await context.truncateFixture(
+        sql`truncate auth_users,auth_rate_limits,auth_verifications cascade`,
+      );
+      const other = { ...credentials, email: "other-restore@example.invalid" };
       await body("sign-up/email").send(credentials).expect(200);
+      await body("sign-up/email").send(other).expect(200);
+      const verificationMail = transport.sendMail.mock.calls[0]![0];
+      const oldConfirmation = new URL(
+        verificationMail.text.match(/https:\/\/\S+/)![0],
+      ).hash.slice("#verify=".length);
       await context.db.execute(sql`update auth_users set email_verified=true`);
       const signed = await body("sign-in/email").send(credentials).expect(200);
       const cookie = signed
         .get("Set-Cookie")!
         .find((v) => v.includes("session_token="))!
         .split(";")[0]!;
-      const [snapshot] = await context.db.select().from(authSessions);
-      await body("sign-out").set("Cookie", cookie).send({}).expect(200);
-      await context.db.insert(authSessions).values(snapshot!);
       await body("request-password-reset")
         .send({ email: credentials.email })
         .expect(200);
+      const resetMail = transport.sendMail.mock.calls.at(-1)![0];
+      const oldToken = new URL(
+        resetMail.text.match(/https:\/\/\S+/)![0],
+      ).hash.slice("#reset=".length);
+      const pendingCapabilities = await context.db
+        .select()
+        .from(authVerifications);
+      const confirmations = pendingCapabilities.filter((entry) =>
+        entry.identifier.startsWith("carvd-verify:"),
+      );
+      expect(confirmations).toHaveLength(2);
+      for (const entry of confirmations)
+        expect(
+          /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(entry.value),
+        ).toBe(false);
       vi.stubEnv("AUTH_RESTORE_LOCK", "true");
       const session = () =>
         request(app.getHttpServer())
@@ -374,20 +424,69 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ),
       );
       vi.stubEnv("AUTH_RESTORE_LOCK", undefined);
+      transport.sendMail.mockClear();
+      await context.db.execute(
+        sql`delete from auth_restore_quarantines where user_id=(select id from auth_users where email=${other.email})`,
+      );
+      await session().expect(503);
+      for (const [path, payload] of [
+        ["request-password-reset", { email: credentials.email }],
+        ["send-verification-email", { email: credentials.email }],
+        [
+          "reset-password",
+          { token: oldToken, newPassword: credentials.password },
+        ],
+        ["confirm-email", { token: oldConfirmation }],
+        ["two-factor/enable", { password: credentials.password }],
+        [
+          "change-password",
+          {
+            currentPassword: credentials.password,
+            newPassword: credentials.password,
+          },
+        ],
+        ["sign-in/email", other],
+      ] as const)
+        await body(path).set("Cookie", cookie).send(payload).expect(503);
+      expect(transport.sendMail).not.toHaveBeenCalled();
+      expect(await context.db.select().from(authVerifications)).toHaveLength(0);
+      const reconciled = "reconciled-restore@example.invalid";
+      await context.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`update auth_users set email=${reconciled} where email=${credentials.email}`,
+        );
+        // Simulate outstanding restored challenges encountered during the operator's reconciliation.
+        await tx.insert(authVerifications).values(pendingCapabilities);
+        await tx.execute(sql`delete from auth_restore_quarantines`);
+        await body("request-password-reset")
+          .send({ email: credentials.email })
+          .expect(503);
+        await body("request-password-reset")
+          .send({ email: reconciled })
+          .expect(503);
+        expect(transport.sendMail).not.toHaveBeenCalled();
+      });
+      expect(await context.db.select().from(authVerifications)).toHaveLength(0);
       expect((await session().expect(200)).body).toBeNull();
-      expect(
-        (
-          await context.db.execute(
-            sql`select count(*)::int as n from auth_verifications`,
-          )
-        ).rows,
-      ).toEqual([{ n: 0 }]);
-      expect(
-        (await body("sign-in/email").send(credentials)).status,
-      ).toBeGreaterThanOrEqual(400);
-      await context.db.execute(sql`delete from auth_restore_quarantines`);
-      await body("sign-in/email").send(credentials).expect(200);
-      expect((await session().expect(200)).body).toBeNull();
+      await body("confirm-email").send({ token: oldConfirmation }).expect(400);
+      await body("reset-password")
+        .send({ token: oldToken, newPassword: credentials.password })
+        .expect(400);
+      await body("request-password-reset")
+        .send({ email: credentials.email })
+        .expect(200);
+      expect(transport.sendMail).not.toHaveBeenCalled();
+      await body("request-password-reset")
+        .send({ email: reconciled })
+        .expect(200);
+      const newMail = transport.sendMail.mock.calls.at(-1)![0];
+      expect(newMail.to).toBe(reconciled);
+      const newToken = new URL(
+        newMail.text.match(/https:\/\/\S+/)![0],
+      ).hash.slice("#reset=".length);
+      await body("reset-password")
+        .send({ token: newToken, newPassword: randomBytes(24).toString("hex") })
+        .expect(200);
     });
     it("supports credentialed preflight and actual responses on protected Nest routes only for configured browser origins", async () => {
       const api = request(app.getHttpServer());

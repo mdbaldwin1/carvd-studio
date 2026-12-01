@@ -55,8 +55,15 @@ async function rehearse() {
     AUTH_EMAIL_FROM: "accounts@example.invalid",
   });
   // Never contact a provider. This rehearsal uses the built API and real PostgreSQL.
+  let lastMail;
+  const resetToken = () =>
+    new URL(lastMail.text.match(/https:\/\/\S+/)[0]).hash.slice(
+      "#reset=".length,
+    );
   require("nodemailer").createTransport = () => ({
-    sendMail: async () => ({}),
+    sendMail: async (message) => {
+      lastMail = message;
+    },
   });
   const { createApp } = require("../dist/main.js");
   const directory = mkdtempSync(join(tmpdir(), "carvd-auth-restore-"));
@@ -124,6 +131,7 @@ async function rehearse() {
     await context.db.execute(
       sql`insert into auth_verifications(id,identifier,value,expires_at) values ('fixture-device','trust-device-fixture','fixture',now()+interval '1 hour')`,
     );
+    const snapshotToken = resetToken();
     pg("pg_dump", ["-Fc", "-f", dump, donor]);
 
     stage = "changing the password and withdrawing administrative access";
@@ -133,9 +141,12 @@ async function rehearse() {
       .send({ currentPassword: identity.password, newPassword })
       .expect(200);
     await context.db.execute(sql`update app_profiles set role='customer'`);
+    await context.db.execute(
+      sql`update auth_users set email='reconciled-reader@example.invalid'`,
+    );
     const evidence = (
       await context.db.execute(
-        sql`select a.password,p.role from auth_accounts a join app_profiles p on p.user_id=a.user_id where a.provider_id='credential'`,
+        sql`select a.password,p.role,u.email from auth_accounts a join app_profiles p on p.user_id=a.user_id join auth_users u on u.id=a.user_id where a.provider_id='credential'`,
       )
     ).rows;
     assert.equal(evidence.length, 1);
@@ -171,10 +182,14 @@ async function rehearse() {
       resolve(__dirname, "../scripts/quarantine-restored-auth.sql"),
     ]);
     delete process.env.AUTH_RESTORE_LOCK;
-    assert.equal((await get("/v1/auth/get-session").expect(200)).body, null);
-    await get("/v1/admin/summary").expect(401);
-    const held = await post("sign-in/email").send(identity);
-    assert.ok(held.status >= 400 && held.status !== 429);
+    lastMail = undefined;
+    await get("/v1/auth/get-session").expect(503);
+    await get("/v1/admin/summary").expect(503);
+    await post("sign-in/email").send(identity).expect(503);
+    await post("request-password-reset")
+      .send({ email: identity.email })
+      .expect(503);
+    assert.equal(lastMail, undefined);
     assert.deepEqual(
       (
         await context.db.execute(
@@ -193,12 +208,36 @@ async function rehearse() {
         sql`update app_profiles set role=${evidence[0].role}::application_role`,
       );
       await tx.execute(
-        sql`delete from auth_restore_quarantines where user_id=(select id from auth_users where email=${identity.email} and email_verified=true)`,
+        sql`update auth_users set email=${evidence[0].email} where email=${identity.email}`,
       );
+      await tx.execute(
+        sql`delete from auth_restore_quarantines where user_id=(select id from auth_users where email=${evidence[0].email} and email_verified=true)`,
+      );
+      await post("request-password-reset")
+        .send({ email: identity.email })
+        .expect(503);
+      await post("request-password-reset")
+        .send({ email: evidence[0].email })
+        .expect(503);
+      assert.equal(lastMail, undefined);
     });
-    await post("sign-in/email").send(identity).expect(401);
+    assert.equal((await get("/v1/auth/get-session").expect(200)).body, null);
+    await post("reset-password")
+      .send({ token: snapshotToken, newPassword })
+      .expect(400);
+    await post("request-password-reset")
+      .send({ email: identity.email })
+      .expect(200);
+    assert.equal(lastMail, undefined);
+    await post("sign-in/email")
+      .send({ ...identity, email: evidence[0].email })
+      .expect(401);
     const login = () =>
-      post("sign-in/email").send({ ...identity, password: newPassword });
+      post("sign-in/email").send({
+        ...identity,
+        email: evidence[0].email,
+        password: newPassword,
+      });
     let signed = await login();
     if (signed.status === 429) {
       const seconds = Number(signed.get("X-Retry-After"));
@@ -211,10 +250,20 @@ async function rehearse() {
     assert.equal(
       (await get("/v1/auth/get-session", freshCookie).expect(200)).body.user
         .email,
-      identity.email,
+      evidence[0].email,
     );
     await get("/v1/admin/summary", freshCookie).expect(403);
     await get("/v1/admin/summary").expect(401);
+    await post("request-password-reset")
+      .send({ email: evidence[0].email })
+      .expect(200);
+    assert.equal(lastMail.to, evidence[0].email);
+    await post("reset-password")
+      .send({
+        token: resetToken(),
+        newPassword: randomBytes(24).toString("hex"),
+      })
+      .expect(200);
     console.log(
       "Restore rehearsal passed. Revoked browser access stayed closed and the reconciled account required its current password and retained its reduced role.",
     );
