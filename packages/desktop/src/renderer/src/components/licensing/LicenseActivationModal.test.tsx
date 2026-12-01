@@ -67,7 +67,7 @@ describe('LicenseActivationModal', () => {
       const helpButton = screen.getByRole('button', { name: 'Show help' });
       fireEvent.click(helpButton);
 
-      expect(screen.getByText(/You should have received your license key/)).toBeInTheDocument();
+      expect(screen.getByText(/Find your license key in your purchase email or receipt/)).toBeInTheDocument();
     });
 
     it('shows contact support link', () => {

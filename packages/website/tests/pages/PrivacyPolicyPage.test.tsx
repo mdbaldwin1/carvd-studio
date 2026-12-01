@@ -4,6 +4,21 @@ import { describe, expect, it } from "vitest";
 import PrivacyPolicyPage from "../../src/pages/PrivacyPolicyPage";
 
 describe("PrivacyPolicyPage", () => {
+  it("discloses both hosted payment providers and Carvd license email delivery", () => {
+    render(
+      <MemoryRouter>
+        <PrivacyPolicyPage />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.getByRole("link", { name: "Stripe privacy policy" }),
+    ).toHaveAttribute("href", "https://stripe.com/privacy");
+    expect(
+      screen.getByRole("link", { name: "Lemon Squeezy privacy policy" }),
+    ).toHaveAttribute("href", "https://www.lemonsqueezy.com/privacy");
+    expect(screen.getByText(/encrypted.*license key/i)).toBeInTheDocument();
+    expect(screen.getByText(/email delivery service/i)).toBeInTheDocument();
+  });
   it("accurately discloses optional anonymous analytics and deletion", () => {
     render(
       <MemoryRouter>

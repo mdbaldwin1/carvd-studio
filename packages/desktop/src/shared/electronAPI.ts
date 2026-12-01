@@ -90,9 +90,11 @@ export interface ElectronAPI {
     };
     error?: string;
     requiresActivation?: boolean;
+    migrationPending?: boolean;
   }>;
   activateLicense: (licenseKey: string) => Promise<{
     valid: boolean;
+    migrationPending?: boolean;
     data?: {
       email: string;
       customerName: string;
@@ -120,7 +122,7 @@ export interface ElectronAPI {
     validatedAt: number;
   } | null>;
   getLicenseKey: () => Promise<string | null>;
-  checkLicenseValid: () => Promise<{ valid: boolean; error?: string }>;
+  checkLicenseValid: () => Promise<{ valid: boolean; error?: string; migrationPending?: boolean }>;
   deactivateLicense: () => Promise<{ success: boolean; error?: string }>;
   // Trial system
   getTrialStatus: () => Promise<{

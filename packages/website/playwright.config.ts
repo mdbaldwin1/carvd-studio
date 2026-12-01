@@ -43,6 +43,7 @@ export default defineConfig({
       VITE_POSTHOG_HOST: "http://localhost:4173",
       VITE_LEMON_SQUEEZY_CHECKOUT_URL:
         "https://store.example.test/checkout/carvd",
+      VITE_CHECKOUT_PROVIDER: "stripe",
       VITE_ANALYTICS_E2E: "true",
     },
   },

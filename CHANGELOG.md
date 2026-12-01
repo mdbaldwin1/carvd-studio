@@ -9,9 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Account verification requires an explicit confirmation, and password recovery links keep their credentials out of web requests and history. Browser authentication stays closed during recovery until every restored identity is reconciled. Registration and recovery acknowledgements return while account mail is being delivered.
+- Imported commerce records discard unsafe license suffixes and email-bearing display names. Desktop upgrade prompts now use the hosted pricing page so purchases follow the selected provider.
+- A won Stripe dispute or corrected full refund resumes a waiting license email when access returns. Affiliate portals and grant confirmations show the current replacement for a complimentary license.
+
+- Sign-in can retry a session check after credentials or an authenticator code are accepted. Support confirmations keep keyboard focus in the workspace, and checkout can retry within the page when browser storage is unavailable.
+- Public website analytics omit URL queries and referral details. Administration shows recent commerce failures and payout amounts due per currency without offsetting one affiliate’s balance against another’s debt.
+
+- Opening another referral link on the same page updates attribution to the latest eligible code. If access expires during agreement acceptance, the portal clears private details. A revised offer asks for fresh acceptance.
+- Affiliate payout reservations now wait for received refunds and disputes. Delayed commissions use identity and agreement evidence from the sale, and admin purchase amounts use the same currency units as the ledger.
+- Legacy license imports now retain encrypted recovery copies of license keys and customer email addresses. Import reports flag missing or inconsistent recovery data before cutover.
+- Move licensing from Lemon Squeezy to Carvd while preserving existing keys and perpetual offline access, including paid access during migration outages.
 - Updated the one-time price for new Carvd Studio licenses to $99.99; existing licenses keep their access and free updates.
 
 ### Added
+
+- Customer support shows each purchase’s refunded amount and status, along with certificates issued since the history migration. Audit history opens with the newest activity.
+- The administration overview shows license recovery gaps, delivery failures, Stripe fulfillment, affiliate reviews and payout balances by currency.
+
+- Invited affiliates can accept their agreement, share a referral link, and track sales, adjustments and payouts by currency. Administrators can manage members, review commissions and reserve a batch before recording an external payment.
+
+- Fully discounted Stripe orders can issue a license. Affiliate accounting retries independently of license delivery, and administrators can reserve a payout before transferring funds.
+
+- The API supports an invite-only affiliate program with versioned agreements, first-party referral links, redacted commission history, and manual payout records by currency. Refunds and disputes update the ledger automatically.
+
+- Stripe checkout can now open in the same tab, show payment progress on return, and resume a pending payment if the return page is interrupted. License emails are queued with each purchase, retry after a delivery interruption, and can be resent by support.
+
+- The licensing API supports Stripe-hosted Checkout for a perpetual desktop license. Verified payments issue one recoverable license, partial refunds preserve access, and full refunds and disputes update access. Failed refunds and late dispute wins restore eligible access.
+
+- Administrators and affiliates can sign in to their own website workspace, sign out, and recover a forgotten password. Public analytics run only on the public website. The workspace closes as soon as sign-out starts. After a failed sign-out or session check, it stays closed until verification succeeds.
+
+- The website administration workspace now includes a customer directory, license and device actions, temporary private reveals, and an audit history. Replacement and revocation confirmations explain continued offline access.
+- Support administrators can search for customers, inspect purchases and devices, and use audited, rate-limited actions to recover or manage licenses. Support lists and searches hide legacy suffixes that could disclose the entire key.
+- Administrator and affiliate sign-in supports single-use email verification links that can be retried after a database interruption, and password recovery that signs out existing sessions. Sensitive administrator actions require a recent authenticator code.
+- The licensing API can issue complimentary licenses and replace active keys with an auditable history. Existing offline certificates remain valid after replacement.
 
 - Free Heron oak-and-walnut cabinet design study with an editable Carvd project, cut-list report, real app views and a joinery walkthrough; replaces the desktop shelf showcase.
 - Visual tutorials for matching joints and printable cut lists on the website.
@@ -22,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve deactivation intent for late Lemon Squeezy instances, isolate production imports and packaged license trust, and keep unrelated customers available during commerce reconciliation.
+- Release an imported Lemon Squeezy activation when an unmigrated desktop installation is deactivated after an outage, so the customer's device slot is not stranded.
+- Keep the licensing API alive through idle database disconnects and release idle connections safely when Vercel suspends a function instance.
+- Acknowledge successful Lemon Squeezy webhook deliveries with HTTP 200, prevent test migration destination overrides, and reject PostgreSQL-incompatible legacy import values consistently before dry-run or apply.
+- Keep full refunds authoritative independently of license updates, reconcile complete provider instance exports without disturbing Carvd activations, preserve partial-refund access, protect migration credentials, and isolate preview licensing rehearsals.
 - Keep long fractional dimensions fully visible in the fixed-width Properties panel fields.
 - Keep Escape dismissal available immediately when the lighting popup opens or rerenders.
 

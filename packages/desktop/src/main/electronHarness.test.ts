@@ -71,7 +71,17 @@ test('teardown gracefully closes test windows without destroying them or force-k
   expect(fs.existsSync(running.userDataDir)).toBe(false);
 });
 
+test('launches without the local licensing fixture fail before the Electron boundary', async () => {
+  vi.stubEnv('CARVD_E2E_LICENSE_URL', undefined);
+  vi.stubEnv('NODE_EXTRA_CA_CERTS', undefined);
+  launch.mockReset();
+  await expect(launchElectronApp()).rejects.toThrow('local HTTPS licensing fixture');
+  expect(launch).not.toHaveBeenCalled();
+});
+
 test('macOS launches use a dedicated test bundle identity, leaving the installed runtime untouched', async () => {
+  vi.stubEnv('CARVD_E2E_LICENSE_URL', 'https://127.0.0.1:34443/v1');
+  vi.stubEnv('NODE_EXTRA_CA_CERTS', path.join(os.tmpdir(), 'synthetic-test-ca.pem'));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-harness-unit-'));
   launch.mockImplementationOnce(async (options: { executablePath?: string }) => {
     if (process.platform !== 'darwin') {

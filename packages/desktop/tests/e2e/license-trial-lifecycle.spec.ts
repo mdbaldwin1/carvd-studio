@@ -1,4 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  allocateLicenseFixture,
+  fixtureKey,
+  fixtureLegacyInstance,
+  licenseFixture,
+  seedLegacyProfile,
+  readLicenseProfile
+} from './helpers/license-fixture';
 import {
   closeElectronApp,
   createBlankProject,
@@ -10,12 +22,17 @@ import {
   type RunningElectronApp
 } from './helpers/electron-app';
 
-const DEV_LICENSE_KEY = 'DEV-TEST-LICENSE-KEY';
+let DEV_LICENSE_KEY: string;
+test.beforeEach(async () => {
+  await allocateLicenseFixture();
+  DEV_LICENSE_KEY = fixtureKey('SYNTHETIC-ui');
+});
 
 test.describe('trial and license lifecycle', () => {
   let running: RunningElectronApp;
 
   test.beforeEach(async () => {
+    expect(process.env.CARVD_E2E_LICENSE_URL).toMatch(/^https:\/\/127\.0\.0\.1:\d+\/v1$/);
     running = await launchElectronApp();
     await resetLicenseState(running.window);
   });
@@ -48,7 +65,7 @@ test.describe('trial and license lifecycle', () => {
     await expect.poll(async () => (await getProjectSnapshot(window)).parts.length).toBe(10);
   });
 
-  test('license activation success unlocks premium actions using test-mode valid key', async () => {
+  test('license activation certificate unlocks premium actions through local HTTPS', async () => {
     const { window } = running;
 
     await expireTrialAndReload(window);
@@ -120,6 +137,126 @@ test.describe('trial and license lifecycle', () => {
     await expect
       .poll(async () => window.evaluate(() => (window as unknown as { __openedUrls: string[] }).__openedUrls))
       .toEqual(['https://carvd-studio.com/pricing']);
+  });
+});
+
+test.describe('legacy migration through the real local API', () => {
+  let running: RunningElectronApp | undefined;
+  let directory: string;
+
+  test.beforeEach(() => {
+    expect(process.env.CARVD_E2E_LICENSE_URL).toMatch(/^https:\/\/127\.0\.0\.1:\d+\/v1$/);
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-license-profile-'));
+  });
+  test.afterEach(async () => {
+    await closeElectronApp(running);
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+    running = undefined;
+  });
+
+  test('normalized manifest dry-run/apply/replay migrates a legacy instance and relaunches offline', async () => {
+    const report = await licenseFixture({ action: 'report' });
+    expect(report).toMatchObject({
+      dryRun: { ok: true },
+      apply: { ok: true },
+      replay: { ok: true, inserted: { licenses: 0, activations: 0 } },
+      dryRunWrites: 0
+    });
+    const key = fixtureKey('SYNTHETIC-Case-Key');
+    seedLegacyProfile(directory, key, fixtureLegacyInstance());
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'licensed');
+    const migrated = readLicenseProfile(directory);
+    expect(migrated.license_certificate).toEqual(expect.any(String));
+    expect(migrated.license_instance_id).toBeUndefined();
+    expect(migrated.license_migration_pending).toBeUndefined();
+    await closeElectronApp(running, { removeUserData: false });
+    running = undefined;
+    await licenseFixture({ action: 'mode', key, mode: 'offline' });
+    const beforeOffline = await licenseFixture({ action: 'count', key });
+    try {
+      running = await launchElectronApp({ userDataDir: directory });
+      await expectLicenseMode(running.window, 'licensed');
+      expect(readLicenseProfile(directory).license_certificate).toBe(migrated.license_certificate);
+      expect(await licenseFixture({ action: 'count', key })).toEqual(beforeOffline);
+    } finally {
+      await licenseFixture({ action: 'mode', key, mode: 'online' });
+    }
+  });
+
+  test('outage preserves a paid migration cache; authoritative rejection permanently removes fallback', async () => {
+    const key = fixtureKey('SYNTHETIC-pending');
+    seedLegacyProfile(directory, key);
+    await licenseFixture({ action: 'mode', key, mode: 'offline' });
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'licensed');
+    expect(readLicenseProfile(directory).license_migration_pending).toBe(true);
+    await closeElectronApp(running, { removeUserData: false });
+    running = undefined;
+    await licenseFixture({ action: 'mode', key, mode: 'revoked' });
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'free');
+    expect(readLicenseProfile(directory).license_migration_rejected).toBe(true);
+    await closeElectronApp(running, { removeUserData: false });
+    running = undefined;
+    await licenseFixture({ action: 'mode', key, mode: 'offline' });
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'free');
+  });
+
+  for (const mutation of ['wrong-device', 'tamper'] as const) {
+    test(`${mutation} certificate cannot authorize an offline relaunch or restore legacy fallback`, async () => {
+      const key = fixtureKey(`SYNTHETIC-${mutation}`);
+      seedLegacyProfile(directory, key);
+      running = await launchElectronApp({ userDataDir: directory });
+      await expectLicenseMode(running.window, 'licensed');
+      await closeElectronApp(running, { removeUserData: false });
+      running = undefined;
+      const profile = readLicenseProfile(directory);
+      if (mutation === 'wrong-device') profile.license_installation_id = randomUUID();
+      else {
+        const parts = String(profile.license_certificate).split('.');
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+        payload.licenseId = 'tampered-license';
+        parts[1] = Buffer.from(JSON.stringify(payload)).toString('base64url');
+        profile.license_certificate = parts.join('.');
+      }
+      fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify(profile));
+      await licenseFixture({ action: 'mode', key, mode: 'offline' });
+      running = await launchElectronApp({ userDataDir: directory });
+      await expectLicenseMode(running.window, 'free');
+      expect(readLicenseProfile(directory).license_migration_pending).toBeUndefined();
+    });
+  }
+
+  test('an occupied activation slot refuses a new installation and a new key cannot use outage fallback', async () => {
+    const key = fixtureKey('SYNTHETIC-limit');
+    await licenseFixture({ action: 'occupy', key });
+    seedLegacyProfile(directory);
+    running = await launchElectronApp({ userDataDir: directory });
+    const limited = await running.window.evaluate((value) => window.electronAPI.activateLicense(value), key);
+    expect(limited).toMatchObject({
+      valid: false,
+      error: 'The activation limit has been reached. Deactivate another installation or contact support.'
+    });
+    await licenseFixture({ action: 'mode', key, mode: 'offline' });
+    const unavailable = await running.window.evaluate((value) => window.electronAPI.activateLicense(value), key);
+    expect(unavailable.valid).toBe(false);
+    expect(readLicenseProfile(directory).license_migration_pending).toBeUndefined();
+  });
+  test('a new attempt receives fresh online licenses, counters, and activation allowance', async () => {
+    const oldKey = fixtureKey('SYNTHETIC-pending');
+    await licenseFixture({ action: 'occupy', key: oldKey });
+    await licenseFixture({ action: 'mode', key: oldKey, mode: 'revoked' });
+    await licenseFixture({ action: 'mode', key: oldKey, mode: 'offline' });
+    await allocateLicenseFixture();
+    const key = fixtureKey('SYNTHETIC-pending');
+    expect(key).not.toBe(oldKey);
+    expect(await licenseFixture({ action: 'count', key })).toEqual({ count: 0 });
+    seedLegacyProfile(directory, key);
+    running = await launchElectronApp({ userDataDir: directory });
+    await expectLicenseMode(running.window, 'licensed');
+    expect(readLicenseProfile(directory).license_certificate).toEqual(expect.any(String));
   });
 });
 

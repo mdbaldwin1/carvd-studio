@@ -44,7 +44,7 @@ describe('UpgradePrompt', () => {
     render(<UpgradePrompt {...defaultProps} onUpgrade={onUpgrade} />);
 
     fireEvent.click(screen.getByText('Upgrade'));
-    expect(window.electronAPI.openExternal).toHaveBeenCalledWith(expect.stringContaining('lemonsqueezy'));
+    expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://carvd-studio.com/pricing');
     expect(onUpgrade).not.toHaveBeenCalled();
     expect(analytics.capture).not.toHaveBeenCalled();
 

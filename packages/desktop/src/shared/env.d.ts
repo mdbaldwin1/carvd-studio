@@ -5,9 +5,10 @@
 // Must stay in script scope (no imports or exports) for the merge to apply.
 
 interface ImportMetaEnv {
+  readonly MAIN_VITE_LICENSE_API_URL?: string;
   readonly MAIN_VITE_ANALYTICS_E2E?: string;
   readonly MAIN_VITE_POSTHOG_KEY?: string;
   readonly MAIN_VITE_POSTHOG_HOST?: string;
   readonly PRELOAD_VITE_ANALYTICS_E2E?: string;
-  readonly VITE_LEMON_SQUEEZY_CHECKOUT_URL?: string;
+  readonly VITE_DESKTOP_PURCHASE_URL?: string;
 }

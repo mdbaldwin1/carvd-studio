@@ -148,6 +148,13 @@ test-results/
 # License private key (never commit!)
 license-private-key.pem
 
+# Local commerce archives and normalized manifests contain sensitive source data.
+.private/
+legacy-manifest*.json
+legacy-export*.json
+lemonsqueezy-export*.json
+!packages/api/test/fixtures/legacy-manifest.v1.json
+
 # Test license generation script (for development only)
 scripts/generate-test-license.cjs
 
