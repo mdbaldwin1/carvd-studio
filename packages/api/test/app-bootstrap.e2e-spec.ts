@@ -2,7 +2,7 @@ import type { INestApplication, RawBodyRequest } from "@nestjs/common";
 import type { Request, Response, NextFunction } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createApp } from "../src/main";
+import vercelHandler, { createApp } from "../src/main";
 import { HealthModule } from "../src/health/health.module";
 import { LicensingModule } from "../src/licensing/licensing.module";
 import { EntitlementsModule } from "../src/entitlements/entitlements.module";
@@ -37,6 +37,12 @@ describe("Nest application bootstrap", () => {
 
   afterAll(async () => {
     await app?.close();
+  });
+
+  it("exports a request handler for the Vercel function runtime", async () => {
+    expect(vercelHandler).toEqual(expect.any(Function));
+    const response = await request(vercelHandler).get("/v1/health").expect(200);
+    expect(response.body).toEqual({ status: "ok" });
   });
 
   it("exposes process health under the global v1 prefix without secrets", async () => {
