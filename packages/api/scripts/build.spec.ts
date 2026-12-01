@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
+  readFileSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -11,6 +12,14 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
+
+it("pins the deployed API to the supported Node 22 runtime", () => {
+  const manifest = JSON.parse(
+    readFileSync(resolve(__dirname, "../package.json"), "utf8"),
+  ) as { engines?: { node?: string } };
+
+  expect(manifest.engines?.node).toBe(">=22.12.0 <23");
+});
 
 it("ships only current application code after rebuilding over old compiled tests", () => {
   const api = resolve(__dirname, "..");

@@ -23,7 +23,7 @@
     "test:legacy": "vitest run src/commerce/legacy-import.service.spec.ts scripts/export-lemonsqueezy.test.ts scripts/import-legacy-licenses.test.ts"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.12.0 <23"
   },
   "dependencies": {
     "@better-auth/core": "^1.7.29",

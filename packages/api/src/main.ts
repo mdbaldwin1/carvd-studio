@@ -7,7 +7,11 @@ import {
 } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { NextFunction, Request, Response } from "express";
-import type { IncomingMessage } from "node:http";
+import type {
+  IncomingMessage,
+  RequestListener,
+  ServerResponse,
+} from "node:http";
 import { NestFactory } from "@nestjs/core";
 import { AuthService } from "./auth/auth";
 import { AppModule } from "./app.module";
@@ -96,5 +100,22 @@ async function bootstrap(): Promise<void> {
   await app.listen(process.env.PORT ?? 3000);
 }
 
-// Vercel loads the detected entrypoint; tests construct and close their own app.
-if (process.env.NODE_ENV !== "test") void bootstrap();
+let vercelServer: Promise<RequestListener> | undefined;
+
+async function createVercelServer(): Promise<RequestListener> {
+  const app = await createApp();
+  await app.init();
+  return app.getHttpAdapter().getInstance() as RequestListener;
+}
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const server = await (vercelServer ??= createVercelServer());
+  server(req, res);
+}
+
+// Vercel invokes the exported handler; local development owns a listening port.
+if (process.env.NODE_ENV !== "test" && process.env.VERCEL !== "1")
+  void bootstrap();
