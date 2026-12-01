@@ -268,6 +268,77 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     });
     expect((await runCron().expect(200)).body.claimed).toBe(0);
   });
+  it.each(["dispute", "refund"] as const)(
+    "holds the original unsent job through a reversible %s without spending attempts",
+    async (restriction) => {
+      configureMail();
+      await checkout(key()).expect(201);
+      if (restriction === "dispute") await dispute().expect(200);
+      else await refund(12000).expect(200);
+      await completed().expect(200);
+      const jobs = async () =>
+        (
+          await ctx.db.execute(
+            sql`select id,status,attempts from delivery_outbox`,
+          )
+        ).rows;
+      const [original] = await jobs();
+      for (let run = 0; run < 2; run++)
+        expect((await runCron().expect(200)).body.claimed).toBe(0);
+      expect(await jobs()).toEqual([original]);
+      expect(smtp.sendMail).not.toHaveBeenCalled();
+      if (restriction === "dispute") await dispute("won").expect(200);
+      else {
+        refunds[0]!.status = "failed";
+        await deliver("refund.failed", refunds[0]!).expect(200);
+      }
+      expect((await runCron().expect(200)).body.sent).toBe(1);
+      // A second restriction/recovery must leave the original successful delivery alone.
+      currentDispute.status = "needs_response";
+      await dispute().expect(200);
+      await dispute("won").expect(200);
+      await completed().expect(200);
+      expect((await runCron().expect(200)).body.claimed).toBe(0);
+      expect(await jobs()).toEqual([
+        { id: original!.id, status: "sent", attempts: 1 },
+      ]);
+      expect(smtp.sendMail).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("keeps the unsent final attempt when a Stripe restriction arrives after a claim", async () => {
+    configureMail();
+    await checkout(key()).expect(201);
+    await completed().expect(200);
+    await ctx.db.execute(sql`update delivery_outbox set attempts=7`);
+    // Commit the restriction in the claim transaction, before the worker reads its envelopes.
+    await ctx.db
+      .execute(sql`create function fixture_dispute_at_claim() returns trigger language plpgsql as $$
+      begin
+        update licenses set status='disabled' where id=new.license_id;
+        update entitlements set status='suspended' where id=(select entitlement_id from licenses where id=new.license_id);
+        return new;
+      end $$`);
+    try {
+      await ctx.db
+        .execute(sql`create trigger fixture_dispute after update on delivery_outbox
+        for each row when (new.status='leased') execute function fixture_dispute_at_claim()`);
+      await runCron().expect(200);
+      expect(smtp.sendMail).not.toHaveBeenCalled();
+      expect(
+        (
+          await ctx.db.execute(
+            sql`select status,attempts,lease_id from delivery_outbox`,
+          )
+        ).rows,
+      ).toEqual([{ status: "pending", attempts: 7, lease_id: null }]);
+    } finally {
+      await ctx.db.execute(
+        sql`drop function fixture_dispute_at_claim() cascade`,
+      );
+    }
+    await completed().expect(200);
+    expect((await runCron().expect(200)).body.sent).toBe(1);
+  });
   it("rehearses the two restore gaps before releasing signed Stripe redeliveries", async () => {
     configureMail();
     await checkout(key()).expect(201);
@@ -346,6 +417,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Stripe commerce", () => {
     );
     expect((await runCron().expect(200)).body).toMatchObject({ failed: 1 });
     expect((await runCron().expect(200)).body.claimed).toBe(0);
+    await dispute().expect(200);
+    await dispute("won").expect(200);
+    expect((await runCron().expect(200)).body.claimed).toBe(0);
+    expect(smtp.sendMail).toHaveBeenCalledTimes(2);
     const rows = (await ctx.db.execute(sql`select * from delivery_outbox`))
       .rows;
     expect(JSON.stringify(rows)).not.toMatch(

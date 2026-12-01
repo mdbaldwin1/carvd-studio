@@ -25,6 +25,13 @@ type Claim = {
   attempts: number;
   exhausted: boolean;
 };
+// A provider correction can restore the current key, including a manually issued successor.
+const heldByStripe = sql<boolean>`${licenses.status}<>'active'
+  and ${licenses.adminRevokedAt} is null and ${licenses.replacedByLicenseId} is null
+  and exists (select 1 from entitlements e join purchases p on p.id=e.source_id
+    where e.id=${licenses.entitlementId} and e.source_type='purchase'
+      and e.status<>'active' and p.provider='stripe')`;
+
 @Injectable()
 export class DeliveryService {
   constructor(
@@ -56,9 +63,10 @@ export class DeliveryService {
     }
     const send = this.mail.prepare();
     const batch = await this.access.get().execute<Claim>(sql`
-      with due as (select id, attempts=8 as exhausted from delivery_outbox
-        where status in ('pending','leased') and available_at<=now()
-        order by available_at,id limit 5 for update skip locked)
+      with due as (select o.id, o.attempts=8 as exhausted from delivery_outbox o
+        join licenses on licenses.id=o.license_id
+        where o.status in ('pending','leased') and o.available_at<=now() and not (${heldByStripe})
+        order by o.available_at,o.id limit 5 for update of o skip locked)
       update delivery_outbox o set status='leased',lease_id=${randomUUID()}::uuid,
         attempts=least(o.attempts+1,8),available_at=now()+interval '4 minutes'
       from due where o.id=due.id returning o.*,due.exhausted`);
@@ -73,6 +81,7 @@ export class DeliveryService {
       batch.rows.map(async (job) => {
         let status: "sent" | "failed" | "pending" = "failed";
         let messageId: string | null = null;
+        let held = false;
         try {
           if (job.exhausted) throw new Undeliverable();
           const envelopes = await this.access.get().transaction(
@@ -82,10 +91,12 @@ export class DeliveryService {
                   id: customers.id,
                   hash: customers.emailHash,
                   status: licenses.status,
+                  held: heldByStripe,
                 })
                 .from(licenses)
                 .innerJoin(customers, eq(customers.id, licenses.customerId))
                 .where(eq(licenses.id, job.license_id));
+              if (owner?.held) return null;
               if (
                 !owner ||
                 owner.hash !== job.recipient_hash ||
@@ -107,12 +118,18 @@ export class DeliveryService {
             },
             { isolationLevel: "repeatable read", accessMode: "read only" },
           );
-          messageId = await send(
-            job.id,
-            envelopes.email().trim(),
-            envelopes.key(),
-          );
-          status = "sent";
+          if (envelopes) {
+            messageId = await send(
+              job.id,
+              envelopes.email().trim(),
+              envelopes.key(),
+            );
+            status = "sent";
+          } else {
+            // A restriction committed after the claim. Release the lease and refund this attempt.
+            held = true;
+            status = "pending";
+          }
         } catch (error) {
           if (!(error instanceof Undeliverable) && job.attempts < 8)
             status = "pending";
@@ -120,7 +137,8 @@ export class DeliveryService {
         const result = await this.access.get()
           .execute(sql`update delivery_outbox set status=${status},lease_id=null,message_id=${messageId},
         finished_at=case when ${status}='pending' then null else now() end,
-        available_at=now()+make_interval(secs=>${60 * 2 ** (job.attempts - 1)})
+        attempts=${held ? job.attempts - 1 : job.attempts},
+        available_at=now()+make_interval(secs=>${held ? 0 : 60 * 2 ** (job.attempts - 1)})
         where id=${job.id} and lease_id=${job.lease_id}`);
         counts[
           result.rowCount ? (status === "pending" ? "retry" : status) : "lost"
