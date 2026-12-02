@@ -12,35 +12,25 @@ const allowedMethods = [
   "OPTIONS",
 ] as const;
 const allowedMethodSet = new Set<string>(allowedMethods);
-const requestPrefix = "/api/trusted-api/";
-const forbiddenRequestHeaders = new Set([
+const proxyPathParameter = "__carvd_proxy_path";
+const hopByHopHeaders = new Set([
   "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+const forbiddenRequestHeaders = new Set([
+  ...hopByHopHeaders,
   "content-length",
   "expect",
   "forwarded",
   "host",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-port",
-  "x-forwarded-proto",
   "x-real-ip",
-]);
-const forbiddenResponseHeaders = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
 ]);
 
 function upstreamOrigin(): string | null {
@@ -54,11 +44,28 @@ function upstreamOrigin(): string | null {
   }
 }
 
+function connectionHeaders(source: Headers) {
+  const names = new Set<string>();
+  for (const header of ["connection", "proxy-connection"]) {
+    for (const name of source.get(header)?.split(",") ?? []) {
+      const normalized = name.trim().toLowerCase();
+      if (normalized) names.add(normalized);
+    }
+  }
+  return names;
+}
+
 function forwardedHeaders(source: Headers, token: string) {
   const headers = new Headers();
+  const connectionSpecific = connectionHeaders(source);
   for (const [name, value] of source) {
     const lower = name.toLowerCase();
-    if (forbiddenRequestHeaders.has(lower) || lower.startsWith("x-vercel-"))
+    if (
+      forbiddenRequestHeaders.has(lower) ||
+      connectionSpecific.has(lower) ||
+      lower.startsWith("x-forwarded-") ||
+      lower.startsWith("x-vercel-")
+    )
       continue;
     headers.append(name, value);
   }
@@ -68,16 +75,38 @@ function forwardedHeaders(source: Headers, token: string) {
 
 function responseHeaders(source: Headers) {
   const headers = new Headers();
+  const connectionSpecific = connectionHeaders(source);
   for (const [name, value] of source) {
     const lower = name.toLowerCase();
-    if (forbiddenResponseHeaders.has(lower) || lower.startsWith("x-vercel-"))
+    if (
+      hopByHopHeaders.has(lower) ||
+      connectionSpecific.has(lower) ||
+      lower.startsWith("x-vercel-")
+    )
       continue;
     headers.append(name, value);
   }
   return headers;
 }
 
+function proxyPath(url: URL): string | null {
+  const values = url.searchParams.getAll(proxyPathParameter);
+  url.searchParams.delete(proxyPathParameter);
+  if (values.length !== 1) return null;
+  const value = values[0];
+  if (value.startsWith("/") || value.includes("\\")) return null;
+  const segments = value.split("/");
+  if (
+    segments.some((segment) => !segment || segment === "." || segment === "..")
+  )
+    return null;
+  return segments.map((segment) => encodeURIComponent(segment)).join("/");
+}
+
 export default async function handler(request: Request): Promise<Response> {
+  if (process.env.VERCEL_ENV !== "preview")
+    return new Response(null, { status: 404 });
+
   if (!allowedMethodSet.has(request.method)) {
     return new Response(null, {
       status: 405,
@@ -86,10 +115,8 @@ export default async function handler(request: Request): Promise<Response> {
   }
 
   const requestURL = new URL(request.url);
-  if (!requestURL.pathname.startsWith(requestPrefix))
-    return new Response(null, { status: 404 });
-  const path = requestURL.pathname.slice(requestPrefix.length);
-  if (!path) return new Response(null, { status: 404 });
+  const path = proxyPath(requestURL);
+  if (!path) return new Response(null, { status: 400 });
 
   const origin = upstreamOrigin();
   if (!origin) return new Response(null, { status: 503 });

@@ -19,10 +19,43 @@ it("routes preview API requests through the trusted website function", async () 
   vi.stubEnv("VERCEL_ENV", "preview");
   const { config } = await import("../vercel");
   expect(config.rewrites[0]).toEqual({
-    source: "/v1/:path*",
-    destination: "/api/trusted-api/:path*",
+    source: "/v1/(.*)",
+    destination: "/api/trusted-api?__carvd_proxy_path=$1",
   });
 });
+it("maps a nested preview authentication route to the static proxy function", async () => {
+  vi.stubEnv("CARVD_API_ORIGIN", "https://isolated.example.test");
+  vi.stubEnv("VERCEL_ENV", "preview");
+  const { config } = await import("../vercel");
+  const result = getTransformedRoutes({ rewrites: config.rewrites });
+  expect(result.error).toBeNull();
+  const route = result.routes?.find(
+    (candidate) => "src" in candidate && candidate.dest,
+  );
+  expect(route).toBeDefined();
+  if (!route || !("src" in route) || !route.dest) return;
+  const match = new RegExp(route.src).exec("/v1/auth/sign-in/email");
+  expect(match?.[1]).toBe("auth/sign-in/email");
+  expect(route.dest.replace("$1", match?.[1] ?? "")).toBe(
+    "/api/trusted-api?__carvd_proxy_path=auth/sign-in/email",
+  );
+});
+it.each([
+  "",
+  "http://isolated.example.test",
+  "https://isolated.example.test/path",
+])(
+  "keeps the preview proxy available for unavailable configuration %#",
+  async (origin) => {
+    vi.stubEnv("CARVD_API_ORIGIN", origin);
+    vi.stubEnv("VERCEL_ENV", "preview");
+    const { config } = await import("../vercel");
+    expect(config.rewrites[0]).toEqual({
+      source: "/v1/(.*)",
+      destination: "/api/trusted-api?__carvd_proxy_path=$1",
+    });
+  },
+);
 it("never defaults a preview to production", async () => {
   vi.stubEnv("CARVD_API_ORIGIN", "");
   const { config } = await import("../vercel");

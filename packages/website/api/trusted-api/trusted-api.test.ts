@@ -1,6 +1,6 @@
 import { getVercelOidcToken } from "@vercel/oidc";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import handler from "./[...path]";
+import handler from "../trusted-api";
 
 vi.mock("@vercel/oidc", () => ({ getVercelOidcToken: vi.fn() }));
 
@@ -9,6 +9,8 @@ const oidc = vi.mocked(getVercelOidcToken);
 describe("trusted preview API proxy", () => {
   beforeEach(() => {
     vi.stubEnv("CARVD_API_ORIGIN", "https://preview-api.example.test");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    oidc.mockReset();
     oidc.mockResolvedValue("short-lived-oidc-token");
   });
 
@@ -19,7 +21,9 @@ describe("trusted preview API proxy", () => {
 
   it("forwards the request and returns API cookies without forwarding trusted headers", async () => {
     const upstreamHeaders = new Headers({
+      Connection: "X-Upstream-Secret",
       "Content-Type": "application/json",
+      "X-Upstream-Secret": "response-secret",
     });
     upstreamHeaders.append("Set-Cookie", "session=one; Secure; HttpOnly");
     upstreamHeaders.append("Set-Cookie", "challenge=two; Secure; HttpOnly");
@@ -32,7 +36,7 @@ describe("trusted preview API proxy", () => {
 
     const response = await handler(
       new Request(
-        "https://preview-web.example.test/api/trusted-api/auth/sign-in/email?next=admin",
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=auth%2Fsign-in%2Femail&next=admin",
         {
           method: "POST",
           headers: {
@@ -42,7 +46,11 @@ describe("trusted preview API proxy", () => {
             "X-Vercel-Protection-Bypass": "caller-secret",
             "X-Vercel-Trusted-Oidc-Idp-Token": "caller-token",
             "X-Vercel-Forwarded-For": "198.51.100.10",
+            "X-Forwarded-Prefix": "/caller",
             Forwarded: "for=198.51.100.10",
+            Connection: "X-Remove-Me",
+            "X-Remove-Me": "request-secret",
+            "Proxy-Connection": "keep-alive",
           },
           body: '{"email":"owner@example.test"}',
         },
@@ -73,14 +81,18 @@ describe("trusted preview API proxy", () => {
     );
     expect(headers.has("x-vercel-protection-bypass")).toBe(false);
     expect(headers.has("x-vercel-forwarded-for")).toBe(false);
+    expect(headers.has("x-forwarded-prefix")).toBe(false);
     expect(headers.has("forwarded")).toBe(false);
+    expect(headers.has("proxy-connection")).toBe(false);
+    expect(headers.has("x-remove-me")).toBe(false);
+    expect(response.headers.has("x-upstream-secret")).toBe(false);
   });
 
   it.each(["CONNECT", "TRACE"])(
     "rejects the unsafe %s method",
     async (method) => {
       const request = new Request(
-        "https://preview-web.example.test/api/trusted-api/health",
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=health",
       );
       Object.defineProperty(request, "method", { value: method });
       const response = await handler(request);
@@ -101,7 +113,9 @@ describe("trusted preview API proxy", () => {
     oidc.mockResolvedValue(token);
     const fetchMock = vi.spyOn(globalThis, "fetch");
     const response = await handler(
-      new Request("https://preview-web.example.test/api/trusted-api/health"),
+      new Request(
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=health",
+      ),
     );
     expect(response.status).toBe(503);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -112,20 +126,54 @@ describe("trusted preview API proxy", () => {
       new Error("private detail"),
     );
     const response = await handler(
-      new Request("https://preview-web.example.test/api/trusted-api/health"),
+      new Request(
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=health",
+      ),
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toBe("");
   });
 
-  it("rejects a path that escaped the trusted catch-all prefix", async () => {
+  it("is unavailable outside Vercel Preview before retrieving an identity", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
     const fetchMock = vi.spyOn(globalThis, "fetch");
     const response = await handler(
       new Request(
-        "https://preview-web.example.test/api/trusted-api/%2e%2e/admin",
+        "https://www.example.test/api/trusted-api?__carvd_proxy_path=health",
       ),
     );
     expect(response.status).toBe(404);
+    expect(oidc).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "",
+    "/admin",
+    "../admin",
+    "auth//admin",
+    "auth\\admin",
+    "https://evil.example.test/admin",
+  ])("rejects the unsafe proxy path %#", async (path) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const response = await handler(
+      new Request(
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=" +
+          encodeURIComponent(path),
+      ),
+    );
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate internal path parameters", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const response = await handler(
+      new Request(
+        "https://preview-web.example.test/api/trusted-api?__carvd_proxy_path=health&__carvd_proxy_path=admin",
+      ),
+    );
+    expect(response.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
