@@ -4,14 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { LICENSE_PUBLIC_KEYS } from './license-public-keys';
 
 describe('production license trust set', () => {
-  it('contains the rotated Ed25519 public key', () => {
-    const key = createPublicKey(LICENSE_PUBLIC_KEYS['carvd-prod-2026-12-r2']);
+  it('contains only the uncompromised rotated Ed25519 public key', () => {
+    expect(Object.keys(LICENSE_PUBLIC_KEYS)).toEqual(['carvd-prod-2026-12-r3']);
 
-    expect(key.asymmetricKeyType).toBe('ed25519');
-  });
-
-  it('retains the previous public key for already-issued perpetual certificates', () => {
-    const key = createPublicKey(LICENSE_PUBLIC_KEYS['carvd-prod-2026-12']);
+    const key = createPublicKey(LICENSE_PUBLIC_KEYS['carvd-prod-2026-12-r3']);
 
     expect(key.asymmetricKeyType).toBe('ed25519');
   });
