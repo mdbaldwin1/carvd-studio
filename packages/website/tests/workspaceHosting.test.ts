@@ -5,12 +5,22 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetModules();
 });
-it("forwards API requests to the environment's configured origin before the SPA fallback", async () => {
+it("forwards production API requests directly before the SPA fallback", async () => {
   vi.stubEnv("CARVD_API_ORIGIN", "https://isolated.example.test");
+  vi.stubEnv("VERCEL_ENV", "production");
   const { config } = await import("../vercel");
   expect(config.rewrites[0]).toEqual({
     source: "/v1/:path*",
     destination: "https://isolated.example.test/v1/:path*",
+  });
+});
+it("routes preview API requests through the trusted website function", async () => {
+  vi.stubEnv("CARVD_API_ORIGIN", "https://isolated.example.test");
+  vi.stubEnv("VERCEL_ENV", "preview");
+  const { config } = await import("../vercel");
+  expect(config.rewrites[0]).toEqual({
+    source: "/v1/:path*",
+    destination: "/api/trusted-api/:path*",
   });
 });
 it("never defaults a preview to production", async () => {

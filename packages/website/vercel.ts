@@ -1,5 +1,6 @@
 // Set separately for each deployment so previews use their isolated API.
 const upstream = process.env.CARVD_API_ORIGIN;
+const trustedPreviewProxy = process.env.VERCEL_ENV === "preview";
 if (
   upstream &&
   (new URL(upstream).origin !== upstream ||
@@ -84,7 +85,14 @@ export const config = {
   ],
   rewrites: [
     ...(upstream
-      ? [{ source: "/v1/:path*", destination: upstream + "/v1/:path*" }]
+      ? [
+          {
+            source: "/v1/:path*",
+            destination: trustedPreviewProxy
+              ? "/api/trusted-api/:path*"
+              : upstream + "/v1/:path*",
+          },
+        ]
       : []),
     {
       source: "/api/(.*)",
