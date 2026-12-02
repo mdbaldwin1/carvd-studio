@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preview account verification and password-recovery links now open the preview website, which reaches the isolated API without weakening deployment protection.
 - Preserve deactivation intent for late Lemon Squeezy instances, isolate production imports and packaged license trust, and keep unrelated customers available during commerce reconciliation.
 - Release an imported Lemon Squeezy activation when an unmigrated desktop installation is deactivated after an outage, so the customer's device slot is not stranded.
 - Keep the licensing API alive through idle database disconnects and release idle connections safely when Vercel suspends a function instance.

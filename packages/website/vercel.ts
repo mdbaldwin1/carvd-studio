@@ -1,6 +1,8 @@
 // Set separately for each deployment so previews use their isolated API.
 const upstream = process.env.CARVD_API_ORIGIN;
+const trustedPreviewProxy = process.env.VERCEL_ENV === "preview";
 if (
+  !trustedPreviewProxy &&
   upstream &&
   (new URL(upstream).origin !== upstream ||
     new URL(upstream).protocol !== "https:")
@@ -83,9 +85,21 @@ export const config = {
     ...protectedHeaders,
   ],
   rewrites: [
-    ...(upstream
-      ? [{ source: "/v1/:path*", destination: upstream + "/v1/:path*" }]
-      : []),
+    ...(trustedPreviewProxy
+      ? [
+          {
+            source: "/v1/(.*)",
+            destination: "/api/trusted-api?__carvd_proxy_path=$1",
+          },
+        ]
+      : upstream
+        ? [
+            {
+              source: "/v1/:path*",
+              destination: upstream + "/v1/:path*",
+            },
+          ]
+        : []),
     {
       source: "/api/(.*)",
       destination: "/api/$1",
