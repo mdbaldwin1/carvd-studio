@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can securely enroll an authenticator and retain one-time backup codes from the protected Security workspace.
 - Customer support shows each purchase’s refunded amount and status, along with certificates issued since the history migration. Audit history opens with the newest activity.
 - The administration overview shows license recovery gaps, delivery failures, Stripe fulfillment, affiliate reviews and payout balances by currency.
 
