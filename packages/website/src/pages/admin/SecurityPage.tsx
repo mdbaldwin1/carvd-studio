@@ -6,10 +6,12 @@ import { Button } from "../../components/ui/button";
 type Enrollment = { totpURI: string; backupCodes: string[] };
 
 export default function SecurityPage() {
+  const session = authClient.useSession();
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [complete, setComplete] = useState(false);
+  const enabled = complete || session.data?.user.twoFactorEnabled === true;
 
   async function enable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -61,7 +63,7 @@ export default function SecurityPage() {
         aria-labelledby="authenticator-title"
       >
         <h2 id="authenticator-title">Authenticator</h2>
-        {complete ? (
+        {enabled ? (
           <p role="status">Two-factor authentication is enabled.</p>
         ) : enrollment ? (
           <>

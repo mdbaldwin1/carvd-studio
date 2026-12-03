@@ -5,13 +5,28 @@ import SecurityPage from "./SecurityPage";
 
 const enable = vi.hoisted(() => vi.fn());
 const verifyTotp = vi.hoisted(() => vi.fn());
+const session = vi.hoisted(() => ({ twoFactorEnabled: false }));
 vi.mock("../../auth/auth-client", () => ({
-  authClient: { twoFactor: { enable, verifyTotp } },
+  authClient: {
+    useSession: () => ({
+      data: { user: { twoFactorEnabled: session.twoFactorEnabled } },
+    }),
+    twoFactor: { enable, verifyTotp },
+  },
 }));
 
 beforeEach(() => {
   enable.mockReset();
   verifyTotp.mockReset();
+  session.twoFactorEnabled = false;
+});
+
+it("shows authoritative enrollment status after a session rotation or revisit", () => {
+  session.twoFactorEnabled = true;
+  render(<SecurityPage />);
+
+  expect(screen.getByRole("status")).toHaveTextContent(/enabled/i);
+  expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
 });
 
 it("keeps enrollment private until the current password is accepted", async () => {
