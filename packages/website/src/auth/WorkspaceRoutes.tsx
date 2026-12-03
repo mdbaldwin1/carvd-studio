@@ -20,6 +20,7 @@ const CustomerDetailPage = lazy(
 );
 const LicensesPage = lazy(() => import("../pages/admin/LicensesPage"));
 const AuditPage = lazy(() => import("../pages/admin/AuditPage"));
+const SecurityPage = lazy(() => import("../pages/admin/SecurityPage"));
 const AffiliateDashboardPage = lazy(
   () => import("../pages/affiliate/AffiliateDashboardPage"),
 );
@@ -68,6 +69,7 @@ export default function WorkspaceRoutes({
             <Route path="commissions" element={<CommissionsPage />} />
             <Route path="commissions/:id" element={<CommissionsPage />} />
             <Route path="audit" element={<AuditPage />} />
+            <Route path="security" element={<SecurityPage />} />
             <Route path="*" element={missing} />
           </Route>
         </Route>
