@@ -237,7 +237,7 @@ describe("Lemon Squeezy webhook", () => {
     async (event_name) => {
       vi.stubEnv(
         "LICENSE_API_WEBHOOK_URL",
-        "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+        "https://api.carvd-studio.com/v1/webhooks/lemonsqueezy",
       );
       vi.stubEnv("POSTHOG_PROJECT_KEY", "");
       const raw = JSON.stringify({
@@ -248,7 +248,7 @@ describe("Lemon Squeezy webhook", () => {
       expect(result.status).toBe(200);
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith(
-        "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+        "https://api.carvd-studio.com/v1/webhooks/lemonsqueezy",
         {
           method: "POST",
           headers: {
@@ -275,7 +275,7 @@ describe("Lemon Squeezy webhook", () => {
     expect((await handler(signedRequest(raw))).status).toBe(503);
     vi.stubEnv(
       "LICENSE_API_WEBHOOK_URL",
-      "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+      "https://api.carvd-studio.com/v1/webhooks/lemonsqueezy",
     );
     vi.mocked(fetch).mockRejectedValueOnce(
       new Error("synthetic-private-error"),
@@ -283,9 +283,9 @@ describe("Lemon Squeezy webhook", () => {
     expect((await handler(signedRequest(raw))).status).toBe(502);
   });
   it.each([
-    "http://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
-    "https://user:secret@api.carvdstudio.com/v1/webhooks/lemonsqueezy",
-    "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy?secret=private",
+    "http://api.carvd-studio.com/v1/webhooks/lemonsqueezy",
+    "https://user:secret@api.carvd-studio.com/v1/webhooks/lemonsqueezy",
+    "https://api.carvd-studio.com/v1/webhooks/lemonsqueezy?secret=private",
   ])(
     "rejects unsafe forwarding configuration without disclosure",
     async (url) => {
@@ -300,7 +300,7 @@ describe("Lemon Squeezy webhook", () => {
   it("forwards exact UTF-8 bytes from the Node request stream", async () => {
     vi.stubEnv(
       "LICENSE_API_WEBHOOK_URL",
-      "https://api.carvdstudio.com/v1/webhooks/lemonsqueezy",
+      "https://api.carvd-studio.com/v1/webhooks/lemonsqueezy",
     );
     const raw =
       '{ "meta": {"event_name":"license_key_created"}, "data":{"name":"Élise"} }';

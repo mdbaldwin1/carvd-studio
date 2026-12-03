@@ -29,7 +29,7 @@ describe('provider-neutral Carvd licensing transport', () => {
     fetchMock.mockResolvedValue(response(activated));
     expect(await activateRemoteLicense(key, installationId, 'legacy-instance')).toEqual(activated);
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.carvdstudio.com/v1/licenses/activate',
+      'https://api.carvd-studio.com/v1/licenses/activate',
       expect.objectContaining({
         method: 'POST',
         redirect: 'error',
@@ -58,7 +58,7 @@ describe('provider-neutral Carvd licensing transport', () => {
     vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://untrusted.example.test/v1');
     fetchMock.mockResolvedValue(response(activated));
     await activateRemoteLicense(key, installationId);
-    expect(fetchMock.mock.calls[0]![0]).toBe('https://api.carvdstudio.com/v1/licenses/activate');
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://api.carvd-studio.com/v1/licenses/activate');
   });
 
   it.each(['http://localhost:3000/v1', 'file:///private/config', 'https://user:password@preview.test/v1', 'not-a-url'])(

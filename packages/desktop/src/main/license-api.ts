@@ -59,7 +59,7 @@ export class LicenseApiError extends Error {
 function apiBaseUrl(): string {
   const override = !app.isPackaged && import.meta.env.MAIN_VITE_LICENSE_API_URL;
   try {
-    const url = new URL(override || 'https://api.carvdstudio.com/v1');
+    const url = new URL(override || 'https://api.carvd-studio.com/v1');
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error();
     return url.toString().replace(/\/$/, '');
   } catch {

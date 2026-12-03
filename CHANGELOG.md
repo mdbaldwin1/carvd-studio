@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Point packaged desktop licensing and the Lemon Squeezy webhook bridge at the canonical `api.carvd-studio.com` production hostname.
+
 ### Changed
 
 - Desktop releases trust the rotated production license-certificate signing key and reject superseded pre-release signing material.
