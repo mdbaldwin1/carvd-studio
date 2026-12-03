@@ -37,7 +37,7 @@ Replace Carvd Studio's runtime dependency on Lemon Squeezy licensing before Lemo
 - Feature work targets `develop` and uses the repository's PR workflow.
 - The API is a NestJS TypeScript modular monolith using the default Express adapter on the default Vercel Node.js Functions runtime.
 - Vercel's zero-configuration NestJS detection packages the application as one scale-to-zero Function; the project does not split routes into separate Functions.
-- The API deploys independently from `packages/website` and is exposed through a stable `api.carvdstudio.com` origin.
+- The API deploys independently from `packages/website` and is exposed through a stable `api.carvd-studio.com` origin.
 - Persistent relational data uses serverless Postgres provisioned through the Vercel Marketplace; Neon is the initial recommendation.
 - Existing Lemon Squeezy license keys remain valid verbatim.
 - The desktop continues to work offline in accordance with the current product promise.
@@ -95,7 +95,7 @@ Add a new `packages/api` workspace with its own NestJS bootstrap, tests, build c
 
 Bootstrap applies a global `v1` prefix, a strict global validation pipe that transforms approved DTO fields and rejects unknown fields, one stable exception/error envelope, request-id middleware that accepts only a valid bounded incoming id or generates a new one, `Cache-Control: no-store` for API responses, and conservative request-body limits. The body-size limit must be enforced before expensive parsing or domain work and raw webhook bytes must never be logged.
 
-The public origin is configured in the desktop through an environment-specific API base URL, with production defaulting to `https://api.carvdstudio.com/v1`. Preview and test builds can use a local or preview origin. The stable custom domain permits the hosting implementation to change later without another desktop migration.
+The public origin is configured in the desktop through an environment-specific API base URL, with production defaulting to `https://api.carvd-studio.com/v1`. Preview and test builds can use a local or preview origin. The stable custom domain permits the hosting implementation to change later without another desktop migration.
 
 ## Data Model
 

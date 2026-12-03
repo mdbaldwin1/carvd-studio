@@ -16,7 +16,7 @@
 - Add a `[Unreleased]` changelog entry for the customer-visible licensing migration.
 - Existing Lemon Squeezy license key bytes remain case-sensitive; only surrounding ASCII whitespace is trimmed.
 - Never persist or log a plaintext license key, signing private key, HMAC pepper, customer email, or installation UUID.
-- The NestJS API uses the default Express adapter and default Vercel Node.js Functions runtime, deploys as one zero-config Function independently from `packages/website`, and is exposed at `api.carvdstudio.com`.
+- The NestJS API uses the default Express adapter and default Vercel Node.js Functions runtime, deploys as one zero-config Function independently from `packages/website`, and is exposed at `api.carvd-studio.com`.
 - `AppModule` composes health, licensing, entitlements, commerce, database, and security modules; do not create per-route Vercel Function entrypoints.
 - Bootstrap owns the global `/v1` prefix, strict DTO validation, stable error envelope, request ids, `Cache-Control: no-store`, conservative body limits, and raw-body capture for signed webhooks.
 - The production cutover follows successful import reconciliation and smoke testing immediately; no prolonged dual-runtime period is planned.
@@ -414,7 +414,7 @@ Cover production/default and test base URLs, timeouts, response schema rejection
 
 - [ ] **Step 4: Implement the Carvd license client and remove the Lemon Squeezy runtime client**
 
-Use `MAIN_VITE_LICENSE_API_URL` for non-production overrides and `https://api.carvdstudio.com/v1` as the production default.
+Use `MAIN_VITE_LICENSE_API_URL` for non-production overrides and `https://api.carvd-studio.com/v1` as the production default.
 
 - [ ] **Step 5: Rewrite license state-machine tests before implementation**
 
@@ -503,7 +503,7 @@ git commit -m "test: qualify license api cutover"
 **Interfaces:**
 
 - Consumes: tested API, migration scripts, desktop public-key trust set, and cutover runbook.
-- Produces: deployed `api.carvdstudio.com`, reconciled production database, active Lemon Squeezy bridge, and a releasable desktop build using the new authority.
+- Produces: deployed `api.carvd-studio.com`, reconciled production database, active Lemon Squeezy bridge, and a releasable desktop build using the new authority.
 
 - [ ] **Step 1: Provision the real serverless dependencies**
 
@@ -531,7 +531,7 @@ Subscribe the live store to `license_key_created`, `license_key_updated`, and `o
 
 - [ ] **Step 7: Perform the production smoke test and immediate cutover**
 
-Activate, relaunch offline, validate, and deactivate a controlled production test key. Then release the desktop build using `api.carvdstudio.com` and make the Carvd API authoritative immediately.
+Activate, relaunch offline, validate, and deactivate a controlled production test key. Then release the desktop build using `api.carvd-studio.com` and make the Carvd API authoritative immediately.
 
 - [ ] **Step 8: Monitor the release and exercise rollback criteria**
 
