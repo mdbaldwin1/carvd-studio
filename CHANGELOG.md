@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Release desktop 1.3.2 with Carvd-hosted license validation and the canonical production licensing API.
 - Desktop releases trust the rotated production license-certificate signing key and reject superseded pre-release signing material.
 - Vercel API invocations remain open until Express finishes the response, preserving queued verification and password-recovery email delivery.
 - Account verification requires an explicit confirmation, and password recovery links keep their credentials out of web requests and history. Browser authentication stays closed during recovery until every restored identity is reconciled. Registration and recovery acknowledgements return while account mail is being delivered.
