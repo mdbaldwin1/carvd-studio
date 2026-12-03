@@ -70,7 +70,7 @@ describe('TrialExpiredModal', () => {
     render(<TrialExpiredModal {...defaultProps} onPurchase={onPurchase} />);
 
     fireEvent.click(screen.getByText('Buy Now'));
-    expect(window.electronAPI.openExternal).toHaveBeenCalledWith(expect.stringContaining('lemonsqueezy'));
+    expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://carvd-studio.com/pricing');
     expect(onPurchase).not.toHaveBeenCalled();
     expect(analytics.capture).not.toHaveBeenCalled();
 

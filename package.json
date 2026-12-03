@@ -45,6 +45,9 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "9.0.7"
     },
+    "@vercel/routing-utils": {
+      "path-to-regexp": "6.3.0"
+    },
     "@xmldom/xmldom": "0.8.15",
     "app-builder-lib": {
       "minimatch": "10.2.5"

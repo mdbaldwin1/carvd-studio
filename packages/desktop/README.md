@@ -9,7 +9,7 @@ Offline desktop application for designing custom furniture and cabinetry with 3D
 - **Stock Management** - Define and assign stock materials
 - **Cut List Generation** - Optimized cutting diagrams with waste tracking
 - **PDF Export** - Professional cut lists and shopping lists
-- **License Verification** - Lemon Squeezy API with 7-day offline cache
+- **License Verification** - Carvd activation API with perpetual, locally verified offline certificates
 - **Themes** - Dark, Light, and System theme support
 - **Undo/Redo** - Full history with Zundo
 - **Offline First** - No internet required
@@ -48,9 +48,11 @@ packages/desktop/
 │   ├── main/              → Electron main process
 │   │   ├── index.ts       → Main entry point
 │   │   ├── license.ts     → License verification
-│   │   ├── lemonsqueezy-api.ts → Lemon Squeezy API client
+│   │   ├── license-api.ts → Carvd licensing API client
+│   │   ├── license-certificate.ts → Local Ed25519 certificate verification
+│   │   ├── installation-id.ts → Random persistent licensing installation UUID
 │   │   ├── trial.ts       → Trial period logic
-│   │   ├── keys.ts        → Public key for license verification
+│   │   ├── license-public-keys.ts → Ed25519 signing-key trust set
 │   │   ├── menu.ts        → Application menu
 │   │   ├── updater.ts     → Auto-update logic
 │   │   └── store.ts       → Persistent storage (electron-store)
@@ -70,27 +72,36 @@ packages/desktop/
 
 ## License System
 
-This app uses a freemium model with Lemon Squeezy for payments:
+This app uses a freemium model with Carvd-owned licensing:
 
 1. 14-day free trial with full features on first launch
-2. License keys purchased through Lemon Squeezy checkout
-3. Validation via Lemon Squeezy API with 7-day offline cache
-4. License data stored in electron-store
+2. Keep the license key from your purchase email or receipt, including existing purchase keys
+3. Activate through the Carvd API once, then verify the signed perpetual certificate locally on ordinary launches
+4. License state and a random installation UUID persist in electron-store; no hardware fingerprint or filesystem-derived identity is sent
 5. Feature-limited free mode after trial expires (10 parts, 5 stocks, no PDF/optimizer/groups)
 
-### Generate Test License
+Perpetual `desktop_v1` certificates have no expiry and do not require periodic online checks. An explicit online refresh is optional. On upgrade, existing keys and optional legacy activation IDs migrate to the Carvd API. If it is unreachable, an already-paid legacy cache retains access with `migration_pending`, regardless of its age. That path cannot activate a new key and is removed after a valid Carvd certificate is stored. Invalid certificates never gain access through the legacy cache after migration. Failed deactivation retains the certificate and identity for a retry; successful deactivation releases the remote activation and clears local license state without changing the installation UUID.
+
+The privacy-preserving API returns no customer email or order details. The UI shows active certificate access without inventing those fields. Logs never include the full key, certificate, or installation UUID.
+
+### Test licensing
 
 ```bash
-# From root
-npm run generate-test-license
-
-# Or from this directory
-npm run generate-test-license
+# From the repository root
+npm run test:main --workspace=@carvd/desktop -- src/main/license-certificate.test.ts src/main/license.test.ts
 ```
 
-Copy the generated license key and paste it in the app's activation modal.
+Unit tests inject ephemeral Ed25519 fixture keys. `DEV-TEST-LICENSE-KEY` is accepted only in development, or `NODE_ENV=test` with `--test-mode`; it is never a paid migration cache in production. The historical RSA/JWT `generate-keys`, `generate-test-license`, and provider-specific `test:license` scripts do not create Carvd Ed25519 certificates and are not the activation workflow.
+
+`src/main/license-public-keys.ts` intentionally has an empty production trust set until Task 8 provisions a real Ed25519 public key and key ID. A release must add that public key before issuing certificates; no private signing key belongs in the desktop. Unknown key IDs fail closed. Existing certificates remain valid offline only while their signing key stays in the trust set.
 
 ## Configuration
+
+### Licensing API
+
+The production origin is `https://api.carvdstudio.com/v1`. Unpackaged preview/test builds may set `MAIN_VITE_LICENSE_API_URL` to another HTTPS API base URL, including `/v1`. Packaged apps always use the stable production origin. Overrides containing credentials, queries, or fragments are rejected. Local API testing needs an HTTPS endpoint or TLS proxy; plaintext localhost is rejected. Requests time out after 15 seconds, forbid redirects, validate response schemas, and map API/network errors to stable neutral messages.
+
+The certificate binds to lowercase hex `SHA-256("carvd-installation-v1\0" + lowercase installation UUID)`, where `\0` is one NUL byte. The server independently keeps `HMAC-SHA-256(DEVICE_ID_HMAC_PEPPER, lowercase installation UUID)` for private database lookup. Neither the pepper nor that database HMAC is exposed to the desktop. The desktop sends the random UUID only over TLS, and locally recomputes its public certificate binding.
 
 ### Optional anonymous analytics
 
@@ -128,7 +139,7 @@ npm run package:mac
 
 ### Lemon Squeezy Checkout URL
 
-Set `VITE_LEMON_SQUEEZY_CHECKOUT_URL` to override the default purchase URL used by desktop upgrade prompts.
+Desktop upgrade prompts open the hosted pricing page. To select a staging pricing page at build time, set `VITE_DESKTOP_PURCHASE_URL` to its HTTPS URL.
 
 ```bash
 # from packages/desktop
@@ -188,10 +199,9 @@ The `unset ELECTRON_RUN_AS_NODE` in scripts prevents issues with npm/node enviro
 
 ### License verification fails
 
-1. Make sure you generated keys: `npm run generate-keys`
-2. Check that `license-private-key.pem` exists in root
-3. Verify public key is in `src/main/keys.ts`
-4. Generate fresh test license: `npm run generate-test-license`
+1. Check the configured HTTPS API origin and connectivity for activation or migration
+2. Verify the certificate's signing key ID exists in `src/main/license-public-keys.ts`
+3. Use the licensing unit tests for synthetic certificates; do not generate or ship a private key in the desktop
 
 ### Build fails
 

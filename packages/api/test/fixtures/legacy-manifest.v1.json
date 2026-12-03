@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "provider": "lemonsqueezy",
+  "testMode": true,
+  "customers": [
+    {
+      "id": "101",
+      "email": "synthetic@example.invalid",
+      "displayName": "Synthetic Buyer"
+    }
+  ],
+  "mappings": [
+    {
+      "productId": "201",
+      "variantId": "301",
+      "productCode": "carvd-studio",
+      "planCode": "desktop-v1-perpetual"
+    }
+  ],
+  "orders": [
+    {
+      "id": "401",
+      "customerId": "101",
+      "productId": "201",
+      "variantId": "301",
+      "status": "paid",
+      "purchasedAt": "2026-01-01T00:00:00Z",
+      "refundedAt": null
+    }
+  ],
+  "licenses": [
+    {
+      "id": "501",
+      "orderId": "401",
+      "key": "SYNTHETIC-Case-Key",
+      "status": "active",
+      "activationLimit": 2,
+      "createdAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "instances": [
+    {
+      "id": "synthetic-provider-instance",
+      "licenseId": "501",
+      "deviceName": "Synthetic Computer",
+      "activatedAt": "2026-01-01T00:00:00Z",
+      "deactivatedAt": null
+    }
+  ]
+}

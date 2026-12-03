@@ -122,6 +122,12 @@ export type ProjectSnapshot = {
 };
 
 export async function launchElectronApp(options: LaunchElectronAppOptions = {}): Promise<RunningElectronApp> {
+  if (
+    !/^https:\/\/127\.0\.0\.1:\d+\/v1$/.test(process.env.CARVD_E2E_LICENSE_URL ?? '') ||
+    !process.env.NODE_EXTRA_CA_CERTS
+  ) {
+    throw new Error('Use npm run test:e2e: the local HTTPS licensing fixture and trusted test CA are required.');
+  }
   const appPath = path.resolve(__dirname, '../../..');
   const isNewProfile = options.userDataDir === undefined;
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-e2e-'));

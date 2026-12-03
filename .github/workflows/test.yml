@@ -9,6 +9,60 @@ on:
   workflow_dispatch: # Allows manual triggering
 
 jobs:
+  api-tests:
+    name: API Lint, Types & PostgreSQL Tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: carvd_fixture
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: carvd_api_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U carvd_fixture -d carvd_api_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://carvd_fixture:synthetic-ci-only@127.0.0.1:5432/carvd_api_test?sslmode=disable
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: carvd_fixture
+      PGPASSWORD: synthetic-ci-only
+      PGDATABASE: carvd_api_test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Apply committed migrations to disposable database
+        run: |
+          for migration in packages/api/drizzle/*.sql; do
+            psql -X --no-psqlrc -v ON_ERROR_STOP=1 -f "$migration"
+          done
+      - name: Lint API
+        run: npm run lint --workspace=@carvd/api
+      - name: Check API types
+        run: npm run typecheck --workspace=@carvd/api
+      - name: Build API
+        run: npm run build --workspace=@carvd/api
+      - name: Run full API suite with PostgreSQL
+        run: npm test --workspace=@carvd/api
+      - name: Run API integration suite
+        run: npm run test:integration --workspace=@carvd/api
+      - name: Run API HTTP end-to-end suite
+        run: npm run test:e2e --workspace=@carvd/api
+
   unit-tests:
     name: Unit & Integration Tests
     runs-on: ubuntu-24.04
@@ -25,10 +79,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
 
       - name: Run unit tests
         run: npm run test:unit --workspace=@carvd/desktop
@@ -80,12 +130,31 @@ jobs:
           echo "::warning::Proceeding without explicit install-deps after retries; tests will validate runtime readiness"
         working-directory: packages/desktop
 
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
+      - name: Check isolated licensing test trust
+        run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Build desktop app
-        run: npm run build:desktop
+      - name: Install local licensing fixture tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql openssl
+          pg_config --bindir >> "$GITHUB_PATH"
+
+      - name: Install local licensing fixture tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@17 openssl@3
+          brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+          brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+
+      - name: Locate local licensing fixture tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $postgres = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $postgres) { throw 'Hosted runner PostgreSQL installation missing' }
+          Join-Path $postgres.FullName 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\Git\usr\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Run E2E tests (Linux)
         if: runner.os == 'Linux'
@@ -125,10 +194,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
 
       - name: Build desktop app
         run: npm run build --workspace=@carvd/desktop
@@ -251,3 +316,25 @@ jobs:
           name: website-playwright-report
           path: packages/website/playwright-report/
           retention-days: 7
+
+  website-commerce-privacy:
+    name: Website Commerce & Privacy Boundary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - run: npm ci
+      - name: Install Chromium
+        working-directory: packages/website
+        run: npx playwright install --with-deps chromium
+      - name: Verify the built website on mobile Chromium
+        # Playwright builds with synthetic analytics, checkout and auth fixtures, then serves Vite preview.
+        run: >-
+          npm run test:e2e --workspace=@carvd/website --
+          analytics.spec.ts protected-shell.spec.ts support-console.spec.ts checkout.spec.ts affiliate-portals.spec.ts
+          --project="Mobile Chrome"
+        env:
+          CI: true

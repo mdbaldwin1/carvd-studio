@@ -67,14 +67,15 @@ export function useLicenseStatus() {
 
   const checkStatus = useCallback(async () => {
     try {
-      const [licenseKey, licenseData, trialStatus] = await Promise.all([
+      const [licenseKey, verification, trialStatus] = await Promise.all([
         window.electronAPI.getLicenseKey(),
-        window.electronAPI.getLicenseData(),
+        window.electronAPI.checkLicenseValid(),
         window.electronAPI.getTrialStatus()
       ]);
+      const licenseData = verification.valid ? await window.electronAPI.getLicenseData() : null;
 
       // Check if user has a valid license key stored
-      const isLicensed = !!licenseKey;
+      const isLicensed = !!licenseKey && verification.valid;
       const isTrialActive = trialStatus.isTrialActive;
 
       let mode: LicenseMode;
@@ -91,11 +92,11 @@ export function useLicenseStatus() {
       const shouldShowBanner = trialStatus.shouldShowBanner && !isLicensed;
 
       // Convert license data to expected format
-      const license: LicenseData | null = licenseKey
+      const license: LicenseData | null = isLicensed
         ? {
             licenseKey,
             licenseEmail: licenseData?.email || null,
-            licenseOrderId: licenseData?.orderId?.toString() || null,
+            licenseOrderId: licenseData?.orderId ? licenseData.orderId.toString() : null,
             licenseActivatedAt: licenseData?.validatedAt ? new Date(licenseData.validatedAt).toISOString() : null
           }
         : null;

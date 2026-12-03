@@ -1,3 +1,5 @@
+import { useRef, useState } from "react";
+import { startCheckout } from "../api/checkout";
 import { Button } from "@/components/ui/button";
 import { getCheckoutUrl } from "../utils/lemonSqueezy";
 import { cn } from "@/lib/utils";
@@ -10,23 +12,16 @@ interface BuyButtonProps {
   location?: string;
 }
 
-/**
- * A button that links to the Lemon Squeezy checkout for purchasing a license key.
- * Single product - license works on macOS, Windows, and Linux.
- */
 export default function BuyButton({
   className,
   children,
   size = "lg",
   location = "pricing-card",
 }: BuyButtonProps) {
-  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    const url = getCheckoutUrl();
-    if (url === "/pricing") {
-      // Checkout not configured, let the link go to pricing page
-      return;
-    }
-    e.preventDefault();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const active = useRef(false);
+  const capture = () => {
     try {
       websiteAnalytics.capture("checkout_started", {
         product: "desktop_license",
@@ -35,6 +30,48 @@ export default function BuyButton({
     } catch {
       // Analytics failures must not interrupt checkout navigation.
     }
+  };
+  if (import.meta.env.VITE_CHECKOUT_PROVIDER === "stripe") {
+    async function checkout() {
+      if (active.current) return;
+      active.current = true;
+      setBusy(true);
+      setFailed(false);
+      capture();
+      try {
+        await startCheckout();
+      } catch {
+        setFailed(true);
+      } finally {
+        active.current = false;
+        setBusy(false);
+      }
+    }
+    return (
+      <>
+        <Button
+          type="button"
+          size={size}
+          className={cn(className)}
+          disabled={busy}
+          onClick={checkout}
+        >
+          {busy ? "Opening checkout…" : children || "Buy License - $99.99"}
+        </Button>
+        {failed && (
+          <p role="alert">
+            Checkout couldn’t open. Try the purchase button again or{" "}
+            <a href="/support">contact support</a>.
+          </p>
+        )}
+      </>
+    );
+  }
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const url = getCheckoutUrl();
+    if (url === "/pricing") return;
+    e.preventDefault();
+    capture();
     window.open(url, "_blank");
   };
 

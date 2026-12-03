@@ -14,6 +14,8 @@ test.describe('Data management and license flows', () => {
   let running: RunningElectronApp;
 
   test.beforeEach(async () => {
+    // Refuse direct Playwright invocation that would contact the production licensing origin.
+    expect(process.env.CARVD_E2E_LICENSE_URL).toMatch(/^https:\/\/127\.0\.0\.1:\d+\/v1$/);
     running = await launchElectronApp();
     await createBlankProject(running.window, 'Data License E2E');
   });

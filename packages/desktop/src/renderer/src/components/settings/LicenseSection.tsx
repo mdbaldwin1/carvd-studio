@@ -30,19 +30,23 @@ export function LicenseSection({
         <CardTitle className="flex items-center gap-1.5">License</CardTitle>
       </CardHeader>
       <CardContent>
-        {licenseData.licenseEmail ? (
+        {licenseMode === 'licensed' || licenseData.licenseEmail ? (
           <>
             <div className="p-4 rounded-lg flex items-start gap-3 bg-success-bg border border-success-border mb-4">
               <CheckCircle size={20} className="text-success shrink-0" />
               <div className="flex-1">
                 <div className="text-sm font-semibold mb-1 text-success">License Active</div>
                 <div className="text-[13px] text-text-secondary leading-relaxed">
-                  <div>
-                    <strong>Email:</strong> {licenseData.licenseEmail}
-                  </div>
-                  <div>
-                    <strong>Order ID:</strong> {licenseData.licenseOrderId}
-                  </div>
+                  {licenseData.licenseEmail && (
+                    <div>
+                      <strong>Email:</strong> {licenseData.licenseEmail}
+                    </div>
+                  )}
+                  {licenseData.licenseOrderId && (
+                    <div>
+                      <strong>Order ID:</strong> {licenseData.licenseOrderId}
+                    </div>
+                  )}
                   {licenseData.licenseActivatedAt && (
                     <div>
                       <strong>Activated:</strong> {new Date(licenseData.licenseActivatedAt).toLocaleDateString()}

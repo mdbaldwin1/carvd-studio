@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { docPages, matchesDocSearch } from "./docsNavConfig";
 
-const app = readFileSync(resolve("src/App.tsx"), "utf8");
+const app = readFileSync(resolve("src/PublicRoutes.tsx"), "utf8");
 const pageSource = (slug: string) => {
   const route = app.match(new RegExp(`path="${slug}" element=\\{<([A-Za-z]+)`));
   expect(route, `Missing route /docs/${slug}`).not.toBeNull();
