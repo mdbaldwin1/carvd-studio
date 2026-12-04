@@ -1,3 +1,4 @@
+import './userData';
 import Store from 'electron-store';
 import type { AnalyticsConsent } from '../shared/analytics';
 import { resolveStockForm, type StockShape } from '../shared/stock';

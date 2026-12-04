@@ -1,12 +1,12 @@
 /** Perpetual local certificates, with a one-way compatibility path for pre-upgrade paid caches. */
+import './userData';
 import Store from 'electron-store';
-import { app } from 'electron';
+import { DEV_LICENSE_KEY, isLocalLicenseRuntime, isLocalRuntime, isTestRuntime } from './runtimeMode';
 import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense, LicenseApiError } from './license-api';
 import { validateStoredCertificate } from './license-certificate';
 import { getInstallationId } from './installation-id';
 
 const store = new Store();
-const DEV_LICENSE_KEY = 'DEV-TEST-LICENSE-KEY';
 let mutations: Promise<unknown> = Promise.resolve();
 const pending = new Map<string, Promise<LicenseVerificationResult>>();
 
@@ -42,16 +42,15 @@ export interface LicenseVerificationResult {
 }
 
 function isDevTestKey(key: string): boolean {
-  return (
-    key === DEV_LICENSE_KEY &&
-    !app.isPackaged &&
-    (process.env.NODE_ENV === 'development' ||
-      (process.env.NODE_ENV === 'test' && process.argv.includes('--test-mode')))
-  );
+  return isLocalLicenseRuntime() && key === DEV_LICENSE_KEY;
 }
 
-function isReservedPackagedKey(key: string): boolean {
-  return app.isPackaged && key === DEV_LICENSE_KEY;
+function rejectsLicenseKey(key: string): boolean {
+  return isLocalLicenseRuntime() ? key !== DEV_LICENSE_KEY : key === DEV_LICENSE_KEY;
+}
+
+export async function provisionDevelopmentLicense(): Promise<void> {
+  if (isLocalRuntime() && !isTestRuntime()) await verifyLicense(DEV_LICENSE_KEY);
 }
 
 function rejectedReservedKey(): LicenseVerificationResult {
@@ -181,7 +180,7 @@ async function migrateOrActivate(key: string): Promise<LicenseVerificationResult
 /** Normal launches verify locally; skipCache is reserved for an explicitly requested online refresh. */
 export function verifyLicense(licenseKey: string, skipCache = false): Promise<LicenseVerificationResult> {
   const key = licenseKey.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, '');
-  if (isReservedPackagedKey(key)) return Promise.resolve(rejectedReservedKey());
+  if (rejectsLicenseKey(key)) return Promise.resolve(rejectedReservedKey());
   const operationKey = `${skipCache ? 'refresh' : 'verify'}:${key}`;
   const existing = pending.get(operationKey);
   if (existing) return existing;
@@ -197,6 +196,16 @@ export function verifyLicense(licenseKey: string, skipCache = false): Promise<Li
 async function verify(key: string, refresh: boolean): Promise<LicenseVerificationResult> {
   if (isDevTestKey(key)) {
     const data = devData();
+    for (const name of [
+      'license_instance_id',
+      'license_certificate',
+      'license_activation_id',
+      'license_certificate_issued',
+      'license_migration_cache',
+      'license_migration_pending',
+      'license_migration_rejected'
+    ])
+      store.delete(name);
     store.set({ license_key: key, license_data: data });
     return { valid: true, data };
   }
@@ -224,7 +233,7 @@ async function verify(key: string, refresh: boolean): Promise<LicenseVerificatio
 
 export function activateLicenseKey(licenseKey: string): Promise<LicenseVerificationResult> {
   const key = licenseKey.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, '');
-  if (isReservedPackagedKey(key)) return Promise.resolve(rejectedReservedKey());
+  if (rejectsLicenseKey(key)) return Promise.resolve(rejectedReservedKey());
   return serialize(() => (isDevTestKey(key) ? verify(key, false) : migrateOrActivate(key)));
 }
 
@@ -235,10 +244,10 @@ export function deactivateLicenseKey(): Promise<{ success: boolean; error?: stri
 
 async function deactivate(): Promise<{ success: boolean; error?: string }> {
   pending.clear();
-  const key = getStoredLicenseKey();
-  if (!key) return { success: true };
+  const key = store.get('license_key');
+  if (typeof key !== 'string' || !key) return { success: true };
   try {
-    if (!isDevTestKey(key)) {
+    if (!isLocalLicenseRuntime() && key !== DEV_LICENSE_KEY) {
       const installationId = getInstallationId();
       const legacyInstanceId = store.get('license_instance_id');
       if (typeof legacyInstanceId === 'string') await deactivateRemoteLicense(key, installationId, legacyInstanceId);
@@ -265,7 +274,7 @@ async function deactivate(): Promise<{ success: boolean; error?: string }> {
 
 export function getStoredLicenseKey(): string | null {
   const key = store.get('license_key');
-  return typeof key === 'string' && key ? key : null;
+  return typeof key === 'string' && key && !rejectsLicenseKey(key) ? key : null;
 }
 
 export function getStoredLicenseData(): LicenseData | null {

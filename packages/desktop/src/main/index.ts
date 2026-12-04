@@ -1,6 +1,8 @@
+import './userData';
 import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
 import { join, normalize, isAbsolute, dirname } from 'path';
 import { setImmediate } from 'node:timers';
+import { isTestRuntime } from './runtimeMode';
 import { projectFilesFromArguments } from './projectFileArguments';
 
 // Enable CDP for automation when explicitly opted in via env. Off in normal dev,
@@ -68,7 +70,8 @@ import {
   activateLicenseKey,
   deactivateLicenseKey,
   getStoredLicenseKey,
-  getStoredLicenseData
+  getStoredLicenseData,
+  provisionDevelopmentLicense
 } from './license';
 import { initializeAutoUpdater, checkForUpdates, downloadUpdate, quitAndInstall, getUpdateInfo } from './updater';
 import { createUpdateRestart } from './updateRestart';
@@ -92,7 +95,7 @@ import { registerAnalyticsIpcHandlers } from './analytics/analyticsIpc';
 import { registerAnalyticsLifecycle } from './analytics/analyticsLifecycle';
 import { createDesktopAnalyticsContext } from './analytics/posthogTransport';
 
-const isTestMode = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+const isTestMode = isTestRuntime();
 const queuedTestSaveDialogPaths: string[] = [];
 const queuedTestOpenDialogPaths: string[][] = [];
 
@@ -365,7 +368,7 @@ let pendingFileToOpen: string | null = null;
 function createWindow(fileToOpen?: string): BrowserWindow {
   const bounds = getWindowBounds();
   const isMac = process.platform === 'darwin';
-  const isTest = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+  const isTest = isTestMode;
   const appIconPath = resolveAppIconPath();
 
   // Offset new windows slightly from existing ones
@@ -686,7 +689,7 @@ ipcMain.handle('get-platform', () => {
 });
 
 ipcMain.handle('is-test-mode', () => {
-  return process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+  return isTestMode;
 });
 
 ipcMain.handle('open-licenses-file', async () => {
@@ -1444,7 +1447,8 @@ store.onDidAnyChange((newValue, oldValue) => {
 app.whenReady().then(async () => {
   // In E2E builds, register test-only IPC before exposing the renderer bridge.
   await analyticsTestControlsReady;
-  const isTest = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+  const isTest = isTestMode;
+  await provisionDevelopmentLicense();
   if (isTest) {
     log.info('[Main] Test mode detected — skipping splash screen and auto-updater');
   }

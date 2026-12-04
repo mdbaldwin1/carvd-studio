@@ -1,3 +1,4 @@
+import { assertTestProfile } from '../../../src/main/testProfile';
 import { expect, _electron as electron } from '@playwright/test';
 import type { ElectronApplication, Page } from 'playwright';
 import fs from 'fs';
@@ -131,6 +132,7 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
   const appPath = path.resolve(__dirname, '../../..');
   const isNewProfile = options.userDataDir === undefined;
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-e2e-'));
+  assertTestProfile(userDataDir);
   const analyticsConsent = options.analyticsConsent ?? (isNewProfile ? 'denied' : undefined);
   // A fresh profile otherwise schedules the welcome tutorial, which seeds the
   // "Simple Writing Desk" project and lands in the editor. waitForAppReady
@@ -225,6 +227,7 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     await removeTestElectronRuntime(runtime);
     if (isNewProfile) {
       try {
+        assertTestProfile(userDataDir);
         await fs.promises.rm(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
       } catch {
         // Cleanup is best-effort; preserve the original launch error for diagnosis.
@@ -256,6 +259,7 @@ export async function closeElectronApp(
   await closeElectronProcess(running.electronApp, running.processHandle, running.runtime, running.quitEvidence);
   await removeTestElectronRuntime(running.runtime);
   if (options.removeUserData === false) return;
+  assertTestProfile(running.userDataDir);
   try {
     await fs.promises.rm(running.userDataDir, {
       recursive: true,

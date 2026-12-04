@@ -47,11 +47,12 @@ export default defineConfig({
             alias: { './license-public-keys': resolve(__dirname, 'tests/e2e/helpers/license-public-keys.ts') }
           },
           define: {
+            __CARVD_LICENSE_FIXTURE__: true,
             __CARVD_E2E_LICENSE_PUBLIC_KEY__: JSON.stringify(licenseFixture.publicKey),
             'import.meta.env.MAIN_VITE_LICENSE_API_URL': JSON.stringify(licenseFixture.url)
           }
         }
-      : {}),
+      : { define: { __CARVD_LICENSE_FIXTURE__: false } }),
     plugins: [externalizeDepsPlugin(), copySplashPlugin()],
     build: {
       rollupOptions: {

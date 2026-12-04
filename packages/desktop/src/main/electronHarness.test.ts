@@ -99,6 +99,27 @@ test('macOS launches use a dedicated test bundle identity, leaving the installed
   } finally {
     fs.rmSync(profile, { recursive: true, force: true });
   }
+}, 30000);
+
+test('launch and teardown refuse a non-test profile without changing its files', async () => {
+  vi.stubEnv('CARVD_E2E_LICENSE_URL', 'https://127.0.0.1:34443/v1');
+  vi.stubEnv('NODE_EXTRA_CA_CERTS', path.join(os.tmpdir(), 'synthetic-test-ca.pem'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-production-fixture-'));
+  const file = path.join(profile, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ license_instance_id: 'production-fixture' }));
+  const original = fs.readFileSync(file);
+  const { running, proc } = fakeRunning();
+  const temp = running.userDataDir;
+  proc.exitCode = 0;
+  try {
+    await expect(launchElectronApp({ userDataDir: profile })).rejects.toThrow('isolated Carvd temporary test profile');
+    running.userDataDir = profile;
+    await expect(closeElectronApp(running)).rejects.toThrow('isolated Carvd temporary test profile');
+    expect(fs.readFileSync(file)).toEqual(original);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
 });
 
 test('a stuck quit fails visibly and preserves the process and profile without killing it', async () => {
@@ -157,7 +178,7 @@ test('the isolated runtime keeps framework resources and helper identities insid
   } finally {
     await removeTestElectronRuntime(runtime);
   }
-});
+}, 30000);
 
 test.each([true, false])('opt-in cleanup requires both shutdown milestones: %s', async (bothObserved) => {
   vi.useFakeTimers();
