@@ -341,11 +341,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       insert into delivery_outbox(license_id,recipient_hash,attempts) values
         (${ordinaryLicense},repeat('a',64),0),
         (${license},repeat('b',64),1)`);
+    await s.context.db.execute(sql`
+      insert into delivery_outbox(license_id,recipient_hash,status,available_at,lease_id) values
+        (${ordinaryLicense},repeat('c',64),'leased',now()-interval '1 minute',gen_random_uuid()),
+        (${license},repeat('d',64),'leased',now()-interval '1 minute',gen_random_uuid())`);
 
     expect((await read("summary").expect(200)).body).toMatchObject({
       deliveryPending: 1,
-      deliveryHeld: 1,
+      deliveryHeld: 2,
       deliveryRetrying: 0,
+      deliveryLeased: 1,
+      expiredDeliveryLeases: 1,
     });
   });
   it("reports positive approved balances per member without offsetting another member's debt", async () => {
