@@ -7,15 +7,14 @@
 
 import { store } from './store';
 import log from 'electron-log';
+import { isLocalRuntime, isTestRuntime } from './runtimeMode';
 
 // Configuration
 export const TRIAL_DAYS = 14;
 export const BANNER_START_DAY = 7; // Show banner after this many days
 
 function canUseTrialTestControls(): boolean {
-  return (
-    process.env.NODE_ENV === 'development' || (process.env.NODE_ENV === 'test' && process.argv.includes('--test-mode'))
-  );
+  return isLocalRuntime() && (process.env.NODE_ENV === 'development' || isTestRuntime());
 }
 
 export interface TrialStatus {

@@ -17,7 +17,7 @@ describe('provider-neutral Carvd licensing transport', () => {
     fetchMock.mockReset();
     vi.clearAllMocks();
     vi.stubEnv('MAIN_VITE_LICENSE_API_URL', '');
-    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -45,14 +45,6 @@ describe('provider-neutral Carvd licensing transport', () => {
     );
   });
 
-  it('uses the HTTPS preview override and omits absent migration evidence', async () => {
-    vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://preview.example.test/v1/');
-    fetchMock.mockResolvedValue(response(activated));
-    await activateRemoteLicense(key, installationId);
-    expect(fetchMock.mock.calls[0]![0]).toBe('https://preview.example.test/v1/licenses/activate');
-    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).not.toHaveProperty('legacyInstanceId');
-  });
-
   it('ignores overrides in a packaged production app', async () => {
     Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
     vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://untrusted.example.test/v1');
@@ -61,17 +53,32 @@ describe('provider-neutral Carvd licensing transport', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe('https://api.carvd-studio.com/v1/licenses/activate');
   });
 
-  it.each(['http://localhost:3000/v1', 'file:///private/config', 'https://user:password@preview.test/v1', 'not-a-url'])(
-    'rejects unsafe overrides before transmitting the UUID: %s',
-    async (url) => {
-      vi.stubEnv('MAIN_VITE_LICENSE_API_URL', url);
-      await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({
-        code: 'invalid_configuration',
-        unavailable: true
-      });
-      expect(fetchMock).not.toHaveBeenCalled();
+  it.each([false, true])('blocks unpackaged requests and packaged reserved keys: %s', async (packaged) => {
+    Object.defineProperty(app, 'isPackaged', { value: packaged, configurable: true });
+    const blockedKey = packaged ? ' DEV-TEST-LICENSE-KEY ' : key;
+    for (const operation of [activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense]) {
+      await expect(operation(blockedKey, installationId)).rejects.toMatchObject({ code: 'local_runtime' });
     }
-  );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('permits only loopback HTTPS for the explicit disposable test build', async () => {
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubGlobal('__CARVD_LICENSE_FIXTURE__', true);
+    vi.stubEnv('MAIN_VITE_LICENSE_API_URL', 'https://127.0.0.1:43210/v1');
+    fetchMock.mockResolvedValue(response(activated));
+    expect(await activateRemoteLicense(key, installationId)).toEqual(activated);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://127.0.0.1:43210/v1/licenses/activate');
+    fetchMock.mockClear();
+    for (const url of ['https://api.carvd-studio.com/v1', 'http://127.0.0.1/v1', 'https://user:pass@127.0.0.1/v1']) {
+      vi.stubEnv('MAIN_VITE_LICENSE_API_URL', url);
+      await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({ code: 'invalid_configuration' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.stubEnv('NODE_ENV', 'development');
+    await expect(activateRemoteLicense(key, installationId)).rejects.toMatchObject({ code: 'local_runtime' });
+  });
 
   it('validates with only key and installation identity', async () => {
     fetchMock.mockResolvedValue(

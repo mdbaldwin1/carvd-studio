@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Isolated unpackaged desktop profiles and automatic local development licensing from installed production apps and customer activation slots.
+
 - Point packaged desktop licensing and the Lemon Squeezy webhook bridge at the canonical `api.carvd-studio.com` production hostname.
 
 ### Changed

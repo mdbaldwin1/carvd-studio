@@ -4,6 +4,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { activateRemoteLicense, validateRemoteLicense, deactivateRemoteLicense, LicenseApiError } from './license-api';
 import {
   verifyLicense,
+  provisionDevelopmentLicense,
   activateLicenseKey,
   deactivateLicenseKey,
   getStoredLicenseKey,
@@ -77,7 +78,7 @@ describe('certificate-first license lifecycle', () => {
     state.persisted.clear();
     vi.clearAllMocks();
     vi.stubEnv('NODE_ENV', 'production');
-    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
     state.persisted.set('license_installation_id', id);
     vi.mocked(activateRemoteLicense).mockResolvedValue({
       licenseId: 'license-id',
@@ -95,6 +96,55 @@ describe('certificate-first license lifecycle', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it('provisions local access and clears stale activation material without remote operations', async () => {
+    seedLegacy();
+    state.persisted.set('license_certificate', 'stale-certificate');
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(getStoredLicenseKey()).toBeNull();
+    expect(getStoredLicenseData()).toBeNull();
+    expect(await verifyLicense('PAID-KEY', true)).toMatchObject({ valid: false });
+    expect(await activateLicenseKey('PAID-KEY')).toMatchObject({ valid: false });
+    await provisionDevelopmentLicense();
+    expect(getStoredLicenseKey()).toBe('DEV-TEST-LICENSE-KEY');
+    expect(getStoredLicenseData()).toMatchObject({ status: 'active', expiresAt: null });
+    expect(state.persisted.has('license_certificate')).toBe(false);
+    expect(state.persisted.has('license_instance_id')).toBe(false);
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(activateRemoteLicense).not.toHaveBeenCalled();
+    expect(validateRemoteLicense).not.toHaveBeenCalled();
+    expect(deactivateRemoteLicense).not.toHaveBeenCalled();
+  });
+
+  it('clears copied customer activation records locally in unpackaged builds', async () => {
+    seedLegacy();
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(state.persisted.has('license_key')).toBe(false);
+    expect(deactivateRemoteLicense).not.toHaveBeenCalled();
+  });
+
+  it('does not provision automatic access in explicit test mode or packaged builds', async () => {
+    await provisionDevelopmentLicense();
+    expect(getStoredLicenseKey()).toBeNull();
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    vi.stubEnv('NODE_ENV', 'test');
+    await provisionDevelopmentLicense();
+    expect(getStoredLicenseKey()).toBeNull();
+  });
+
+  it('hides cached development access in packaged builds despite test environment flags', async () => {
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
+    await activateLicenseKey('DEV-TEST-LICENSE-KEY');
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+    vi.stubEnv('NODE_ENV', 'test');
+    expect(getStoredLicenseKey()).toBeNull();
+    expect(getStoredLicenseData()).toBeNull();
+    expect(await verifyLicense(' DEV-TEST-LICENSE-KEY ')).toMatchObject({ valid: false });
+    expect(await deactivateLicenseKey()).toEqual({ success: true });
+    expect(deactivateRemoteLicense).not.toHaveBeenCalled();
   });
 
   it('migrates the stored key and legacy instance, persists a verified certificate, and removes legacy fallback', async () => {
@@ -309,7 +359,8 @@ describe('certificate-first license lifecycle', () => {
     expect(getStoredLicenseKey()).toBeNull();
   });
 
-  it('allows the test key only in development and deactivates it locally', async () => {
+  it('allows the test key only in unpackaged builds and deactivates it locally', async () => {
+    Object.defineProperty(app, 'isPackaged', { value: false, configurable: true });
     vi.stubEnv('NODE_ENV', 'development');
     expect(await activateLicenseKey('DEV-TEST-LICENSE-KEY')).toMatchObject({
       valid: true,
@@ -318,6 +369,7 @@ describe('certificate-first license lifecycle', () => {
     expect(await deactivateLicenseKey()).toEqual({ success: true });
     expect(activateRemoteLicense).not.toHaveBeenCalled();
     expect(deactivateRemoteLicense).not.toHaveBeenCalled();
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
     vi.stubEnv('NODE_ENV', 'production');
     vi.mocked(activateRemoteLicense).mockRejectedValue(new LicenseApiError('invalid_license'));
     expect(await verifyLicense('DEV-TEST-LICENSE-KEY')).toMatchObject({ valid: false });
