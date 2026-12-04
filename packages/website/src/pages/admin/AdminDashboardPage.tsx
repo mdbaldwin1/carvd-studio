@@ -34,6 +34,7 @@ const sections = [
     "License delivery",
     [
       ["deliveryPending", "Pending deliveries"],
+      ["deliveryHeld", "Held by payment restriction"],
       ["deliveryRetrying", "Pending retries"],
       ["deliveryLeased", "Leased deliveries"],
       ["expiredDeliveryLeases", "Expired leases"],

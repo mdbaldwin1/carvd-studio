@@ -5,6 +5,7 @@ import {
 } from "../affiliates/commission.service";
 import { exactInteger } from "../database/exact-integer";
 import type { Database } from "../database/database.provider";
+import { heldByStripe } from "../delivery/delivery-restrictions";
 
 // Read one consistent snapshot. Each subquery emits one row regardless of customer,
 // event or job count. Free-form dimensions (including event types) are never selected.
@@ -24,13 +25,15 @@ export function operationalSummary(db: Database) {
         from licenses l left join license_secrets s on s.license_id=l.id) license_counts
       cross join (select count(*) filter (where deactivated_at is null) as "activeDevices",
         count(*) filter (where deactivated_at is not null) as "inactiveDevices" from activations) device_counts
-      cross join (select count(*) filter (where status='pending') as "deliveryPending",
-        count(*) filter (where status='pending' and attempts>0) as "deliveryRetrying",
-        count(*) filter (where status='leased') as "deliveryLeased",
-        count(*) filter (where status='leased' and available_at<=now()) as "expiredDeliveryLeases",
-        count(*) filter (where status='sent') as "deliverySent",
-        count(*) filter (where status='failed') as "deliveryFailed",
-        count(*) filter (where status='failed' and finished_at between ${since} and now()) as "recentDeliveryFailures" from delivery_outbox) delivery_counts
+      cross join (select count(*) filter (where o.status='pending' and not (${heldByStripe})) as "deliveryPending",
+        count(*) filter (where o.status='pending' and o.attempts>0 and not (${heldByStripe})) as "deliveryRetrying",
+        count(*) filter (where o.status in ('pending','leased') and ${heldByStripe}) as "deliveryHeld",
+        count(*) filter (where o.status='leased' and not (${heldByStripe})) as "deliveryLeased",
+        count(*) filter (where o.status='leased' and o.available_at<=now() and not (${heldByStripe})) as "expiredDeliveryLeases",
+        count(*) filter (where o.status='sent') as "deliverySent",
+        count(*) filter (where o.status='failed') as "deliveryFailed",
+        count(*) filter (where o.status='failed' and o.finished_at between ${since} and now()) as "recentDeliveryFailures"
+        from delivery_outbox o join licenses on licenses.id=o.license_id) delivery_counts
       cross join (select count(*) as "stripeEvents", count(*) filter (
         where event_type='checkout.session.async_payment_failed' and processed_at between ${since} and now()
       ) as "recentStripePaymentFailures" from provider_events where provider='stripe' and processed_at is not null) event_counts

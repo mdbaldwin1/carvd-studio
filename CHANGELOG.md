@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Distinguish license emails intentionally held by reversible Stripe restrictions from actionable pending delivery work in the administration overview.
 - Move license delivery and affiliate reconciliation from deprecated Vercel Cron Jobs to named Vercel Schedules so queued commerce work runs reliably and exposes execution history.
 - Point packaged desktop licensing and the Lemon Squeezy webhook bridge at the canonical `api.carvd-studio.com` production hostname.
 
