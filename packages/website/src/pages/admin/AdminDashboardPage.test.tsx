@@ -9,6 +9,7 @@ it("shows operational counts, a manifest gate, and exact currency balances", asy
     customers: 4,
     missingCustomerEmails: 2,
     missingLicenseKeys: 0,
+    deliveryHeld: 2,
     deliveryFailed: 19,
     recentStripePaymentFailures: 3,
     stripeFulfilled: 3,
@@ -35,6 +36,9 @@ it("shows operational counts, a manifest gate, and exact currency balances", asy
   expect(
     screen.getByRole("definition", { name: "Failed deliveries" }),
   ).toHaveTextContent("19");
+  expect(
+    screen.getByRole("definition", { name: "Held by payment restriction" }),
+  ).toHaveTextContent("2");
   expect(
     screen.getByRole("definition", {
       name: "Customers missing email recovery",
