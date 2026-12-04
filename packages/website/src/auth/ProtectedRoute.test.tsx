@@ -166,6 +166,9 @@ it("keeps the workspace closed while retrying a failed verification with stale d
     name: "Administration workspace",
   });
   expect(navigation).toBeVisible();
+  expect(
+    within(navigation).getByRole("link", { name: "Security" }),
+  ).toHaveAttribute("href", "/admin/security");
   client.useSession.mockReturnValue({
     ...session("admin"),
     isRefetching: true,

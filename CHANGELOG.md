@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Point packaged desktop licensing and the Lemon Squeezy webhook bridge at the canonical `api.carvd-studio.com` production hostname.
+
 ### Changed
 
+- Release desktop 1.3.2 with Carvd-hosted license validation and the canonical production licensing API.
 - Desktop releases trust the rotated production license-certificate signing key and reject superseded pre-release signing material.
 - Vercel API invocations remain open until Express finishes the response, preserving queued verification and password-recovery email delivery.
 - Account verification requires an explicit confirmation, and password recovery links keep their credentials out of web requests and history. Browser authentication stays closed during recovery until every restored identity is reconciled. Registration and recovery acknowledgements return while account mail is being delivered.
@@ -26,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can securely enroll an authenticator and retain one-time backup codes from the protected Security workspace.
 - Customer support shows each purchase’s refunded amount and status, along with certificates issued since the history migration. Audit history opens with the newest activity.
 - The administration overview shows license recovery gaps, delivery failures, Stripe fulfillment, affiliate reviews and payout balances by currency.
 

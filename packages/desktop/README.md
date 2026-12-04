@@ -99,7 +99,7 @@ Unit tests inject ephemeral Ed25519 fixture keys. `DEV-TEST-LICENSE-KEY` is acce
 
 ### Licensing API
 
-The production origin is `https://api.carvdstudio.com/v1`. Unpackaged preview/test builds may set `MAIN_VITE_LICENSE_API_URL` to another HTTPS API base URL, including `/v1`. Packaged apps always use the stable production origin. Overrides containing credentials, queries, or fragments are rejected. Local API testing needs an HTTPS endpoint or TLS proxy; plaintext localhost is rejected. Requests time out after 15 seconds, forbid redirects, validate response schemas, and map API/network errors to stable neutral messages.
+The production origin is `https://api.carvd-studio.com/v1`. Unpackaged preview/test builds may set `MAIN_VITE_LICENSE_API_URL` to another HTTPS API base URL, including `/v1`. Packaged apps always use the stable production origin. Overrides containing credentials, queries, or fragments are rejected. Local API testing needs an HTTPS endpoint or TLS proxy; plaintext localhost is rejected. Requests time out after 15 seconds, forbid redirects, validate response schemas, and map API/network errors to stable neutral messages.
 
 The certificate binds to lowercase hex `SHA-256("carvd-installation-v1\0" + lowercase installation UUID)`, where `\0` is one NUL byte. The server independently keeps `HMAC-SHA-256(DEVICE_ID_HMAC_PEPPER, lowercase installation UUID)` for private database lookup. Neither the pepper nor that database HMAC is exposed to the desktop. The desktop sends the random UUID only over TLS, and locally recomputes its public certificate binding.
 

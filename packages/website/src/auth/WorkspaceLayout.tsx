@@ -36,7 +36,14 @@ export default function WorkspaceLayout({
             Overview
           </NavLink>
           {(role === "admin"
-            ? ["Customers", "Licenses", "Affiliates", "Commissions", "Audit"]
+            ? [
+                "Customers",
+                "Licenses",
+                "Affiliates",
+                "Commissions",
+                "Audit",
+                "Security",
+              ]
             : ["Program", "Sales", "Payouts"]
           ).map((label) => (
             <NavLink
