@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { DEV_LICENSE_KEY, isLocalLicenseRuntime, isLicenseFixtureRuntime } from './runtimeMode';
 
 export interface RemoteActivation {
   licenseId: string;
@@ -28,6 +29,7 @@ const apiErrorCodes = new Set([
 ]);
 
 const messages: Readonly<Record<string, string>> = {
+  local_runtime: 'Remote licensing is unavailable for this runtime or key.',
   invalid_request: 'The licensing request could not be accepted.',
   invalid_license: 'License key was not recognized.',
   license_disabled: 'This license is disabled. Please contact support.',
@@ -79,8 +81,19 @@ function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-async function request<T>(operation: string, payload: object, accepts: (body: unknown) => boolean): Promise<T> {
-  const url = `${apiBaseUrl()}/licenses/${operation}`;
+async function request<T>(
+  operation: string,
+  payload: { licenseKey: string; [key: string]: unknown },
+  accepts: (body: unknown) => boolean
+): Promise<T> {
+  if (isLocalLicenseRuntime() || payload.licenseKey.trim() === DEV_LICENSE_KEY) {
+    throw new LicenseApiError('local_runtime');
+  }
+  const base = apiBaseUrl();
+  if (isLicenseFixtureRuntime() && new URL(base).hostname !== '127.0.0.1') {
+    throw new LicenseApiError('invalid_configuration');
+  }
+  const url = `${base}/licenses/${operation}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {

@@ -146,7 +146,7 @@ test.describe('legacy migration through the real local API', () => {
 
   test.beforeEach(() => {
     expect(process.env.CARVD_E2E_LICENSE_URL).toMatch(/^https:\/\/127\.0\.0\.1:\d+\/v1$/);
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-license-profile-'));
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-e2e-'));
   });
   test.afterEach(async () => {
     await closeElectronApp(running);

@@ -108,10 +108,19 @@ When customers purchase through Lemon Squeezy, license keys are automatically ge
 
 ### Development Testing
 
-```bash
-# Generate test license for development
-npm run generate-test-license
-```
+Unpackaged desktop builds use a dedicated Electron profile at
+`<appData>/@carvd/desktop-dev` (including preferences, licensing cache,
+licensing and analytics installation IDs, certificates and recovery files). The production profile stays
+untouched. Development and preview builds automatically provision
+`DEV-TEST-LICENSE-KEY` locally; no customer key or licensing network access is
+needed. Customer keys cannot be validated, activated or deactivated by ordinary
+unpackaged builds. Packaged builds reject the development key.
+
+Explicit test mode (`NODE_ENV=test` or `--test-mode`) uses a separate temporary
+profile and starts without an automatically provisioned license so tests can
+exercise trial/free/activation transitions. The test harness only accepts dedicated
+temporary profiles and never cleans up a production profile. Do not copy
+production preferences into development or use production project files as test fixtures.
 
 ## Scripts
 
@@ -150,17 +159,11 @@ npm run dev
 
 ### Testing License System
 
-```bash
-# 1. Generate test license
-npm run generate-test-license
-
-# 2. Copy the license key output
-
-# 3. Run desktop app
-npm run dev:desktop
-
-# 4. Paste license key in activation modal
-```
+Run `npm run dev:desktop` for full local access. To exercise the license and
+trial lifecycle, run the desktop test suite; its explicit test mode accepts
+the local development key. The disposable licensing integration build additionally
+accepts synthetic fixture keys against its loopback HTTPS service; ordinary
+unpackaged builds cannot contact a licensing service.
 
 ## Deployment
 

@@ -1,3 +1,4 @@
+import './userData';
 import { randomUUID } from 'node:crypto';
 import Store from 'electron-store';
 

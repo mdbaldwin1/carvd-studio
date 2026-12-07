@@ -55,6 +55,8 @@ vi.mock('electron-log', () => ({
 // Mock electron app module
 vi.mock('electron', () => ({
   app: {
+    isPackaged: true,
+    setPath: vi.fn(),
     getPath: vi.fn().mockReturnValue('/mock/user/data'),
     getVersion: vi.fn().mockReturnValue('1.0.0')
   }
