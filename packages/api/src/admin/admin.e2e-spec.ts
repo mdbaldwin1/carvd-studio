@@ -297,6 +297,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       missingCustomerEmails: 0,
       missingLicenseKeys: 0,
       deliveryPending: 0,
+      deliveryHeld: 0,
       deliveryLeased: 0,
       deliveryFailed: 0,
       deliverySent: 0,
@@ -318,6 +319,39 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("protected support API", () => {
       reservedBatches: 0,
       recordedBatches: 0,
       balances: [],
+    });
+  });
+  it("reports reversible Stripe delivery holds separately from actionable pending work", async () => {
+    const ordinaryLicense = (
+      await action(`customers/${customer}/licenses`, {
+        confirm: true,
+        activationLimit: 3,
+      }).expect(200)
+    ).body.licenseId as string;
+    await s.context.db.execute(sql`
+      update purchases set provider='stripe',status='refunded',refunded_at=now()
+      where id=(select source_id from entitlements where id=(select entitlement_id from licenses where id=${license}))`);
+    await s.context.db.execute(sql`
+      update entitlements set status='revoked'
+      where id=(select entitlement_id from licenses where id=${license})`);
+    await s.context.db.execute(
+      sql`update licenses set status='revoked',source='stripe' where id=${license}`,
+    );
+    await s.context.db.execute(sql`
+      insert into delivery_outbox(license_id,recipient_hash,attempts) values
+        (${ordinaryLicense},repeat('a',64),0),
+        (${license},repeat('b',64),1)`);
+    await s.context.db.execute(sql`
+      insert into delivery_outbox(license_id,recipient_hash,status,available_at,lease_id) values
+        (${ordinaryLicense},repeat('c',64),'leased',now()-interval '1 minute',gen_random_uuid()),
+        (${license},repeat('d',64),'leased',now()-interval '1 minute',gen_random_uuid())`);
+
+    expect((await read("summary").expect(200)).body).toMatchObject({
+      deliveryPending: 1,
+      deliveryHeld: 2,
+      deliveryRetrying: 0,
+      deliveryLeased: 1,
+      expiredDeliveryLeases: 1,
     });
   });
   it("reports positive approved balances per member without offsetting another member's debt", async () => {
