@@ -1,15 +1,86 @@
 name: Test
 
 on:
-  push:
-    branches: [main, develop]
   pull_request:
     branches: [main, develop]
-  workflow_call: # Reused by release so validation gates publication
-  workflow_dispatch: # Allows manual triggering
+  workflow_call:
+    inputs:
+      profile:
+        description: Validation profile (pr or release)
+        type: string
+        required: true
+      desktop_shards:
+        description: Number of Linux desktop E2E shards for PR validation
+        type: number
+        default: 4
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Validation profile
+        type: choice
+        options: [pr, release]
+        default: release
+      desktop_shards:
+        description: Number of Linux desktop E2E shards for PR validation
+        type: number
+        default: 4
+
+concurrency:
+  group: ${{ github.workflow }}-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Classify Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      profile: ${{ steps.classify.outputs.profile }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+      api: ${{ steps.classify.outputs.api }}
+      website: ${{ steps.classify.outputs.website }}
+      shared: ${{ steps.classify.outputs.shared }}
+      all: ${{ steps.classify.outputs.all }}
+    steps:
+      - name: Checkout code with full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - name: Verify CI scripts
+        run: node --test .github/scripts/*.test.mjs
+      - name: Classify affected surfaces
+        id: classify
+        shell: bash
+        env:
+          PROFILE: ${{ inputs.profile || (github.event_name == 'pull_request' && 'pr' || 'release') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$PROFILE" in
+            pr|release) echo "profile=$PROFILE" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Invalid validation profile"; exit 1 ;;
+          esac
+
+          if [[ "$PROFILE" == release ]]; then
+            # Release always qualifies every surface, irrespective of changed paths.
+            node .github/scripts/classify-changes.mjs --missing-base < /dev/null
+          elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+               merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
+               [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] &&
+               git diff --name-only --no-renames -z "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/changed-paths"; then
+            # NUL-delimited paths prevent newline/rename ambiguity.
+            node .github/scripts/classify-changes.mjs --nul < "$RUNNER_TEMP/changed-paths"
+          else
+            echo "::warning::No unambiguous PR merge base/diff; selecting all surfaces"
+            node .github/scripts/classify-changes.mjs --missing-base < /dev/null
+          fi
+
   api-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.api == 'true'
     name: API Lint, Types & PostgreSQL Tests
     runs-on: ubuntu-24.04
     services:
@@ -64,6 +135,8 @@ jobs:
         run: npm run test:e2e --workspace=@carvd/api
 
   unit-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
     name: Unit & Integration Tests
     runs-on: ubuntu-24.04
 
@@ -93,6 +166,8 @@ jobs:
           fail_ci_if_error: false
 
   e2e-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
     # Keep the protected check names stable while pinning the Linux runner.
     name: E2E Tests (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -179,6 +254,8 @@ jobs:
           retention-days: 7
 
   linux-package:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
     name: Linux Package Smoke Test
     runs-on: ubuntu-24.04
 
@@ -217,6 +294,8 @@ jobs:
           grep -q "$(basename "$APPIMAGE")" dist/latest-linux.yml
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.website == 'true'
     name: Lint & Type Check
     runs-on: ubuntu-24.04
 
@@ -234,24 +313,32 @@ jobs:
         run: npm ci
 
       - name: Run ESLint (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run lint --workspace=@carvd/desktop
 
       - name: Run TypeScript type check (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run typecheck --workspace=@carvd/desktop
 
       - name: Check formatting (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run format:check --workspace=@carvd/desktop
 
       - name: Run ESLint (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
         run: npm run lint --workspace=@carvd/website
 
       - name: Run TypeScript type check (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
         run: npm run typecheck --workspace=@carvd/website
 
       - name: Check formatting (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
         run: npm run format:check --workspace=@carvd/website
 
   website-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
     name: Website Unit Tests
     runs-on: ubuntu-24.04
 
@@ -281,6 +368,8 @@ jobs:
           fail_ci_if_error: false
 
   website-e2e:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
     name: Website E2E Tests
     runs-on: ubuntu-24.04
 
@@ -318,6 +407,8 @@ jobs:
           retention-days: 7
 
   website-commerce-privacy:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
     name: Website Commerce & Privacy Boundary
     runs-on: ubuntu-24.04
     steps:
@@ -338,3 +429,41 @@ jobs:
           --project="Mobile Chrome"
         env:
           CI: true
+
+  pr-gate:
+    name: PR Gate
+    needs:
+      - changes
+      - api-tests
+      - unit-tests
+      - e2e-tests
+      - linux-package
+      - lint
+      - website-tests
+      - website-e2e
+      - website-commerce-privacy
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - name: Assert required job results
+        env:
+          CLASSIFIER_RESULT: ${{ needs.changes.result }}
+          CLASSIFIER_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
+          JOB_RESULTS: |
+            {
+              "api-tests": "${{ needs.api-tests.result }}",
+              "unit-tests": "${{ needs.unit-tests.result }}",
+              "e2e-tests": "${{ needs.e2e-tests.result }}",
+              "linux-package": "${{ needs.linux-package.result }}",
+              "lint": "${{ needs.lint.result }}",
+              "website-tests": "${{ needs.website-tests.result }}",
+              "website-e2e": "${{ needs.website-e2e.result }}",
+              "website-commerce-privacy": "${{ needs.website-commerce-privacy.result }}"
+            }
+        run: node .github/scripts/assert-required-jobs.mjs

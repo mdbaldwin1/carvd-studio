@@ -9,6 +9,8 @@ jobs:
   validate:
     name: Required Release Validation
     uses: ./.github/workflows/test.yml
+    with:
+      profile: release
     secrets: inherit
 
   release-credentials:

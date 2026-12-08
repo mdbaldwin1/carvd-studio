@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pull requests validate affected surfaces through one required PR gate, while releases continue to run exhaustive validation without a duplicate push-triggered Test workflow.
+
 - Release desktop 1.3.2 with Carvd-hosted license validation and the canonical production licensing API.
 - Desktop releases trust the rotated production license-certificate signing key and reject superseded pre-release signing material.
 - Vercel API invocations remain open until Express finishes the response, preserving queued verification and password-recovery email delivery.
