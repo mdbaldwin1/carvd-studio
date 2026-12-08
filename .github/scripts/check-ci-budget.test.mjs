@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { requiredJobs } from "./assert-required-jobs.mjs";
 import { checkBudget, renderSummary } from "./check-ci-budget.mjs";
 
 const at = (seconds) =>
@@ -60,13 +61,32 @@ test("exceeding the budget by one millisecond fails and retains measured evidenc
 });
 
 test("release qualifies every named OS result without the PR execution limit", () => {
-  const report = checkBudget({
+  const selected = requiredJobs("success", {
+    profile: "release",
+    desktop: "true",
+    website: "true",
+    api: "true",
+    all: "true",
+    shared: "true",
+  });
+  const required = ["Classify Changes", ...Object.values(selected).flat()];
+  const jobs = required.map((name) => job(name, 900, 950));
+  const release = {
     ...fixture,
+    required,
+    jobs,
     profile: "release",
     gateAt: at(5000),
-  });
-  assert.equal(report.ok, true);
-  assert.equal(report.executionSeconds, 4100);
+  };
+  assert.equal(checkBudget(release).ok, true);
+  assert.throws(
+    () =>
+      checkBudget({
+        ...release,
+        jobs: jobs.filter((j) => j.name !== "E2E Tests (windows-latest)"),
+      }),
+    /windows-latest.*Re-run all jobs/,
+  );
 });
 
 for (const [field, value] of [
@@ -190,4 +210,50 @@ test("the final gate runs with missing required-job output and exits unsuccessfu
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("partial reruns fail closed and explain the full-attempt recovery", () => {
+  assert.throws(
+    () => checkBudget({ ...fixture, jobs: [fixture.jobs[0]] }),
+    /Classify Changes.*Re-run all jobs/,
+  );
+});
+
+test("reports observed test and setup step times and shard deviations from median", () => {
+  const steps = [
+    { ...job("Set up job", 1000, 1003) },
+    { ...job("Install dependencies", 1003, 1010) },
+    { ...job("Run Linux desktop shard", 1010, 1090) },
+    { ...job("Upload raw shard report", 1090, 1100) },
+  ];
+  const report = checkBudget({
+    ...fixture,
+    jobs: fixture.jobs.map((j, i) => (i === 0 ? { ...j, steps } : j)),
+  });
+  const shard = report.jobs.find((j) => j.name === selection[2]);
+  assert.equal(shard.setupSeconds, 10);
+  assert.equal(shard.testSeconds, 80);
+  assert.equal(
+    report.jobs.find((j) => j.name === selection[0]).testSeconds,
+    null,
+  );
+  assert.deepEqual(report.shardBalance, {
+    medianSeconds: 200,
+    maxDeviationPercent: 50,
+    outsideTarget: [selection[1], selection[2]],
+  });
+  assert.match(renderSummary(report), /50%/);
+});
+
+test("missing optional step details preserve valid hard timing; a missing required completion still explains recovery", () => {
+  const jobs = fixture.jobs.map((j) => ({ ...j, steps: null }));
+  assert.equal(checkBudget({ ...fixture, jobs }).ok, true);
+  assert.throws(
+    () =>
+      checkBudget({
+        ...fixture,
+        jobs: jobs.map((j) => ({ ...j, completed_at: null })),
+      }),
+    /timestamp.*Re-run all jobs/i,
+  );
 });

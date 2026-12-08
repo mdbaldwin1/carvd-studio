@@ -114,7 +114,7 @@ test.describe.serial('privacy-safe desktop analytics', () => {
     const userDataDir = running.userDataDir;
 
     const firstProcess = running.electronApp.process();
-    await closeElectronApp(running, { removeUserData: false });
+    await closeElectronApp(running, { removeUserData: false, gracefulShutdown: true });
     expect(firstProcess.exitCode !== null || firstProcess.signalCode !== null).toBe(true);
     running = await launchElectronApp({ analyticsMode: 'success', userDataDir });
     api = analyticsApi(running.window);

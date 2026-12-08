@@ -193,6 +193,11 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     });
 
     electronLaunchCount++;
+    const launchLog = process.env.CARVD_E2E_LAUNCH_LOG;
+    if (launchLog) {
+      fs.mkdirSync(path.dirname(launchLog), { recursive: true });
+      fs.appendFileSync(launchLog, options.reusable ? 'reusable\n' : 'isolated\n');
+    }
     processHandle = electronApp.process();
     processHandle.stderr?.on('data', (chunk: Buffer) => {
       consoleMessages.push(`[main] ${chunk.toString()}`);
@@ -202,7 +207,11 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     await page.setViewportSize({ width: 1400, height: 900 });
     await waitForAutomationHooks(page);
 
-    if (process.env.CARVD_E2E_ALLOW_POST_QUIT_CLEANUP === '1' || process.env.CARVD_E2E_TRACE_QUIT === '1') {
+    if (
+      process.platform === 'win32' ||
+      process.env.CARVD_E2E_ALLOW_POST_QUIT_CLEANUP === '1' ||
+      process.env.CARVD_E2E_TRACE_QUIT === '1'
+    ) {
       const marker = `CARVD_TEST_QUIT_${randomUUID()}`;
       let output = '';
       processHandle.stderr?.on('data', (chunk: Buffer) => {
@@ -267,10 +276,16 @@ export async function waitForAutomationHooks(page: Page): Promise<void> {
 
 export async function closeElectronApp(
   running: RunningElectronApp | undefined,
-  options: { removeUserData?: boolean } = {}
+  options: { removeUserData?: boolean; gracefulShutdown?: boolean } = {}
 ): Promise<void> {
   if (!running) return;
-  await closeElectronProcess(running.electronApp, running.processHandle, running.runtime, running.quitEvidence);
+  await closeElectronProcess(
+    running.electronApp,
+    running.processHandle,
+    running.runtime,
+    running.quitEvidence,
+    options.gracefulShutdown === true
+  );
   await removeTestElectronRuntime(running.runtime);
   if (options.removeUserData === false) return;
   assertTestProfile(running.userDataDir);
@@ -291,16 +306,13 @@ async function closeElectronProcess(
   electronApp: ElectronApplication | undefined,
   processHandle?: ReturnType<ElectronApplication['process']>,
   runtime?: TestElectronRuntime,
-  quitEvidence?: RunningElectronApp['quitEvidence']
+  quitEvidence?: RunningElectronApp['quitEvidence'],
+  gracefulShutdown = false
 ): Promise<void> {
   if (!electronApp) return;
   // app.quit can dispose Playwright's channel before afterEach. Its original
   // ChildProcess still owns the authoritative exit status and exit event.
   const proc = processHandle ?? electronApp.process();
-  if (proc.exitCode !== null || proc.signalCode !== null) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
-  let shutdownDeadlineReached = false;
   // Opt-in functional testing only: this host independently reproduces Electron's
   // post-quit native hang without Carvd or Playwright. Never relax the default gate.
   const allowPostQuitCleanup =
@@ -309,6 +321,34 @@ async function closeElectronProcess(
     !!runtime &&
     runtime.bundleId.startsWith('com.carvd-studio.e2e.') &&
     proc.spawnfile === runtime.executablePath;
+  let teardownSentPostQuitKill = false;
+  const assertSuccessfulExit = () => {
+    if (proc.exitCode === null && proc.signalCode === null) return;
+    if (proc.exitCode === 0 && proc.signalCode === null) return;
+    // This opt-in macOS-only path is allowed only after both JavaScript
+    // shutdown milestones completed; its owned SIGKILL cleans up a native
+    // Electron process that remained after Node had already exited normally.
+    if (
+      allowPostQuitCleanup &&
+      teardownSentPostQuitKill &&
+      quitEvidence?.quit === true &&
+      quitEvidence.nodeExit === true &&
+      proc.exitCode === null &&
+      proc.signalCode === 'SIGKILL'
+    )
+      return;
+    if (proc.signalCode !== null) {
+      throw new Error(`Test Electron PID ${proc.pid} terminated by signal ${proc.signalCode}`);
+    }
+    throw new Error(`Test Electron PID ${proc.pid} exited with exit code ${proc.exitCode}`);
+  };
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    assertSuccessfulExit();
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+  let shutdownDeadlineReached = false;
   const exited = new Promise<void>((resolve) => {
     // The process can exit between the check above and this listener.
     if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -356,9 +396,11 @@ async function closeElectronProcess(
   try {
     await Promise.race([
       (async () => {
-        // Teardown approves discarding this synthetic test session. Leave the
-        // production close/quit behavior intact during the test itself. Normal
-        // app.quit closes windows and lets AppKit finish its termination cycle.
+        // Ordinary teardown approves discarding this synthetic test session.
+        // Exit through Electron itself so Windows does not run hundreds of
+        // production quit lifecycles in one serial qualification job. Dedicated
+        // lifecycle specs opt into app.quit via gracefulShutdown and continue to
+        // prove the real close/quit path. Neither route sends an OS kill signal.
         //
         // Off macOS the app quits with its last window, so a test that closed
         // the window has already started tearing the process down: Playwright's
@@ -388,7 +430,11 @@ async function closeElectronProcess(
             for (const browserWindow of BrowserWindow.getAllWindows()) browserWindow.removeAllListeners('close');
           })
           .catch(ignoreIfAppDeparted);
-        await electronApp.close().catch(ignoreIfAppDeparted);
+        if (gracefulShutdown) {
+          await electronApp.close().catch(ignoreIfAppDeparted);
+        } else {
+          await electronApp.evaluate(({ app }) => app.exit(0)).catch(ignoreIfAppDeparted);
+        }
         await exited;
       })(),
       new Promise<never>((_, reject) => {
@@ -396,7 +442,9 @@ async function closeElectronProcess(
           shutdownDeadlineReached = true;
           reject(
             new Error(
-              `Test Electron PID ${proc.pid} did not quit gracefully within 30s; process and profile preserved. Stop further launches and investigate; no force-kill performed.`
+              `Test Electron PID ${proc.pid} did not exit within 30s; process and profile preserved. ` +
+                `Shutdown evidence: quit=${quitEvidence?.quit === true}, nodeExit=${quitEvidence?.nodeExit === true}; ` +
+                `no force-kill performed.`
             )
           );
         }, 30000);
@@ -425,7 +473,8 @@ async function closeElectronProcess(
         reason: 'Native process remained after the 30s strict shutdown deadline'
       })
     );
-    if (!proc.kill('SIGKILL')) throw error;
+    teardownSentPostQuitKill = proc.kill('SIGKILL');
+    if (!teardownSentPostQuitKill) throw error;
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -444,6 +493,7 @@ async function closeElectronProcess(
     if (timer) clearTimeout(timer);
     if (diagnosticTimer) clearTimeout(diagnosticTimer);
   }
+  assertSuccessfulExit();
 }
 
 export async function getMainWindow(electronApp: ElectronApplication): Promise<Page> {
@@ -887,6 +937,53 @@ export async function getResizeHandleCanvasPoint(
   if (!point) {
     throw new Error('No resize handle screen point is available');
   }
+  return point;
+}
+
+export async function getActionableResizeHandleCanvasPoint(
+  page: Page,
+  handle: { x: -1 | 0 | 1; y: -1 | 0 | 1; z: -1 | 0 | 1 },
+  expectedCursor: 'nwse-resize' | 'ns-resize' | 'ew-resize' | 'nesw-resize'
+): Promise<{ x: number; y: number }> {
+  const partPoint = await getSelectedPartCanvasPoint(page);
+  await page.mouse.move(partPoint.x, partPoint.y);
+
+  let point: { x: number; y: number } | null = null;
+  const offsets = [
+    { x: 0, y: 0 },
+    { x: -2, y: 0 },
+    { x: 2, y: 0 },
+    { x: 0, y: -2 },
+    { x: 0, y: 2 },
+    { x: -3, y: -3 },
+    { x: 3, y: -3 },
+    { x: -3, y: 3 },
+    { x: 3, y: 3 }
+  ];
+  await expect
+    .poll(async () => {
+      await page.mouse.move(partPoint.x, partPoint.y);
+      const projected = await getResizeHandleCanvasPoint(page, handle);
+
+      // Board handles mount only after the part is hovered. Re-enter the
+      // projected handle on each poll so React Three Fiber performs fresh hit
+      // tests after that conditional render has committed. The projected edge
+      // and the part body overlap, so probe within the handle's hit target and
+      // return the coordinate the canvas itself identifies as actionable.
+      for (const offset of offsets) {
+        const candidate = { x: projected.x + offset.x, y: projected.y + offset.y };
+        await page.mouse.move(candidate.x, candidate.y);
+        const cursor = await page.evaluate(() => document.body.style.cursor);
+        if (cursor === expectedCursor) {
+          point = candidate;
+          return cursor;
+        }
+      }
+      return '';
+    })
+    .toBe(expectedCursor);
+
+  if (!point) throw new Error('No actionable resize handle screen point is available');
   return point;
 }
 

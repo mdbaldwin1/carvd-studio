@@ -14,7 +14,7 @@ test('uninterrupted native quit is requested once and exits normally', async () 
     }
   });
   try {
-    await closeElectronApp(running);
+    await closeElectronApp(running, { gracefulShutdown: true });
   } finally {
     console.log(
       'Quit lifecycle:',

@@ -167,3 +167,92 @@ test('report the pre-migration launch baseline for renderer specs from the expan
     `Full renderer inventory: ${baseline} pre-migration launches; ${migrated} tests now share worker sessions.`
   );
 });
+
+test('protected preload names remain available to unrelated filesystem code', () => {
+  policy.validateElectronSpec(
+    'canvas-transforms.spec.ts',
+    `
+    import { readFile } from 'node:fs/promises';
+    import * as fs from 'node:fs/promises';
+    const contents = await readFile('asset.svg');
+    await fs.readFile('another.svg');
+    const { readFile: load } = fs;
+  `
+  );
+  for (const access of [
+    'const {readFile: load} = window.electronAPI; load(file)',
+    "const api = window.electronAPI; const alias = api; alias['readFile'](file)",
+    'const { electronAPI: api } = window; api.readFile(file)'
+  ])
+    assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', access), /requires isolation/);
+});
+
+test('lifecycle checks follow harness and preload bindings, leaving unrelated local names available', () => {
+  policy.validateElectronSpec(
+    'canvas-transforms.spec.ts',
+    `
+    import * as fs from 'node:fs/promises';
+    function renderer() { const api=window.electronAPI; return api.getPreference('theme'); }
+    function readFixture(userDataDir: string) { const api=fs; return api.readFile(userDataDir); }
+    const unrelated = {processHandle: 1}; unrelated.processHandle;
+  `
+  );
+  for (const source of [
+    "import {launchElectronApp as launch} from './helpers/electron-app'; await launch({})",
+    "import * as harness from './helpers/electron-app'; harness.queueSavePath(page, null)",
+    'const app = await launchElectronApp(); const {processHandle} = app;',
+    'let app; app=await launchElectronApp(); app.processHandle;',
+    'let api; api=window.electronAPI; api.readFile(file);',
+    'async function check(api: ElectronAPI) { return api.readFile(file); }',
+    'test("x", async ({running: app}) => app.userDataDir)'
+  ])
+    assert.throws(
+      () => policy.validateElectronSpec('canvas-transforms.spec.ts', source),
+      /requires isolation/i,
+      source
+    );
+});
+
+test('nested fixture bindings retain protected app receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'test("x", async ({running: {electronApp}}) => electronApp.close())'
+      ),
+    /requires isolation/i
+  );
+});
+
+test('preload type queries retain protected receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'async function check(api: typeof window.electronAPI) { return api.readFile(file); }'
+      ),
+    /requires isolation/i
+  );
+});
+
+test('local preload type aliases retain protected receiver origins', () => {
+  const source =
+    'type Bridge = typeof window.electronAPI; async function check(api: Bridge) { return api.readFile(file); }';
+  assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', source), /requires isolation/i, source);
+});
+
+test('parenthesized preload types retain protected receiver origins', () => {
+  const source = 'async function check(api: (typeof window.electronAPI)) { return api.readFile(file); }';
+  assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', source), /requires isolation/i, source);
+});
+
+test('computed nested fixture bindings retain protected app receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'test("x", async ({running: {["electronApp"]: app}}) => app.close())'
+      ),
+    /requires isolation/i
+  );
+});
