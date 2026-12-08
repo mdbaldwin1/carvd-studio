@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { checkBudget, renderSummary } from "./check-ci-budget.mjs";
 
@@ -129,5 +133,61 @@ test("failed, cancelled or skipped matrix members block the gate and report meas
     assert.match(renderSummary(report), /exceed/i);
     assert.ok(renderSummary(report).includes(conclusion ?? "missing"));
     assert.ok(renderSummary(report).includes(selection[2]));
+  }
+});
+
+test("the final gate runs with missing required-job output and exits unsuccessfully", () => {
+  // These tests also run in the classifier before npm ci.
+  const workflow = readFileSync(
+    new URL("../workflows/test.yml", import.meta.url),
+    "utf8",
+  );
+  const gate = workflow.split(/^  pr-gate:$/m)[1].split(/^  [\w-]+:$/m)[0];
+  const finalStep = gate.split(/^      - /m).at(-1);
+  assert.match(finalStep, /^        if: always\(\) *$/m);
+  assert.match(
+    finalStep,
+    /^        run: node \.github\/scripts\/check-ci-budget\.mjs "\$RUNNER_TEMP\/ci-jobs.json" *$/m,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "ci-missing-selection-"));
+  try {
+    const jobs = join(dir, "ci-jobs.json");
+    const now = Date.now();
+    const eventAt = new Date(now - 3000).toISOString();
+    writeFileSync(
+      jobs,
+      JSON.stringify([
+        {
+          name: "Classify Changes",
+          conclusion: "success",
+          started_at: new Date(now - 2000).toISOString(),
+          completed_at: new Date(now - 1000).toISOString(),
+        },
+      ]),
+    );
+    for (const [required, status] of [
+      ['["Classify Changes"]', 0],
+      ["", 1],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [".github/scripts/check-ci-budget.mjs", jobs],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PROFILE: "pr",
+            EVENT_AT: eventAt,
+            REQUIRED_JOB_NAMES: required,
+            GITHUB_STEP_SUMMARY: "",
+          },
+        },
+      );
+      assert.equal(result.status, status, result.stdout + result.stderr);
+      assert.equal(JSON.parse(result.stdout).ok, status === 0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });

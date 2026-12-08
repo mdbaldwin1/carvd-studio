@@ -536,7 +536,7 @@ jobs:
         run: node .github/scripts/assert-required-jobs.mjs
       - name: Read workflow run and job timings
         id: timings
-        if: always() && steps.required.outputs.required_job_names != ''
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -547,7 +547,7 @@ jobs:
           gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
             jq -s '[.[].jobs[] | {name, conclusion, started_at, completed_at}]' > "$RUNNER_TEMP/ci-jobs.json"
       - name: Check execution budget
-        if: always() && steps.required.outputs.required_job_names != ''
+        if: always()
         env:
           REQUIRED_JOB_NAMES: ${{ steps.required.outputs.required_job_names }}
           PROFILE: ${{ needs.changes.outputs.profile }}
