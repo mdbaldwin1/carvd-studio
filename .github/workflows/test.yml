@@ -270,30 +270,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Playwright system deps
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            echo "Installing Playwright system deps (attempt ${attempt}/3)"
-            if timeout 300 npx playwright install-deps; then
-              echo "Playwright system dependencies installed"
-              exit 0
-            fi
-            echo "::warning::Playwright system dependency install attempt ${attempt} timed out or failed"
-            sleep 15
-          done
-          echo "::warning::Proceeding without explicit install-deps after retries; tests will validate runtime readiness"
-        working-directory: packages/desktop
-
       - name: Check isolated licensing test trust
         run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Install local licensing fixture tools (Linux)
+      - name: Verify hosted licensing fixture tools (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql openssl
+          command -v pg_config
+          test -x "$(pg_config --bindir)/initdb"
+          command -v openssl
           pg_config --bindir >> "$GITHUB_PATH"
 
       - name: Install local licensing fixture tools (macOS)

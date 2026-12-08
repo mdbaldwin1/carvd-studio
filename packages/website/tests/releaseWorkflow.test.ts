@@ -294,6 +294,18 @@ describe("release publication gates", () => {
       ],
       ["runner.os != 'Linux'", "npm run test:e2e --workspace=@carvd/desktop"],
     ]);
+    expect(
+      job.steps.some((step: { run?: string }) =>
+        step.run?.includes("playwright install-deps"),
+      ),
+    ).toBe(false);
+    const linuxTools = job.steps.find(
+      (step: { name?: string }) =>
+        step.name === "Verify hosted licensing fixture tools (Linux)",
+    );
+    expect(linuxTools?.run).toContain('test -x "$(pg_config --bindir)/initdb"');
+    expect(linuxTools?.run).toContain("command -v openssl");
+    expect(linuxTools?.run).not.toContain("apt-get");
   });
 
   it("retains NSIS installers and their differential blockmaps through publication", () => {
