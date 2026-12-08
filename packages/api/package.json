@@ -55,7 +55,7 @@
     "@typescript-eslint/eslint-plugin": "^8.69.0",
     "@typescript-eslint/parser": "^8.69.0",
     "drizzle-kit": "^0.31.11",
-    "eslint": "^9.39.3",
+    "eslint": "^10.16.0",
     "supertest": "^7.3.2",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
