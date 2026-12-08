@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { generateKeyPairSync } = require('node:crypto');
+const { exercise } = require('./license-runner-test-harness.cjs');
 const { licenseE2EBuild } = require('./license-e2e-build.cjs');
 
 test('ordinary builds ignore fixture trust inputs and endpoint', () => {
@@ -24,4 +25,28 @@ test('explicit E2E builds reject malformed trust or a non-loopback HTTPS endpoin
   assert.throws(() => licenseE2EBuild({ ...env, CARVD_E2E_LICENSE_PUBLIC_KEY: rsa }));
   const privateKey = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
   assert.throws(() => licenseE2EBuild({ ...env, CARVD_E2E_LICENSE_PUBLIC_KEY: privateKey }));
+});
+
+for (const [index, mode] of [
+  [1, '--headed'],
+  [2, '--debug']
+]) {
+  test(`the installed Playwright runner receives shard ${index}, its independent outputs and ${mode}`, async () => {
+    const args = [mode, `--shard=${index}/4`, '--reporter=line,blob', '--output', `test-results/shard-${index}`];
+    const blobDir = `blob-report/shard-${index}`;
+    const result = await exercise({ args, env: { PLAYWRIGHT_BLOB_OUTPUT_DIR: blobDir } });
+    assert.equal(result.code, 0, result.errors.join('\n'));
+    const command = result.commands.find(({ args }) => args.includes('test') && args.includes(mode));
+    assert.ok(command);
+    assert.deepEqual(Array.from(command.args), [require.resolve('@playwright/test/cli'), 'test', ...args]);
+    assert.equal(command.env.PLAYWRIGHT_BLOB_OUTPUT_DIR, blobDir);
+    assert.equal(result.removed, true);
+  });
+}
+
+test('prepares the installed Electron runtime before concurrent Playwright workers can download it', async () => {
+  const result = await exercise();
+  const prepare = result.commands.findIndex(({ args }) => args.includes(require.resolve('electron')));
+  const playwright = result.commands.findIndex(({ args }) => args.includes(require.resolve('@playwright/test/cli')));
+  assert.ok(prepare >= 0 && prepare < playwright);
 });

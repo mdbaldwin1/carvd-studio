@@ -143,6 +143,7 @@ vite.config.ts.timestamp-*
 
 # Test artifacts
 playwright-report/
+blob-report/
 test-results/
 
 # License private key (never commit!)

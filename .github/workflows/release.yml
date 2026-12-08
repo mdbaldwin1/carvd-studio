@@ -8,6 +8,9 @@ on:
 jobs:
   validate:
     name: Required Release Validation
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/test.yml
     with:
       profile: release

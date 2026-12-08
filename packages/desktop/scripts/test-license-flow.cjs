@@ -279,9 +279,12 @@ async function main() {
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error('Start this runner with npm run test:e2e or npm run test:license');
   await run(process.execPath, [npmCli, 'run', 'build'], { env: testEnv });
+  // Electron installs its binary on first require. Finish that once before
+  // concurrent Playwright workers can race to extract the same distribution.
+  await run(process.execPath, [require.resolve('electron')], { env: testEnv });
   activeTests = startChild(
     process.execPath,
-    [path.join(path.dirname(npmCli), 'npx-cli.js'), 'playwright', 'test', ...process.argv.slice(2)],
+    [require.resolve('@playwright/test/cli'), 'test', ...process.argv.slice(2)],
     { cwd: desktop, env: testEnv, stdio: 'inherit' }
   );
   const result = await waitForWork(activeTests.completion);
