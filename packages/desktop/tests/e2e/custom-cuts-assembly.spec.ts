@@ -109,7 +109,9 @@ async function enablePrecisionSnapping(window: Page): Promise<void> {
   await preset.scrollIntoViewIfNeeded();
   await preset.selectOption('simple');
   await preset.selectOption('precision');
-  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(preset).toHaveValue('precision');
+  await dialog.getByRole('button', { name: 'Done' }).press('Enter');
+  await expect(dialog).toBeHidden();
 }
 
 async function rotateSelected(window: Page, axis: 'X' | 'Y' | 'Z', turns = 1): Promise<void> {
