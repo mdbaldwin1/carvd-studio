@@ -537,6 +537,32 @@ describe("release publication gates", () => {
   });
 });
 
+describe("maintenance pull request automation", () => {
+  it("uses the ordinary pull_request event for same-repository maintenance branches", () => {
+    const require = createRequire(import.meta.url);
+    const { load } = require("js-yaml");
+    const workflow = load(
+      readFileSync(
+        resolve(
+          import.meta.dirname,
+          "../../../.github/workflows/auto-merge-maintenance-prs.yml",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(workflow.on).toHaveProperty("pull_request");
+    expect(workflow.on).not.toHaveProperty("pull_request_target");
+    expect(workflow.on.pull_request.types).toEqual([
+      "opened",
+      "reopened",
+      "synchronize",
+      "ready_for_review",
+      "edited",
+    ]);
+  });
+});
+
 describe("runtime license inventory line endings", () => {
   const require = createRequire(import.meta.url);
   const fs = require("node:fs");
