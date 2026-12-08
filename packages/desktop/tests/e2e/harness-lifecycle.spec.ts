@@ -31,7 +31,7 @@ test('isolated runtime launches and gracefully exits without touching generic El
       );
     }
   } finally {
-    await closeElectronApp(running);
+    await closeElectronApp(running, { gracefulShutdown: true });
   }
   expect(proc.exitCode).toBe(0);
   expect(proc.signalCode).toBeNull();

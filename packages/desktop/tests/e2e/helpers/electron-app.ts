@@ -207,7 +207,11 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     await page.setViewportSize({ width: 1400, height: 900 });
     await waitForAutomationHooks(page);
 
-    if (process.env.CARVD_E2E_ALLOW_POST_QUIT_CLEANUP === '1' || process.env.CARVD_E2E_TRACE_QUIT === '1') {
+    if (
+      process.platform === 'win32' ||
+      process.env.CARVD_E2E_ALLOW_POST_QUIT_CLEANUP === '1' ||
+      process.env.CARVD_E2E_TRACE_QUIT === '1'
+    ) {
       const marker = `CARVD_TEST_QUIT_${randomUUID()}`;
       let output = '';
       processHandle.stderr?.on('data', (chunk: Buffer) => {
@@ -272,10 +276,16 @@ export async function waitForAutomationHooks(page: Page): Promise<void> {
 
 export async function closeElectronApp(
   running: RunningElectronApp | undefined,
-  options: { removeUserData?: boolean } = {}
+  options: { removeUserData?: boolean; gracefulShutdown?: boolean } = {}
 ): Promise<void> {
   if (!running) return;
-  await closeElectronProcess(running.electronApp, running.processHandle, running.runtime, running.quitEvidence);
+  await closeElectronProcess(
+    running.electronApp,
+    running.processHandle,
+    running.runtime,
+    running.quitEvidence,
+    options.gracefulShutdown === true
+  );
   await removeTestElectronRuntime(running.runtime);
   if (options.removeUserData === false) return;
   assertTestProfile(running.userDataDir);
@@ -296,7 +306,8 @@ async function closeElectronProcess(
   electronApp: ElectronApplication | undefined,
   processHandle?: ReturnType<ElectronApplication['process']>,
   runtime?: TestElectronRuntime,
-  quitEvidence?: RunningElectronApp['quitEvidence']
+  quitEvidence?: RunningElectronApp['quitEvidence'],
+  gracefulShutdown = false
 ): Promise<void> {
   if (!electronApp) return;
   // app.quit can dispose Playwright's channel before afterEach. Its original
@@ -361,9 +372,11 @@ async function closeElectronProcess(
   try {
     await Promise.race([
       (async () => {
-        // Teardown approves discarding this synthetic test session. Leave the
-        // production close/quit behavior intact during the test itself. Normal
-        // app.quit closes windows and lets AppKit finish its termination cycle.
+        // Ordinary teardown approves discarding this synthetic test session.
+        // Exit through Electron itself so Windows does not run hundreds of
+        // production quit lifecycles in one serial qualification job. Dedicated
+        // lifecycle specs opt into app.quit via gracefulShutdown and continue to
+        // prove the real close/quit path. Neither route sends an OS kill signal.
         //
         // Off macOS the app quits with its last window, so a test that closed
         // the window has already started tearing the process down: Playwright's
@@ -393,7 +406,11 @@ async function closeElectronProcess(
             for (const browserWindow of BrowserWindow.getAllWindows()) browserWindow.removeAllListeners('close');
           })
           .catch(ignoreIfAppDeparted);
-        await electronApp.close().catch(ignoreIfAppDeparted);
+        if (gracefulShutdown) {
+          await electronApp.close().catch(ignoreIfAppDeparted);
+        } else {
+          await electronApp.evaluate(({ app }) => app.exit(0)).catch(ignoreIfAppDeparted);
+        }
         await exited;
       })(),
       new Promise<never>((_, reject) => {
@@ -401,7 +418,9 @@ async function closeElectronProcess(
           shutdownDeadlineReached = true;
           reject(
             new Error(
-              `Test Electron PID ${proc.pid} did not quit gracefully within 30s; process and profile preserved. Stop further launches and investigate; no force-kill performed.`
+              `Test Electron PID ${proc.pid} did not exit within 30s; process and profile preserved. ` +
+                `Shutdown evidence: quit=${quitEvidence?.quit === true}, nodeExit=${quitEvidence?.nodeExit === true}; ` +
+                `no force-kill performed.`
             )
           );
         }, 30000);

@@ -43,10 +43,17 @@ function fakeRunning(exitDelay = 0) {
       proc.emit('exit', 0, null);
     }, exitDelay);
   };
+  const exit = () => {
+    calls.push('exit');
+    setTimeout(() => {
+      proc.exitCode = 0;
+      proc.emit('exit', 0, null);
+    }, exitDelay);
+  };
   const electronApp = {
     process: () => proc,
     evaluate: async (callback: (electron: unknown) => void) =>
-      callback({ BrowserWindow: { getAllWindows: () => [nativeWindow] }, app: { quit } }),
+      callback({ BrowserWindow: { getAllWindows: () => [nativeWindow] }, app: { quit, exit } }),
     close: async () => {
       quit();
       await new Promise<void>((resolve) => proc.once('exit', resolve));
@@ -56,7 +63,7 @@ function fakeRunning(exitDelay = 0) {
   return { running: { electronApp, userDataDir } as RunningElectronApp, proc, calls };
 }
 
-test('teardown gracefully closes test windows without destroying them or force-killing a slow quit', async () => {
+test('ordinary synthetic teardown exits in-process without exercising production quit or force-killing', async () => {
   vi.useFakeTimers();
   const { running, proc, calls } = fakeRunning(6000);
   const closing = closeElectronApp(running);
@@ -67,8 +74,20 @@ test('teardown gracefully closes test windows without destroying them or force-k
   await vi.advanceTimersByTimeAsync(1000);
   await closing;
   expect(calls).toContain('approve-test-close');
+  expect(calls).toContain('exit');
+  expect(calls).not.toContain('quit');
   expect(proc.exitCode).toBe(0);
   expect(fs.existsSync(running.userDataDir)).toBe(false);
+});
+
+test('dedicated lifecycle coverage explicitly exercises graceful production quit', async () => {
+  vi.useFakeTimers();
+  const { running, calls } = fakeRunning(10);
+  const closing = closeElectronApp(running, { gracefulShutdown: true });
+  await vi.advanceTimersByTimeAsync(11);
+  await closing;
+  expect(calls).toContain('quit');
+  expect(calls).not.toContain('exit');
 });
 
 test('launches without the local licensing fixture fail before the Electron boundary', async () => {
@@ -125,8 +144,8 @@ test('launch and teardown refuse a non-test profile without changing its files',
 test('a stuck quit fails visibly and preserves the process and profile without killing it', async () => {
   vi.useFakeTimers();
   const { running, proc } = fakeRunning(60000);
-  const closing = closeElectronApp(running);
-  const assertion = expect(closing).rejects.toThrow('no force-kill performed');
+  const closing = closeElectronApp(running, { gracefulShutdown: true });
+  const assertion = expect(closing).rejects.toThrow('quit=false, nodeExit=false; no force-kill performed');
   await vi.advanceTimersByTimeAsync(30001);
   await assertion;
   expect(proc.kill).not.toHaveBeenCalled();
@@ -198,7 +217,7 @@ test.each([true, false])('opt-in cleanup requires both shutdown milestones: %s',
     proc.emit('exit', null, 'SIGKILL');
     return true;
   });
-  const closing = closeElectronApp(running);
+  const closing = closeElectronApp(running, { gracefulShutdown: true });
   if (process.platform === 'darwin' && bothObserved) {
     await vi.advanceTimersByTimeAsync(30001);
     await closing;
@@ -237,7 +256,7 @@ test.runIf(process.platform === 'darwin').each(['missing', 'empty', 'stack'] as 
       }
     );
     try {
-      const closing = closeElectronApp(running);
+      const closing = closeElectronApp(running, { gracefulShutdown: true });
       await vi.advanceTimersByTimeAsync(15001);
       const receipt = warning.mock.calls.find(([label]) => label === 'SLOW_QUIT_SAMPLE');
       expect(receipt).toBeDefined();
