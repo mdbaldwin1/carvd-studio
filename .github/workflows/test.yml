@@ -125,7 +125,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Install PostgreSQL client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+        run: |
+          if ! command -v psql >/dev/null; then
+            timeout 90 bash -c 'sudo apt-get update && sudo apt-get install -y postgresql-client'
+          fi
+          command -v psql
       - name: Apply committed migrations to disposable database
         run: |
           for migration in packages/api/drizzle/*.sql; do

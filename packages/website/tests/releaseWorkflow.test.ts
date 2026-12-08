@@ -230,6 +230,16 @@ describe("release publication gates", () => {
     },
   );
 
+  it("uses the hosted PostgreSQL client before attempting a bounded fallback install", () => {
+    const steps = tests.jobs["api-tests"].steps as { run?: string }[];
+    const install = steps.find((step) =>
+      step.run?.includes("postgresql-client"),
+    );
+    expect(install?.run).toContain("if ! command -v psql");
+    expect(install?.run).toContain("timeout 90 bash -c");
+    expect(install?.run).toContain("command -v psql");
+  });
+
   it("keeps optional history and launch metrics separate from mandatory current-attempt evidence", () => {
     const gate = tests.jobs["pr-gate"];
     expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
