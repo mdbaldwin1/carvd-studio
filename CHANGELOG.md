@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Load the ESM desktop preload bundle correctly so upgraded Electron builds expose the renderer API at startup.
+- Update vulnerable Electron, Vite, Vitest, DOM, WebSocket, archive, and HTTP client dependencies to patched releases.
 - Isolated unpackaged desktop profiles and automatic local development licensing from installed production apps and customer activation slots.
 - Distinguish license emails intentionally held by reversible Stripe restrictions from actionable pending delivery work in the administration overview.
 - Move license delivery and affiliate reconciliation from deprecated Vercel Cron Jobs to named Vercel Schedules so queued commerce work runs reliably and exposes execution history.
