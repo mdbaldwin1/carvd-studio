@@ -16,12 +16,12 @@ export function createSoftwareAppSchema() {
     "@type": "SoftwareApplication",
     name: "Carvd Studio",
     applicationCategory: "DesignApplication",
-    operatingSystem: "macOS, Windows",
+    operatingSystem: "macOS, Windows, Linux",
     description:
       "Design furniture in 3D, generate optimized cut lists, and track material costs.",
     offers: {
       "@type": "Offer",
-      price: "59.99",
+      price: "99.99",
       priceCurrency: "USD",
     },
   };

@@ -7,10 +7,15 @@
 
 import { store } from './store';
 import log from 'electron-log';
+import { isLocalRuntime, isTestRuntime } from './runtimeMode';
 
 // Configuration
 export const TRIAL_DAYS = 14;
 export const BANNER_START_DAY = 7; // Show banner after this many days
+
+function canUseTrialTestControls(): boolean {
+  return isLocalRuntime() && (process.env.NODE_ENV === 'development' || isTestRuntime());
+}
 
 export interface TrialStatus {
   /** Whether the trial period is still active */
@@ -92,8 +97,8 @@ export function resetTrialAcknowledgement(): void {
  * Reset trial for development/testing only
  */
 export function resetTrial(): void {
-  if (process.env.NODE_ENV !== 'development') {
-    log.warn('[Trial] Attempted to reset trial in production - ignored');
+  if (!canUseTrialTestControls()) {
+    log.warn('[Trial] Attempted to reset trial outside development/test mode - ignored');
     return;
   }
   log.info('[Trial] Resetting trial (dev mode)');
@@ -106,8 +111,8 @@ export function resetTrial(): void {
  * @param daysRemaining Days to simulate (e.g., 3 for "3 days left")
  */
 export function simulateTrialDaysRemaining(daysRemaining: number): TrialStatus {
-  if (process.env.NODE_ENV !== 'development') {
-    log.warn('[Trial] Attempted to simulate trial in production - ignored');
+  if (!canUseTrialTestControls()) {
+    log.warn('[Trial] Attempted to simulate trial outside development/test mode - ignored');
     return getTrialStatus();
   }
 
@@ -126,8 +131,8 @@ export function simulateTrialDaysRemaining(daysRemaining: number): TrialStatus {
  * Simulate expired trial (dev only)
  */
 export function simulateTrialExpired(): TrialStatus {
-  if (process.env.NODE_ENV !== 'development') {
-    log.warn('[Trial] Attempted to simulate expired trial in production - ignored');
+  if (!canUseTrialTestControls()) {
+    log.warn('[Trial] Attempted to simulate expired trial outside development/test mode - ignored');
     return getTrialStatus();
   }
 

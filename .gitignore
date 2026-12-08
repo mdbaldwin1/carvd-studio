@@ -143,10 +143,18 @@ vite.config.ts.timestamp-*
 
 # Test artifacts
 playwright-report/
+blob-report/
 test-results/
 
 # License private key (never commit!)
 license-private-key.pem
+
+# Local commerce archives and normalized manifests contain sensitive source data.
+.private/
+legacy-manifest*.json
+legacy-export*.json
+lemonsqueezy-export*.json
+!packages/api/test/fixtures/legacy-manifest.v1.json
 
 # Test license generation script (for development only)
 scripts/generate-test-license.cjs
@@ -161,3 +169,5 @@ my-notes.txt
 
 # Bundle analysis output
 bundle-analysis.html
+# electron-vite temp config transpilations
+electron.vite.config.*.mjs

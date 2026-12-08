@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { useProjectStore } from '../store/projectStore';
 
+vi.mock('./analytics', () => ({ analytics: { capture: vi.fn() } }));
+
 // Mock fileFormat module
 vi.mock('./fileFormat', () => ({
   serializeProject: vi.fn().mockReturnValue({ version: '1.0', projectName: 'Test' }),
@@ -50,6 +52,8 @@ import {
 import { parseCarvdFile, deserializeToProject, repairCarvdFile } from './fileFormat';
 import type { CarvdFile, Part } from '../types';
 import { generateThumbnail } from '../store/projectStore';
+import { analytics } from './analytics';
+import { createTestAssembly, createTestPart } from '../../../../tests/helpers/factories';
 
 // ============================================================
 // Setup
@@ -106,6 +110,66 @@ beforeEach(() => {
 // ============================================================
 
 describe('saveProject', () => {
+  it('still writes a project whose legacy dowel joints no longer agree', async () => {
+    const assembly = createTestAssembly({
+      parts: [
+        {
+          ...createTestPart(),
+          localId: 'part:0',
+          relativePosition: { x: 0, y: 0, z: 0 },
+          features: [
+            {
+              id: 'hole-1',
+              kind: 'circular_cut',
+              version: 1 as const,
+              enabled: true,
+              metadata: {
+                dowelJoint: {
+                  jointId: 'joint-1',
+                  matePartId: 'missing',
+                  memberIndex: 0,
+                  dowelDiameter: 0.375,
+                  dowelLength: 2,
+                  embedmentDepth: 1
+                }
+              },
+              target: { type: 'face', face: 'top_face' },
+              reference: { primaryFrom: 'center', secondaryFrom: 'center' },
+              cutType: 'round_hole',
+              placement: { primary: 0, secondary: 0, rotation: 0 },
+              parameters: { diameter: 0.375, depthMode: 'blind', depth: 1, tilt: 0, direction: 0 }
+            }
+          ]
+        }
+      ]
+    });
+    useProjectStore.setState({ filePath: '/path/to/project.carvd', assemblies: [assembly] });
+
+    const result = await saveProject();
+
+    // Losing an afternoon's work because two legacy holes disagree is far
+    // worse than saving a project that wants converting -- and converting is
+    // what fixes it.
+    expect(result.success).toBe(true);
+    expect(window.electronAPI.writeFile).toHaveBeenCalled();
+  });
+
+  it('M3 does not mark edits made during an older file write clean', async () => {
+    useProjectStore.setState({ filePath: '/tmp/racing.carvd', isDirty: true, projectNotes: 'First snapshot' });
+    let finish!: () => void;
+    vi.mocked(window.electronAPI.writeFile).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const saving = saveProject();
+    useProjectStore.getState().setProjectNotes('Newer edit');
+    finish();
+    await saving;
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useProjectStore.getState().projectNotes).toBe('Newer edit');
+  });
   it('delegates to saveProjectAs when no filePath is set', async () => {
     (window.electronAPI.showSaveDialog as ReturnType<typeof vi.fn>).mockResolvedValue({
       canceled: true
@@ -115,6 +179,7 @@ describe('saveProject', () => {
     expect(result.success).toBe(false);
     expect(result.canceled).toBe(true);
     expect(window.electronAPI.showSaveDialog).toHaveBeenCalled();
+    expect(analytics.capture).not.toHaveBeenCalled();
   });
 
   it('saves to existing path when filePath is set', async () => {
@@ -126,6 +191,29 @@ describe('saveProject', () => {
     expect(result.success).toBe(true);
     expect(result.filePath).toBe('/path/to/project.carvd');
     expect(window.electronAPI.showSaveDialog).not.toHaveBeenCalled();
+  });
+
+  it('captures a manual save only after the existing file write succeeds', async () => {
+    useProjectStore.setState({ filePath: '/path/to/project.carvd', parts: [{ id: 'part-1' }] as Part[] });
+    (window.electronAPI.writeFile as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (window.electronAPI.addRecentProject as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+
+    await saveProject();
+
+    expect(analytics.capture).toHaveBeenCalledTimes(1);
+    expect(analytics.capture).toHaveBeenCalledWith('project_saved', {
+      save_kind: 'manual',
+      part_count_bucket: '1-5'
+    });
+  });
+
+  it('does not capture a failed save', async () => {
+    useProjectStore.setState({ filePath: '/path/to/project.carvd' });
+    (window.electronAPI.writeFile as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Disk full'));
+
+    await saveProject();
+
+    expect(analytics.capture).not.toHaveBeenCalled();
   });
 });
 
@@ -143,6 +231,7 @@ describe('saveProjectAs', () => {
     const result = await saveProjectAs();
     expect(result.success).toBe(false);
     expect(result.canceled).toBe(true);
+    expect(analytics.capture).not.toHaveBeenCalled();
   });
 
   it('returns canceled when filePath is empty', async () => {
@@ -167,6 +256,23 @@ describe('saveProjectAs', () => {
     const result = await saveProjectAs();
     expect(result.success).toBe(true);
     expect(result.filePath).toBe('/new/path/MyProject.carvd');
+  });
+
+  it('captures a Save As only after the selected file is written', async () => {
+    (window.electronAPI.showSaveDialog as ReturnType<typeof vi.fn>).mockResolvedValue({
+      canceled: false,
+      filePath: '/new/path/MyProject.carvd'
+    });
+    (window.electronAPI.writeFile as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (window.electronAPI.addRecentProject as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+
+    await saveProjectAs();
+
+    expect(analytics.capture).toHaveBeenCalledTimes(1);
+    expect(analytics.capture).toHaveBeenCalledWith('project_saved', {
+      save_kind: 'save_as',
+      part_count_bucket: '0'
+    });
   });
 
   it('updates project name from chosen filename', async () => {

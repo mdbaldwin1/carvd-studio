@@ -13,7 +13,7 @@ This repository contains two packages:
 ```
 carvd-studio/
 ├── packages/
-│   ├── desktop/        → Electron desktop application (macOS/Windows)
+│   ├── desktop/        → Electron desktop application (macOS/Windows/Linux)
 │   └── website/        → Marketing and documentation website (Vercel)
 ├── package.json        → Root workspace configuration
 └── README.md           → This file
@@ -47,6 +47,7 @@ npm run build:desktop
 # Package desktop app for distribution
 npm run package:mac    # macOS DMG
 npm run package:win    # Windows installer
+npm run package:linux  # Linux AppImage and Debian package
 
 # Build website for deployment
 npm run build:website
@@ -68,6 +69,7 @@ Electron-based desktop application for designing custom furniture.
 **Tech Stack**: Electron, React, TypeScript, Three.js, Zustand
 
 **Features**:
+
 - 3D visualization with real-time rendering
 - Hierarchical part organization with groups
 - Stock material management and assignment
@@ -86,6 +88,7 @@ Marketing and documentation website.
 **Tech Stack**: React, TypeScript, Vite, Tailwind CSS
 
 **Features**:
+
 - Product showcase and features
 - Pricing information
 - Documentation and guides
@@ -105,29 +108,38 @@ When customers purchase through Lemon Squeezy, license keys are automatically ge
 
 ### Development Testing
 
-```bash
-# Generate test license for development
-npm run generate-test-license
-```
+Unpackaged desktop builds use a dedicated Electron profile at
+`<appData>/@carvd/desktop-dev` (including preferences, licensing cache,
+licensing and analytics installation IDs, certificates and recovery files). The production profile stays
+untouched. Development and preview builds automatically provision
+`DEV-TEST-LICENSE-KEY` locally; no customer key or licensing network access is
+needed. Customer keys cannot be validated, activated or deactivated by ordinary
+unpackaged builds. Packaged builds reject the development key.
+
+Explicit test mode (`NODE_ENV=test` or `--test-mode`) uses a separate temporary
+profile and starts without an automatically provisioned license so tests can
+exercise trial/free/activation transitions. The test harness only accepts dedicated
+temporary profiles and never cleans up a production profile. Do not copy
+production preferences into development or use production project files as test fixtures.
 
 ## Scripts
 
 ### Root Commands
 
-| Command | Description |
-|---------|-------------|
-| `npm install` | Install all packages |
-| `npm run dev:desktop` | Run desktop app in dev mode |
-| `npm run dev:website` | Run website dev server |
-| `npm run build:desktop` | Build desktop app |
-| `npm run build:website` | Build website for production |
-| `npm run package:mac` | Create macOS DMG installer |
-| `npm run package:win` | Create Windows installer |
-| `npm run deploy:website` | Deploy website to Vercel |
-| `npm run lint` | Lint all packages |
-| `npm run format` | Format all packages |
-| `npm run clean` | Remove all node_modules and build artifacts |
-| `npm run fresh-install` | Clean and reinstall everything |
+| Command                  | Description                                 |
+| ------------------------ | ------------------------------------------- |
+| `npm install`            | Install all packages                        |
+| `npm run dev:desktop`    | Run desktop app in dev mode                 |
+| `npm run dev:website`    | Run website dev server                      |
+| `npm run build:desktop`  | Build desktop app                           |
+| `npm run build:website`  | Build website for production                |
+| `npm run package:mac`    | Create macOS DMG installer                  |
+| `npm run package:win`    | Create Windows installer                    |
+| `npm run deploy:website` | Deploy website to Vercel                    |
+| `npm run lint`           | Lint all packages                           |
+| `npm run format`         | Format all packages                         |
+| `npm run clean`          | Remove all node_modules and build artifacts |
+| `npm run fresh-install`  | Clean and reinstall everything              |
 
 ## Development Workflow
 
@@ -147,23 +159,18 @@ npm run dev
 
 ### Testing License System
 
-```bash
-# 1. Generate test license
-npm run generate-test-license
-
-# 2. Copy the license key output
-
-# 3. Run desktop app
-npm run dev:desktop
-
-# 4. Paste license key in activation modal
-```
+Run `npm run dev:desktop` for full local access. To exercise the license and
+trial lifecycle, run the desktop test suite; its explicit test mode accepts
+the local development key. The disposable licensing integration build additionally
+accepts synthetic fixture keys against its loopback HTTPS service; ordinary
+unpackaged builds cannot contact a licensing service.
 
 ## Deployment
 
 ### Desktop App Distribution
 
 1. **macOS**:
+
    ```bash
    npm run package:mac
    # Output: packages/desktop/dist/Carvd Studio-0.1.0.dmg
@@ -205,6 +212,7 @@ npm install <package> -D -w
 ## Tech Stack
 
 ### Desktop
+
 - **Electron** - Cross-platform desktop framework
 - **React** - UI library
 - **Three.js** - 3D rendering
@@ -212,6 +220,7 @@ npm install <package> -D -w
 - **electron-store** - Persistent storage
 
 ### Website
+
 - **Vite** - Build tool
 - **React Router** - Routing
 - **Tailwind CSS** - Styling

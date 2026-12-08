@@ -25,7 +25,7 @@ export default function PrivacyPolicyPage() {
               Privacy Policy
             </h1>
             <p className="mb-16 text-text-muted max-md:mb-12 max-sm:mb-8">
-              Last updated: February 2026
+              Last updated: November 30, 2026
             </p>
 
             <div className="grid gap-12 max-md:gap-8">
@@ -35,19 +35,18 @@ export default function PrivacyPolicyPage() {
                   Our Commitment to Your Privacy
                 </h2>
                 <p className="mb-4 text-text-muted">
-                  Carvd Studio is designed with privacy as a core principle.
-                  Unlike most modern software, we don't collect your data, track
-                  your usage, or require an internet connection to function.
-                  Your designs, your data, and your privacy belong to you.
+                  Project files and designs remain local unless you explicitly
+                  export or share them. Carvd Studio offers optional anonymous
+                  product analytics.
                 </p>
                 <div
                   className="rounded-lg border p-8 max-sm:p-6"
                   style={highlightBoxStyle}
                 >
                   <p className="font-semibold">
-                    TL;DR: We don't collect your data. Carvd Studio runs
-                    entirely on your computer. We can't see your designs, and we
-                    don't want to.
+                    Analytics never includes project names, filenames, paths,
+                    notes, dimensions, design content, email addresses, or
+                    license keys.
                   </p>
                 </div>
               </section>
@@ -63,11 +62,11 @@ export default function PrivacyPolicyPage() {
                 </p>
                 <ul className="grid gap-2 text-text-muted">
                   <li>- Your furniture designs or project files</li>
-                  <li>- Usage analytics or telemetry data</li>
                   <li>
-                    - Personal information beyond what you provide at purchase
+                    - Project names, filenames, paths, notes, dimensions, and
+                    design content
                   </li>
-                  <li>- Browsing history or behavior tracking</li>
+                  <li>- Cross-site profiling or advertising identifiers</li>
                   <li>- Device fingerprints or hardware information</li>
                   <li>- Location data</li>
                 </ul>
@@ -79,7 +78,8 @@ export default function PrivacyPolicyPage() {
                   Data Stored on Your Computer
                 </h2>
                 <p className="mb-4 text-text-muted">
-                  All Carvd Studio data is stored locally on your computer:
+                  Project files and design data are stored locally on your
+                  computer:
                 </p>
                 <ul className="grid gap-2 text-text-muted">
                   <li>
@@ -109,32 +109,25 @@ export default function PrivacyPolicyPage() {
                   License Verification
                 </h2>
                 <p className="mb-4 text-text-muted">
-                  The only time Carvd Studio connects to the internet is for
-                  license verification:
+                  Core desktop editing works offline. Internet can be used for
+                  optional analytics, license verification, and updates:
                 </p>
                 <ul className="grid gap-2 text-text-muted">
                   <li>
-                    <strong>Initial activation:</strong> When you first activate
-                    your license, we verify it with our licensing provider
-                    (Lemon Squeezy).
-                  </li>
-                  <li>
-                    <strong>Periodic re-validation:</strong> Approximately once
-                    every 7 days when connected to the internet, your license is
-                    re-validated. This helps us prevent piracy while minimizing
-                    disruption to you.
-                  </li>
-                  <li>
-                    <strong>Offline grace period:</strong> If you're offline,
-                    your license remains valid for 7 days since the last
-                    successful validation. After that, you'll need to connect to
-                    the internet once to re-validate.
+                    When you activate a license, Carvd verifies the key and
+                    registers the installation with its licensing service. A
+                    signed certificate lets the desktop app verify perpetual
+                    access offline.
                   </li>
                 </ul>
                 <p className="mt-4 text-text-muted">
-                  During license verification, we transmit only your license
-                  key. We do not transmit any information about your designs or
-                  how you use the software.
+                  Desktop anonymous analytics is explicit opt-in and manageable
+                  in App Settings → Data & License. Website pageviews,
+                  downloads, and checkout starts operate only when that
+                  deployment is configured. Desktop events include a coarse
+                  operating-system category and app version. Verified purchase
+                  conversion sends only product, currency, value cents, and test
+                  mode.
                 </p>
               </section>
 
@@ -144,15 +137,60 @@ export default function PrivacyPolicyPage() {
                   Purchase Information
                 </h2>
                 <p className="mb-4 text-text-muted">
-                  When you purchase Carvd Studio, your payment is processed by
-                  Lemon Squeezy, our payment processor. They collect standard
-                  purchase information (name, email, payment details) as
-                  necessary to complete your transaction.
+                  Stripe or Lemon Squeezy hosts checkout and collects the
+                  billing, contact and payment details needed to process your
+                  order. You can identify the provider on the checkout page.
+                  Your card details go directly to that provider.
+                </p>
+                <p className="mb-4 text-text-muted">
+                  Carvd receives your email address, order identifiers and
+                  payment status to issue your license, handle refunds and
+                  provide support. We keep encrypted recovery copies of your
+                  email address and license key. For Stripe purchases, our email
+                  delivery service receives your address and key to send your
+                  license or a replacement copy you request.
                 </p>
                 <p className="text-text-muted">
-                  We receive your email address and name from Lemon Squeezy to
-                  provide customer support and deliver your license key. We do
-                  not receive or store your payment card details.
+                  For Stripe checkout, this browser tab stores a random purchase
+                  identifier so that a retry can resume your checkout and show
+                  the payment status. When present, a first-party referral
+                  cookie lets Carvd associate your purchase with a referral.
+                </p>
+              </section>
+
+              <section>
+                <h2 className="mb-4 text-2xl font-bold">
+                  Accounts, referrals and support
+                </h2>
+                <p className="mb-4 text-text-muted">
+                  When you open an account, Carvd stores your name, account
+                  email, password verification data, session and authentication
+                  records. Sign-in and abuse protection can process network
+                  addresses and browser information. Better Auth runs on Carvd’s
+                  API. A first-party session cookie keeps you signed in. Our
+                  mail provider receives your address for verification, recovery
+                  or license delivery. Authorized support staff can recover a
+                  customer email or license key. Carvd records those actions and
+                  changes to licenses, device access and affiliate accounts.
+                </p>
+                <p className="mb-4 text-text-muted">
+                  An eligible referral can set an opaque first-party cookie for
+                  the agreement’s attribution window, normally 30 days. Carvd
+                  records daily click totals, purchase attribution and agreement
+                  acceptance. We compare account and order information to review
+                  self-referrals. Affiliates see redacted sales, commission
+                  adjustments and payout history. Carvd records the currency,
+                  amount, date, method and reference of external payouts. Bank
+                  details and tax forms stay outside the portal.
+                </p>
+                <p className="text-text-muted">
+                  The sign-in, administration, affiliate and checkout return
+                  pages exclude public website analytics. Referral capture also
+                  uses a page without public analytics. Support searches, key
+                  reveals, payment identifiers and affiliate ledger activity
+                  stay out of PostHog. Public analytics report the page path and
+                  omit URL query strings, fragments and referral addresses.
+                  Carvd uses its own database for operational reporting.
                 </p>
               </section>
 
@@ -166,22 +204,37 @@ export default function PrivacyPolicyPage() {
                 </p>
                 <ul className="grid gap-2 text-text-muted">
                   <li>
-                    <strong>Lemon Squeezy:</strong> Payment processing and
-                    license management.
+                    Stripe hosts Stripe Checkout and processes the payment.
+                    <a
+                      href="https://stripe.com/privacy"
+                      className="ml-2 text-accent"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Stripe privacy policy
+                    </a>
+                  </li>
+                  <li>
+                    Lemon Squeezy processes purchases made through its checkout
+                    and holds their original order and license records.
                     <a
                       href="https://www.lemonsqueezy.com/privacy"
                       className="ml-2 text-accent"
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      View their privacy policy →
+                      Lemon Squeezy privacy policy
                     </a>
+                  </li>
+                  <li>
+                    <strong>PostHog:</strong> Optional anonymous product
+                    analytics and verified conversion measurement.
                   </li>
                 </ul>
                 <p className="mt-4 text-text-muted">
-                  We do not use analytics services, advertising networks, or any
-                  other third-party tracking within the Carvd Studio
-                  application.
+                  You can change the desktop analytics choice at any time in App
+                  Settings → Data & License. When disabled, queued analytics and
+                  the anonymous installation identifier are deleted.
                 </p>
               </section>
 
@@ -189,13 +242,12 @@ export default function PrivacyPolicyPage() {
               <section>
                 <h2 className="mb-4 text-2xl font-bold">Your Rights</h2>
                 <p className="mb-4 text-text-muted">
-                  Since we don't collect your data, there's not much to manage.
-                  However, you have the right to:
+                  You can manage optional analytics and have the right to:
                 </p>
                 <ul className="grid gap-2 text-text-muted">
                   <li>
                     - Request information about any data we hold about you
-                    (purchase records)
+                    (including account, purchase or affiliate records)
                   </li>
                   <li>- Request deletion of your purchase records</li>
                   <li>- Deactivate your license from your devices</li>

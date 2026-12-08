@@ -1,5 +1,18 @@
+import './userData';
 import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
 import { join, normalize, isAbsolute, dirname } from 'path';
+import { setImmediate } from 'node:timers';
+import { isTestRuntime } from './runtimeMode';
+import { projectFilesFromArguments } from './projectFileArguments';
+
+// Enable CDP for automation when explicitly opted in via env. Off in normal dev,
+// so it doesn't keep a debugging port open by default. Set CARVD_REMOTE_DEBUG=1
+// before `npm run dev` to expose renderer CDP at port 9333 (used by tests/scripts/*.mjs).
+// Note: 9229 is reserved for the Node inspector electron-vite enables on the main
+// process, so we use a separate port for the renderer.
+if (process.env.CARVD_REMOTE_DEBUG === '1') {
+  app.commandLine.appendSwitch('remote-debugging-port', '9333');
+}
 import { existsSync } from 'fs';
 import { readFile, writeFile, unlink, access, readdir, mkdir, stat } from 'fs/promises';
 import { pathToFileURL } from 'url';
@@ -18,9 +31,6 @@ import {
   removeFavoriteProject,
   isFavoriteProject,
   setFavoriteProjects,
-  getNewProjectDefaults,
-  setNewProjectDefaults,
-  NewProjectDefaults,
   getHasCompletedWelcome,
   setHasCompletedWelcome,
   getUserTemplates,
@@ -60,9 +70,11 @@ import {
   activateLicenseKey,
   deactivateLicenseKey,
   getStoredLicenseKey,
-  getStoredLicenseData
+  getStoredLicenseData,
+  provisionDevelopmentLicense
 } from './license';
 import { initializeAutoUpdater, checkForUpdates, downloadUpdate, quitAndInstall, getUpdateInfo } from './updater';
+import { createUpdateRestart } from './updateRestart';
 import {
   getTrialStatus,
   acknowledgeTrialExpired,
@@ -71,6 +83,92 @@ import {
   simulateTrialDaysRemaining,
   simulateTrialExpired
 } from './trial';
+import {
+  captureAnalytics,
+  flushAnalytics,
+  getAnalyticsConsent,
+  initializeAnalytics,
+  setAnalyticsConsent,
+  shutdownAnalytics
+} from './analytics/analyticsService';
+import { registerAnalyticsIpcHandlers } from './analytics/analyticsIpc';
+import { registerAnalyticsLifecycle } from './analytics/analyticsLifecycle';
+import { createDesktopAnalyticsContext } from './analytics/posthogTransport';
+
+declare const __CARVD_LICENSE_FIXTURE__: boolean;
+
+const isTestMode = isTestRuntime();
+let reusableWindow: BrowserWindow | undefined;
+let pendingProfileOperations = 0;
+// Track a mutating IPC request from entry through its last asynchronous side effect.
+// Ordinary builds register the original handler directly.
+function handleProfileIO(channel: string, handler: Parameters<typeof ipcMain.handle>[1]): void {
+  if (!__CARVD_LICENSE_FIXTURE__) {
+    ipcMain.handle(channel, handler);
+    return;
+  }
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!reusableWindow) return handler(event, ...args);
+    pendingProfileOperations++;
+    try {
+      return await handler(event, ...args);
+    } finally {
+      pendingProfileOperations--;
+    }
+  });
+}
+
+const queuedTestSaveDialogPaths: string[] = [];
+const queuedTestOpenDialogPaths: string[][] = [];
+
+function getQueuedTestSaveDialogResult(): Electron.SaveDialogReturnValue | null {
+  if (!isTestMode || queuedTestSaveDialogPaths.length === 0) {
+    return null;
+  }
+
+  const filePath = queuedTestSaveDialogPaths.shift();
+  if (!filePath) {
+    return { canceled: true, filePath: '' };
+  }
+
+  return { canceled: false, filePath };
+}
+
+function getQueuedTestOpenDialogResult(): Electron.OpenDialogReturnValue | null {
+  if (!isTestMode || queuedTestOpenDialogPaths.length === 0) {
+    return null;
+  }
+
+  const filePaths = queuedTestOpenDialogPaths.shift() ?? [];
+  return {
+    canceled: filePaths.length === 0,
+    filePaths
+  };
+}
+
+async function showSaveDialog(
+  win: BrowserWindow,
+  options: Electron.SaveDialogOptions
+): Promise<Electron.SaveDialogReturnValue> {
+  const queuedResult = getQueuedTestSaveDialogResult();
+  if (queuedResult) {
+    return queuedResult;
+  }
+
+  return dialog.showSaveDialog(win, options);
+}
+
+async function showOpenDialog(
+  win: BrowserWindow,
+  options: Electron.OpenDialogOptions
+): Promise<Electron.OpenDialogReturnValue> {
+  const queuedResult = getQueuedTestOpenDialogResult();
+  if (queuedResult) {
+    return queuedResult;
+  }
+
+  return dialog.showOpenDialog(win, options);
+}
 
 // =============================================================================
 // GPU Acceleration — ensure hardware-accelerated rendering in production
@@ -92,7 +190,6 @@ process.on('uncaughtException', (error) => {
   // Show error dialog in production only (not dev or test mode).
   // dialog.showErrorBox() is synchronous and blocks the main thread,
   // which would hang E2E tests and prevent BrowserWindow creation.
-  const isTestMode = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
   if (process.env.NODE_ENV !== 'development' && !isTestMode) {
     dialog.showErrorBox(
       'Unexpected Error',
@@ -204,6 +301,20 @@ const windows: Set<BrowserWindow> = new Set();
 // Track windows that are allowed to close (after user confirmed or chose to discard)
 const windowsAllowedToClose: Set<BrowserWindow> = new Set();
 
+// Native file choosers must belong to the renderer window that requested them.
+// Keeping one chooser per WebContents also prevents repeated shortcuts from
+// creating a backlog of native dialogs while the first chooser is unresolved.
+const pendingSaveDialogs = new Map<number, Promise<Electron.SaveDialogReturnValue>>();
+
+// Electron cancels app.quit() when a close listener prevents the first close.
+// Keep the user's intent until every window approves, or any renderer cancels.
+let quitRequested = false;
+const updateRestart = createUpdateRestart({ requestQuit: () => app.quit(), install: quitAndInstall });
+app.on('before-quit', () => {
+  quitRequested = true;
+});
+app.on('will-quit', (event) => updateRestart.onWillQuit(event));
+
 // Splash window reference and timing
 let splashWindow: BrowserWindow | null = null;
 let splashStartTime: number = 0;
@@ -276,10 +387,10 @@ function createSplashWindow(): BrowserWindow {
 // File to open after window is ready (for file association)
 let pendingFileToOpen: string | null = null;
 
-function createWindow(fileToOpen?: string): BrowserWindow {
+function createWindow(fileToOpen?: string, reusable = false): BrowserWindow {
   const bounds = getWindowBounds();
   const isMac = process.platform === 'darwin';
-  const isTest = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+  const isTest = isTestMode;
   const appIconPath = resolveAppIconPath();
 
   // Offset new windows slightly from existing ones
@@ -312,6 +423,10 @@ function createWindow(fileToOpen?: string): BrowserWindow {
     icon: appIconPath ?? undefined,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      additionalArguments: [
+        ...(analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : []),
+        ...(__CARVD_LICENSE_FIXTURE__ && reusable ? ['--carvd-reusable-e2e'] : [])
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       // SECURITY NOTE: Sandbox is disabled because the preload script requires
@@ -327,6 +442,13 @@ function createWindow(fileToOpen?: string): BrowserWindow {
 
   windows.add(newWindow);
 
+  let didSendInitialOpenProject = false;
+  const sendInitialOpenProject = () => {
+    if (!fileToOpen || didSendInitialOpenProject) return;
+    didSendInitialOpenProject = true;
+    newWindow.webContents.send('open-project', fileToOpen);
+  };
+
   // Show window when ready to avoid flicker
   newWindow.on('ready-to-show', () => {
     const showMainWindow = () => {
@@ -338,9 +460,7 @@ function createWindow(fileToOpen?: string): BrowserWindow {
 
       newWindow.show();
       // If there's a file to open, send it to the renderer
-      if (fileToOpen) {
-        newWindow.webContents.send('open-project', fileToOpen);
-      }
+      sendInitialOpenProject();
     };
 
     // Ensure splash screen is shown for minimum duration
@@ -352,6 +472,32 @@ function createWindow(fileToOpen?: string): BrowserWindow {
     } else {
       showMainWindow();
     }
+  });
+
+  newWindow.webContents.once('did-finish-load', () => {
+    if (isTest) {
+      setTimeout(sendInitialOpenProject, 0);
+    }
+  });
+
+  let recoveringRenderer = false;
+  newWindow.webContents.on('render-process-gone', (_event, details) => {
+    log.error(`[Main] Renderer exited (${details.reason}, code ${details.exitCode}); reloading document window`);
+    if (details.reason === 'clean-exit' || recoveringRenderer || newWindow.isDestroyed()) return;
+    recoveringRenderer = true;
+    pendingSaveDialogs.delete(newWindow.webContents.id);
+    // A reload preserves the BrowserWindow and lets the renderer's existing
+    // auto-recovery flow offer the latest recoverable document state.
+    newWindow.webContents.reload();
+  });
+  newWindow.webContents.on('did-finish-load', () => {
+    recoveringRenderer = false;
+  });
+  newWindow.on('unresponsive', () => {
+    log.error('[Main] Document window became unresponsive');
+  });
+  newWindow.on('responsive', () => {
+    log.info('[Main] Document window became responsive again');
   });
 
   // Fallback: force-show after 5s if ready-to-show never fires.
@@ -372,9 +518,6 @@ function createWindow(fileToOpen?: string): BrowserWindow {
     const currentBounds = newWindow.getBounds();
     setWindowBounds(currentBounds);
 
-    // In test mode, always allow close (prevents teardown timeout)
-    if (isTest) return;
-
     // If this window is allowed to close, proceed
     if (windowsAllowedToClose.has(newWindow)) {
       windowsAllowedToClose.delete(newWindow);
@@ -389,6 +532,11 @@ function createWindow(fileToOpen?: string): BrowserWindow {
   newWindow.on('closed', () => {
     windows.delete(newWindow);
     windowsAllowedToClose.delete(newWindow);
+    if (quitRequested && windows.size === 0) {
+      setImmediate(() => {
+        if (quitRequested && windows.size === 0) app.quit();
+      });
+    }
   });
 
   // Open external links in default browser
@@ -432,12 +580,68 @@ ipcMain.handle('set-preference', (_event, key: string, value: unknown) => {
   store.set(key as keyof typeof store.store, value as never);
 });
 
-ipcMain.handle('show-save-dialog', async (_event, options) => {
-  return dialog.showSaveDialog(options);
+handleProfileIO('router-catalog:transact-libraries', async (_event, payload: unknown) => {
+  const { transactRouterCatalogLibraries } = await import('./routerCatalogTransaction');
+  return transactRouterCatalogLibraries(store as unknown as { store: Record<string, unknown> }, payload, (changes) => {
+    BrowserWindow.getAllWindows().forEach((win) => win.webContents.send('settings-changed', changes));
+  });
 });
 
-ipcMain.handle('show-open-dialog', async (_event, options) => {
-  return dialog.showOpenDialog(options);
+ipcMain.handle('router-catalog:verify-signature', async (_event, text: unknown) => {
+  if (typeof text !== 'string') return { status: 'invalid', reason: 'Catalog input is invalid.' };
+  const { verifyRouterCatalogSignature } = await import('./routerCatalogSignature');
+  return verifyRouterCatalogSignature(text, store.get('trustedRouterPublishers', []));
+});
+
+handleProfileIO('show-save-dialog', async (event, options) => {
+  const queuedResult = getQueuedTestSaveDialogResult();
+  if (queuedResult) {
+    return queuedResult;
+  }
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) {
+    throw new Error('Cannot show Save dialog without an active document window');
+  }
+  const existing = pendingSaveDialogs.get(event.sender.id);
+  if (existing) return existing;
+
+  const pending = showSaveDialog(win, options);
+  pendingSaveDialogs.set(event.sender.id, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pendingSaveDialogs.get(event.sender.id) === pending) {
+      pendingSaveDialogs.delete(event.sender.id);
+    }
+  }
+});
+
+handleProfileIO('show-open-dialog', async (event, options) => {
+  const queuedResult = getQueuedTestOpenDialogResult();
+  if (queuedResult) {
+    return queuedResult;
+  }
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) {
+    throw new Error('Cannot show Open dialog without an active document window');
+  }
+  return showOpenDialog(win, options);
+});
+
+ipcMain.handle('queue-test-save-dialog-path', (_event, filePath: string | null) => {
+  if (!isTestMode) {
+    return { success: false, error: 'Only available in test mode' };
+  }
+  queuedTestSaveDialogPaths.push(filePath ?? '');
+  return { success: true };
+});
+
+ipcMain.handle('queue-test-open-dialog-paths', (_event, filePaths: string[] | null) => {
+  if (!isTestMode) {
+    return { success: false, error: 'Only available in test mode' };
+  }
+  queuedTestOpenDialogPaths.push(filePaths ?? []);
+  return { success: true };
 });
 
 ipcMain.handle('read-file', async (_event, filePath: string) => {
@@ -447,6 +651,10 @@ ipcMain.handle('read-file', async (_event, filePath: string) => {
   return readFile(filePath, 'utf-8');
 });
 
+// Renderer save queues preserve each document's request order. Serialize the
+// physical boundary too, so independent windows cannot complete old writes
+// after newer writes to the same file (including differently spelled aliases).
+let pendingTextWrite = Promise.resolve();
 ipcMain.handle('write-file', async (_event, filePath: string, data: string) => {
   if (!isPathSafe(filePath)) {
     throw new Error('Invalid file path');
@@ -454,11 +662,13 @@ ipcMain.handle('write-file', async (_event, filePath: string, data: string) => {
   if (typeof data !== 'string') {
     throw new Error('Invalid data type');
   }
-  await writeFile(filePath, data, 'utf-8');
+  const write = pendingTextWrite.then(() => writeFile(filePath, data, 'utf-8'));
+  pendingTextWrite = write.catch(() => undefined);
+  await write;
 });
 
 // Write binary file (for PDFs, images, etc.)
-ipcMain.handle('write-binary-file', async (_event, filePath: string, data: number[]) => {
+handleProfileIO('write-binary-file', async (_event, filePath: string, data: number[]) => {
   if (!isPathSafe(filePath)) {
     throw new Error('Invalid file path');
   }
@@ -503,6 +713,10 @@ ipcMain.handle('get-platform', () => {
   return process.platform;
 });
 
+ipcMain.handle('is-test-mode', () => {
+  return isTestMode;
+});
+
 ipcMain.handle('open-licenses-file', async () => {
   // In production, the resources folder is in the app bundle
   // In development, it's relative to the project
@@ -526,13 +740,13 @@ ipcMain.handle('open-licenses-file', async () => {
 });
 
 // License management
-ipcMain.handle('verify-license', async (_event, licenseKey: string) => {
+handleProfileIO('verify-license', async (_event, licenseKey: string) => {
   const result = await verifyLicense(licenseKey);
   // License data is now cached automatically in license.ts
   return result;
 });
 
-ipcMain.handle('activate-license', async (_event, licenseKey: string) => {
+handleProfileIO('activate-license', async (_event, licenseKey: string) => {
   return await activateLicenseKey(licenseKey);
 });
 
@@ -544,7 +758,7 @@ ipcMain.handle('get-license-key', () => {
   return getStoredLicenseKey();
 });
 
-ipcMain.handle('check-license-valid', async () => {
+handleProfileIO('check-license-valid', async () => {
   const licenseKey = getStoredLicenseKey();
   if (!licenseKey) {
     return { valid: false };
@@ -552,7 +766,7 @@ ipcMain.handle('check-license-valid', async () => {
   return await verifyLicense(licenseKey);
 });
 
-ipcMain.handle('deactivate-license', async () => {
+handleProfileIO('deactivate-license', async () => {
   return await deactivateLicenseKey();
 });
 
@@ -641,12 +855,12 @@ ipcMain.handle('set-custom-colors', (_event, colors: string[]) => {
 });
 
 // App state export/import
-ipcMain.handle('export-app-state', async (event) => {
+handleProfileIO('export-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
-    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath } = await showSaveDialog(win, {
       title: 'Export App State',
       defaultPath: `carvd-backup-${new Date().toISOString().split('T')[0]}.carvd-backup`,
       filters: [{ name: 'Carvd Backup', extensions: ['carvd-backup'] }]
@@ -666,12 +880,12 @@ ipcMain.handle('export-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('preview-import-app-state', async (event) => {
+handleProfileIO('preview-import-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await showOpenDialog(win, {
       title: 'Import App State',
       filters: [{ name: 'Carvd Backup', extensions: ['carvd-backup'] }],
       properties: ['openFile']
@@ -706,7 +920,7 @@ ipcMain.handle('preview-import-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
+handleProfileIO('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
   if (!isPathSafe(filePath)) {
     return { success: false, error: 'Invalid file path' };
   }
@@ -734,7 +948,7 @@ ipcMain.handle('import-app-state', async (_event, filePath: string, options: Imp
 });
 
 // Individual item export/import
-ipcMain.handle('export-template', async (event, templateId: string) => {
+handleProfileIO('export-template', async (event, templateId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -744,7 +958,7 @@ ipcMain.handle('export-template', async (event, templateId: string) => {
       return { success: false, error: 'Template not found' };
     }
 
-    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath } = await showSaveDialog(win, {
       title: 'Export Template',
       defaultPath: `${exportData.data.name.replace(/[^a-zA-Z0-9-_ ]/g, '')}.carvd-template`,
       filters: [{ name: 'Carvd Template', extensions: ['carvd-template'] }]
@@ -762,7 +976,7 @@ ipcMain.handle('export-template', async (event, templateId: string) => {
   }
 });
 
-ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
+handleProfileIO('export-assembly', async (event, assemblyId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -772,7 +986,7 @@ ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
       return { success: false, error: 'Assembly not found' };
     }
 
-    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath } = await showSaveDialog(win, {
       title: 'Export Assembly',
       defaultPath: `${exportData.data.name.replace(/[^a-zA-Z0-9-_ ]/g, '')}.carvd-assembly`,
       filters: [{ name: 'Carvd Assembly', extensions: ['carvd-assembly'] }]
@@ -790,7 +1004,7 @@ ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
   }
 });
 
-ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
+handleProfileIO('export-stocks', async (event, stockIds: string[]) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -801,7 +1015,7 @@ ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
     }
 
     const defaultName = stockIds.length === 1 ? exportData.data[0].name : `stocks-${stockIds.length}`;
-    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath } = await showSaveDialog(win, {
       title: 'Export Stocks',
       defaultPath: `${defaultName.replace(/[^a-zA-Z0-9-_ ]/g, '')}.carvd-stocks`,
       filters: [{ name: 'Carvd Stocks', extensions: ['carvd-stocks'] }]
@@ -819,12 +1033,12 @@ ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
   }
 });
 
-ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await showOpenDialog(win, {
       title: 'Import Template',
       filters: [{ name: 'Carvd Template', extensions: ['carvd-template'] }],
       properties: ['openFile']
@@ -857,12 +1071,12 @@ ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
+handleProfileIO('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await showOpenDialog(win, {
       title: 'Import Assembly',
       filters: [{ name: 'Carvd Assembly', extensions: ['carvd-assembly'] }],
       properties: ['openFile']
@@ -896,12 +1110,12 @@ ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await showOpenDialog(win, {
       title: 'Import Stocks',
       filters: [{ name: 'Carvd Stocks', extensions: ['carvd-stocks'] }],
       properties: ['openFile']
@@ -1035,16 +1249,6 @@ ipcMain.handle('reorder-favorite-projects', (_event, filePaths: string[]) => {
   return { success: true };
 });
 
-// New project defaults (for "remember these choices" feature)
-ipcMain.handle('get-new-project-defaults', () => {
-  return getNewProjectDefaults();
-});
-
-ipcMain.handle('set-new-project-defaults', (_event, defaults: Partial<NewProjectDefaults>) => {
-  setNewProjectDefaults(defaults);
-  return { success: true };
-});
-
 // Window title
 ipcMain.handle('set-window-title', (event, title: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -1056,7 +1260,7 @@ ipcMain.handle('set-window-title', (event, title: string) => {
 // Update title bar overlay colors (Windows/Linux only)
 ipcMain.handle('set-title-bar-overlay', (event, options: { color: string; symbolColor: string }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  if (win && process.platform !== 'darwin') {
+  if (win && process.platform !== 'darwin' && !isTestMode) {
     win.setTitleBarOverlay({
       color: options.color,
       symbolColor: options.symbolColor,
@@ -1075,13 +1279,25 @@ ipcMain.handle('confirm-close', (event) => {
 });
 
 // Window close cancellation - called by renderer to cancel close
-ipcMain.handle('cancel-close', () => {
-  // Nothing to do - just don't close the window
-  // The close was already prevented by event.preventDefault()
+ipcMain.handle('cancel-close', (_event, reason?: 'save-failed') => {
+  // The save-error dialog remains open and can retry Save. Keep its quit/update
+  // intent until the user explicitly cancels; never start installation here.
+  if (reason === 'save-failed') return;
+  if (reason !== undefined) throw new Error('Invalid close cancellation reason');
+  quitRequested = false;
+  updateRestart.cancel();
+});
+
+// Called only after the renderer's unsaved-change guard approves the action.
+// Reload directly: dispatching another menu command would recurse into the guard.
+ipcMain.handle('reload-window', (event, ignoreCache: boolean) => {
+  if (typeof ignoreCache !== 'boolean') throw new Error('Invalid reload mode');
+  if (ignoreCache) event.sender.reloadIgnoringCache();
+  else event.sender.reload();
 });
 
 // Print to PDF - uses Electron's native PDF generation
-ipcMain.handle('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
+handleProfileIO('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1117,7 +1333,7 @@ ipcMain.handle('get-recovery-dir', () => {
   return getAutoRecoveryDir();
 });
 
-ipcMain.handle('save-recovery-file', async (_event, fileName: string, data: string) => {
+handleProfileIO('save-recovery-file', async (_event, fileName: string, data: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1142,7 +1358,7 @@ ipcMain.handle('read-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
+handleProfileIO('delete-recovery-file', async (_event, fileName: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1155,7 +1371,7 @@ ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('list-recovery-files', async () => {
+handleProfileIO('list-recovery-files', async () => {
   try {
     await ensureRecoveryDir();
     const files = await readdir(getAutoRecoveryDir());
@@ -1183,11 +1399,40 @@ ipcMain.handle('download-update', async () => {
 });
 
 ipcMain.handle('quit-and-install', () => {
-  quitAndInstall();
+  updateRestart.request();
 });
 
 ipcMain.handle('get-update-info', () => {
   return getUpdateInfo();
+});
+
+registerAnalyticsIpcHandlers(ipcMain, {
+  capture: captureAnalytics,
+  getConsent: getAnalyticsConsent,
+  setConsent: setAnalyticsConsent
+});
+
+const analyticsTestControlsEnabled =
+  import.meta.env.MAIN_VITE_ANALYTICS_E2E === '1' &&
+  process.argv.includes('--test-mode') &&
+  process.argv.includes('--analytics-e2e-control') &&
+  !app.isPackaged;
+const analyticsTestControlsReady = analyticsTestControlsEnabled
+  ? import('./analytics/analyticsTestControl').then((controls) => {
+      controls.registerAnalyticsTestControl(ipcMain, true, flushAnalytics);
+      return controls.analyticsTestTransport;
+    })
+  : Promise.resolve(null);
+
+registerAnalyticsLifecycle(app, {
+  initialize: async () => {
+    const transport = await analyticsTestControlsReady;
+    initializeAnalytics(
+      transport ? { transport } : { context: createDesktopAnalyticsContext(process.platform, app.getVersion()) }
+    );
+  },
+  capture: captureAnalytics,
+  shutdown: shutdownAnalytics
 });
 
 // Watch for settings changes from other instances (cross-process sync)
@@ -1199,6 +1444,8 @@ const syncedSettingsKeys = [
   'defaultUnits',
   'defaultGridSize',
   'stockLibrary',
+  'routerProfileLibrary',
+  'routerToolLibrary',
   'assemblyLibrary'
 ];
 
@@ -1222,8 +1469,11 @@ store.onDidAnyChange((newValue, oldValue) => {
   }
 });
 
-app.whenReady().then(() => {
-  const isTest = process.env.NODE_ENV === 'test' || process.argv.includes('--test-mode');
+app.whenReady().then(async () => {
+  // In E2E builds, register test-only IPC before exposing the renderer bridge.
+  await analyticsTestControlsReady;
+  const isTest = isTestMode;
+  await provisionDevelopmentLicense();
   if (isTest) {
     log.info('[Main] Test mode detected — skipping splash screen and auto-updater');
   }
@@ -1238,7 +1488,8 @@ app.whenReady().then(() => {
     const appIconPath = resolveAppIconPath();
     if (appIconPath) {
       try {
-        app.dock.setIcon(appIconPath);
+        // `dock` is only present on macOS, which this branch already checks.
+        app.dock?.setIcon(appIconPath);
       } catch (error) {
         log.warn('[Main] Failed to set dock icon:', error);
       }
@@ -1254,13 +1505,37 @@ app.whenReady().then(() => {
   // Create application menu
   createApplicationMenu();
 
-  // If a file was double-clicked before app was ready, open it
-  // Otherwise create a normal window
-  if (pendingFileToOpen) {
-    createWindow(pendingFileToOpen);
-    pendingFileToOpen = null;
+  // macOS sends open-file; Windows/Linux launchers pass project paths in argv.
+  const launchFiles = pendingFileToOpen
+    ? [pendingFileToOpen]
+    : projectFilesFromArguments(process.argv.slice(app.isPackaged ? 1 : 2));
+  pendingFileToOpen = null;
+  if (launchFiles.length > 0) {
+    for (const filePath of launchFiles) {
+      addRecentProject(filePath);
+      createWindow(filePath);
+    }
   } else {
-    createWindow();
+    const reusable =
+      __CARVD_LICENSE_FIXTURE__ &&
+      !!process.env.CARVD_E2E_PROFILE_TOKEN &&
+      (await import('./reusableTestReset')).installReusableTestReset({
+        workerWindow: () => reusableWindow,
+        resetDocument: join(__dirname, 'splash.html'),
+        settle: async () => {
+          await pendingTextWrite;
+          if (pendingProfileOperations || pendingSaveDialogs.size || quitRequested || windowsAllowedToClose.size) {
+            throw new Error('Unresolved native operation during worker reset');
+          }
+        },
+        clearDialogQueues: () => {
+          queuedTestSaveDialogPaths.length = 0;
+          queuedTestOpenDialogPaths.length = 0;
+          return queuedTestSaveDialogPaths.length + queuedTestOpenDialogPaths.length;
+        }
+      });
+    const firstWindow = createWindow(undefined, reusable);
+    if (reusable) reusableWindow = firstWindow;
   }
 
   // Initialize auto-updater (skip in development and test)

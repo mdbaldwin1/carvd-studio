@@ -1,9 +1,11 @@
+import { createTestPart } from '../../../../tests/helpers/factories';
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { useProjectStore } from '../store/projectStore';
 import { useAssemblyEditingStore } from '../store/assemblyEditingStore';
 import { useSelectionStore } from '../store/selectionStore';
 import { useUIStore } from '../store/uiStore';
+import { useCameraStore } from '../store/cameraStore';
 
 // Mock file operations
 vi.mock('../utils/fileOperations', () => ({
@@ -75,7 +77,7 @@ beforeEach(() => {
     assemblies: []
   });
   useAssemblyEditingStore.setState({ isEditingAssembly: false });
-  useSelectionStore.setState({ selectedPartIds: [] });
+  useSelectionStore.setState({ selectedPartIds: [], selectedGroupIds: [] });
   useUIStore.setState({ toast: null });
 });
 
@@ -86,8 +88,7 @@ beforeEach(() => {
 describe('useMenuCommands', () => {
   describe('edit commands', () => {
     it('handles undo command', async () => {
-      const undo = vi.fn();
-      useProjectStore.setState({ undo });
+      const undo = vi.spyOn(useProjectStore.temporal.getState(), 'undo').mockImplementation(() => {});
 
       renderHook(() => useMenuCommands());
       await menuCommandHandler('undo');
@@ -96,8 +97,7 @@ describe('useMenuCommands', () => {
     });
 
     it('handles redo command', async () => {
-      const redo = vi.fn();
-      useProjectStore.setState({ redo });
+      const redo = vi.spyOn(useProjectStore.temporal.getState(), 'redo').mockImplementation(() => {});
 
       renderHook(() => useMenuCommands());
       await menuCommandHandler('redo');
@@ -127,30 +127,82 @@ describe('useMenuCommands', () => {
       expect(requestDeleteParts).not.toHaveBeenCalled();
     });
 
+    it('selects focused position text without selecting project parts', async () => {
+      const input = document.createElement('input');
+      input.value = '3/8';
+      document.body.append(input);
+      input.focus();
+      const selectParts = vi.fn();
+      useSelectionStore.setState({ selectParts });
+      renderHook(() => useMenuCommands());
+      await menuCommandHandler('select-all');
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(3);
+      expect(selectParts).not.toHaveBeenCalled();
+      input.remove();
+    });
+
     it('handles select-all command', async () => {
-      const selectAllParts = vi.fn();
-      useProjectStore.setState({ selectAllParts });
+      const selectParts = vi.fn();
+      useProjectStore.setState({
+        parts: [createTestPart({ id: 'p1', name: 'Part 1' }), createTestPart({ id: 'p2', name: 'Part 2' })]
+      });
+      useSelectionStore.setState({ selectParts });
 
       renderHook(() => useMenuCommands());
       await menuCommandHandler('select-all');
 
-      expect(selectAllParts).toHaveBeenCalled();
+      expect(selectParts).toHaveBeenCalledWith(['p1', 'p2']);
     });
   });
 
   describe('view commands', () => {
     it('handles reset-camera command', async () => {
-      const resetCamera = vi.fn();
-      useProjectStore.setState({ resetCamera });
+      const requestCenterCameraAtOrigin = vi.fn();
+      useCameraStore.setState({ requestCenterCameraAtOrigin });
 
       renderHook(() => useMenuCommands());
       await menuCommandHandler('reset-camera');
 
-      expect(resetCamera).toHaveBeenCalled();
+      expect(requestCenterCameraAtOrigin).toHaveBeenCalled();
     });
   });
 
   describe('file commands', () => {
+    it.each([
+      'new-project',
+      'new-from-template',
+      'open-project',
+      'open-recent',
+      'save-project',
+      'save-project-as',
+      'close-project',
+      'request-reload'
+    ])('M3 blocks native %s while a close-save is pending', async (command) => {
+      const onAction = vi.fn().mockResolvedValue(undefined);
+      renderHook(() =>
+        useMenuCommands({
+          isFileActionBusy: () => true,
+          onNewProject: onAction,
+          onOpenProject: onAction,
+          onOpenRecentProject: onAction,
+          onOpenTemplateBrowser: onAction,
+          onCloseProject: onAction,
+          onReload: onAction
+        })
+      );
+      await menuCommandHandler(command, '/tmp/recent.carvd');
+      expect.soft(onAction).not.toHaveBeenCalled();
+      expect.soft(saveProject).not.toHaveBeenCalled();
+      expect(saveProjectAs).not.toHaveBeenCalled();
+    });
+    it('L2 native Save As delegates to the same guarded active-cut file route', async () => {
+      const onSavePartCutsAs = vi.fn().mockResolvedValue(undefined);
+      renderHook(() => useMenuCommands({ isEditingPartCuts: true, onSavePartCutsAs }));
+      await menuCommandHandler('save-project-as');
+      expect(onSavePartCutsAs).toHaveBeenCalledOnce();
+      expect(saveProjectAs).not.toHaveBeenCalled();
+    });
     it('handles new-project with provided handler', async () => {
       const onNewProject = vi.fn().mockResolvedValue(undefined);
       renderHook(() => useMenuCommands({ onNewProject }));
@@ -168,6 +220,34 @@ describe('useMenuCommands', () => {
 
       expect(saveProject).toHaveBeenCalled();
       expect(showToast).toHaveBeenCalledWith('Project saved', 'success');
+    });
+
+    it('ignores a repeated native-menu save while the first save is unresolved', async () => {
+      let finishSave!: (value: { success: boolean; canceled?: boolean }) => void;
+      (saveProject as ReturnType<typeof vi.fn>).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishSave = resolve;
+          })
+      );
+      renderHook(() => useMenuCommands());
+
+      const first = menuCommandHandler('save-project');
+      await menuCommandHandler('save-project');
+      expect(saveProject).toHaveBeenCalledTimes(1);
+
+      finishSave({ success: false, canceled: true });
+      await first;
+    });
+
+    it('routes save-project to part cuts save when active', async () => {
+      const onSavePartCuts = vi.fn();
+
+      renderHook(() => useMenuCommands({ isEditingPartCuts: true, onSavePartCuts }));
+      await menuCommandHandler('save-project');
+
+      expect(onSavePartCuts).toHaveBeenCalled();
+      expect(saveProject).not.toHaveBeenCalled();
     });
 
     it('handles save-project error', async () => {
@@ -195,12 +275,35 @@ describe('useMenuCommands', () => {
       expect(showToast).toHaveBeenCalledWith('Project saved', 'success');
     });
 
+    it('blocks save-project-as while editing part cuts', async () => {
+      const showToast = vi.fn();
+      useUIStore.setState({ showToast });
+
+      renderHook(() => useMenuCommands({ isEditingPartCuts: true }));
+      await menuCommandHandler('save-project-as');
+
+      expect(showToast).toHaveBeenCalledWith('Use "Save" to commit part cuts before saving the project', 'info');
+      expect(saveProjectAs).not.toHaveBeenCalled();
+    });
+
     it('handles open-project with provided handler', async () => {
       const onOpenProject = vi.fn().mockResolvedValue(undefined);
       renderHook(() => useMenuCommands({ onOpenProject }));
       await menuCommandHandler('open-project');
 
       expect(onOpenProject).toHaveBeenCalled();
+    });
+
+    it('blocks open-project while editing part cuts', async () => {
+      const showToast = vi.fn();
+      useUIStore.setState({ showToast });
+      const onOpenProject = vi.fn();
+
+      renderHook(() => useMenuCommands({ isEditingPartCuts: true, onOpenProject }));
+      await menuCommandHandler('open-project');
+
+      expect(onOpenProject).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith('Save or discard part cuts before changing projects.', 'warning');
     });
 
     it('handles open-project without handler', async () => {

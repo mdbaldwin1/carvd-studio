@@ -18,6 +18,12 @@ export default function Footer() {
         <nav aria-label="Footer navigation" className="mb-6">
           <div className="mb-4 flex flex-wrap justify-center gap-8 max-sm:gap-4">
             <a
+              href="/sign-in"
+              className="inline-flex min-h-11 items-center rounded-md px-2 py-1 font-medium text-text transition-colors hover:text-highlight"
+            >
+              Sign in
+            </a>
+            <a
               href="/features"
               className="inline-flex min-h-11 items-center rounded-md px-2 py-1 font-medium text-text transition-colors hover:text-highlight"
             >
@@ -34,6 +40,12 @@ export default function Footer() {
               className="inline-flex min-h-11 items-center rounded-md px-2 py-1 font-medium text-text transition-colors hover:text-highlight"
             >
               Documentation
+            </a>
+            <a
+              href="/learn"
+              className="inline-flex min-h-11 items-center rounded-md px-2 py-1 font-medium text-text transition-colors hover:text-highlight"
+            >
+              Free plans & tutorials
             </a>
             <a
               href="/support"

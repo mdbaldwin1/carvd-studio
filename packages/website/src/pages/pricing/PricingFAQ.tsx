@@ -9,7 +9,7 @@ export const pricingFAQs = [
   {
     question: "Is this really a one-time payment?",
     answer:
-      "Yes. $59.99 once, and you own Carvd Studio forever. No monthly fees, no annual renewals, no surprise charges.",
+      "Yes. $99.99 once, and you own Carvd Studio forever. No monthly fees, no annual renewals, no surprise charges.",
   },
   {
     question: "Do I get future updates?",
@@ -28,7 +28,8 @@ export const pricingFAQs = [
   },
   {
     question: "Will it work offline?",
-    answer: "Yes. Carvd Studio works 100% offline. No internet required, ever.",
+    answer:
+      "Yes. Core project editing works offline. Internet is used for license activation and updates, and optional analytics only with your consent.",
   },
 ];
 
@@ -47,7 +48,7 @@ export default function PricingFAQ() {
             Is this really a one-time payment?
           </AccordionTrigger>
           <AccordionContent className="text-text-muted">
-            Yes. $59.99 once, and you own Carvd Studio forever. No monthly fees,
+            Yes. $99.99 once, and you own Carvd Studio forever. No monthly fees,
             no annual renewals, no surprise charges. We hate subscriptions as
             much as you do.
           </AccordionContent>
@@ -103,9 +104,10 @@ export default function PricingFAQ() {
             Will it work offline?
           </AccordionTrigger>
           <AccordionContent className="text-text-muted">
-            Yes. Carvd Studio works 100% offline. Take your laptop to job sites,
-            work in your shop without WiFi, design anywhere. No internet
-            required, ever.
+            Yes. Core project editing works offline, so you can design at job
+            sites or in your shop without WiFi. Internet is used for license
+            activation and updates, and optional analytics only with your
+            consent.
           </AccordionContent>
         </AccordionItem>
 

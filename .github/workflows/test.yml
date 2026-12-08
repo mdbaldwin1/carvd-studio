@@ -1,16 +1,158 @@
 name: Test
 
 on:
-  push:
-    branches: [main, develop]
   pull_request:
     branches: [main, develop]
-  workflow_dispatch: # Allows manual triggering
+  workflow_call:
+    inputs:
+      profile:
+        description: Validation profile (pr or release)
+        type: string
+        required: true
+      desktop_shards:
+        description: Number of Linux desktop E2E shards for PR validation
+        type: number
+        default: 6
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Validation profile
+        type: choice
+        options: [pr, release]
+        default: release
+      desktop_shards:
+        description: Number of Linux desktop E2E shards for PR validation
+        type: number
+        default: 6
+
+concurrency:
+  group: ${{ github.workflow }}-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Classify Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      workflow_revision: ${{ steps.matrix.outputs.workflow_revision }}
+      shard_indices: ${{ steps.matrix.outputs.indices }}
+      profile: ${{ steps.classify.outputs.profile }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+      api: ${{ steps.classify.outputs.api }}
+      website: ${{ steps.classify.outputs.website }}
+      shared: ${{ steps.classify.outputs.shared }}
+      all: ${{ steps.classify.outputs.all }}
+    steps:
+      - name: Checkout code with full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - name: Verify CI scripts
+        run: node --test .github/scripts/*.test.mjs
+      - name: Generate Linux shard indices
+        id: matrix
+        env:
+          DESKTOP_SHARDS: ${{ inputs.desktop_shards }}
+        run: |
+          indices="$(node .github/scripts/assert-required-jobs.mjs --shard-indices)"
+          echo "workflow_revision=$(git rev-parse HEAD:.github/workflows/test.yml)" >> "$GITHUB_OUTPUT"
+          echo "indices=$indices" >> "$GITHUB_OUTPUT"
+      - name: Classify affected surfaces
+        id: classify
+        shell: bash
+        env:
+          PROFILE: ${{ inputs.profile || (github.event_name == 'pull_request' && 'pr' || 'release') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$PROFILE" in
+            pr|release) echo "profile=$PROFILE" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Invalid validation profile"; exit 1 ;;
+          esac
+
+          if [[ "$PROFILE" == release ]]; then
+            # Release always qualifies every surface, irrespective of changed paths.
+            node .github/scripts/classify-changes.mjs --missing-base < /dev/null
+          elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+               merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
+               [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] &&
+               git diff --name-only --no-renames -z "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/changed-paths"; then
+            # NUL-delimited paths prevent newline/rename ambiguity.
+            node .github/scripts/classify-changes.mjs --nul < "$RUNNER_TEMP/changed-paths"
+          else
+            echo "::warning::No unambiguous PR merge base/diff; selecting all surfaces"
+            node .github/scripts/classify-changes.mjs --missing-base < /dev/null
+          fi
+
+  api-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.api == 'true'
+    name: API Lint, Types & PostgreSQL Tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: carvd_fixture
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: carvd_api_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U carvd_fixture -d carvd_api_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://carvd_fixture:synthetic-ci-only@127.0.0.1:5432/carvd_api_test?sslmode=disable
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: carvd_fixture
+      PGPASSWORD: synthetic-ci-only
+      PGDATABASE: carvd_api_test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install PostgreSQL client
+        run: |
+          if ! command -v psql >/dev/null; then
+            timeout 90 bash -c 'sudo apt-get update && sudo apt-get install -y postgresql-client'
+          fi
+          command -v psql
+      - name: Apply committed migrations to disposable database
+        run: |
+          for migration in packages/api/drizzle/*.sql; do
+            psql -X --no-psqlrc -v ON_ERROR_STOP=1 -f "$migration"
+          done
+      - name: Lint API
+        run: npm run lint --workspace=@carvd/api
+      - name: Check API types
+        run: npm run typecheck --workspace=@carvd/api
+      - name: Build API
+        run: npm run build --workspace=@carvd/api
+      - name: Run full API suite with PostgreSQL
+        run: npm test --workspace=@carvd/api
+      - name: Run API integration suite
+        run: npm run test:integration --workspace=@carvd/api
+      - name: Run API HTTP end-to-end suite
+        run: npm run test:e2e --workspace=@carvd/api
+
   unit-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
     name: Unit & Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -19,35 +161,101 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version-file: ".nvmrc"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
-
+      - name: Verify weighted desktop shard discovery
+        run: node --test packages/desktop/scripts/desktop-shard.node-test.cjs
       - name: Run unit tests
         run: npm run test:unit --workspace=@carvd/desktop
         env:
-          NODE_ENV: 'test'
+          NODE_ENV: "test"
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           files: ./packages/desktop/coverage/lcov.info
           flags: unittests
           fail_ci_if_error: false
 
-  e2e-tests:
-    name: E2E Tests
+  desktop-pr-e2e:
+    needs: changes
+    if: needs.changes.outputs.profile == 'pr' && needs.changes.outputs.desktop == 'true'
+    name: Linux E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shard_indices) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Electron and licensing fixture tools
+        run: |
+          if ! timeout 90 npx --no-install playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
+          if ! command -v pg_config >/dev/null || [[ ! -x "$(pg_config --bindir)/initdb" ]]; then
+            sudo apt-get install -y postgresql
+          fi
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: Run Linux desktop shard
+        env:
+          CI: true
+          NODE_ENV: test
+          SHARD: ${{ matrix.shard }}
+          COUNT: ${{ strategy.job-total }}
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/shard-${{ matrix.shard }}/electron-launches/desktop-metrics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.log
+          PLAYWRIGHT_BLOB_OUTPUT_NAME: report-${{ matrix.shard }}.zip
+          PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/shard-${{ matrix.shard }}
+        run: >-
+          xvfb-run --auto-servernum npm run test:e2e:shard --workspace=@carvd/desktop --
+          --weighted-shard="$SHARD/$COUNT" --output="test-results/shard-$SHARD"
+      - name: Upload raw shard report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-blob-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/blob-report/shard-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Electron launch measurements
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-metrics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/shard-${{ matrix.shard }}/electron-launches/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload shard failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-diagnostics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/shard-${{ matrix.shard }}/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  desktop-release-e2e:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release'
+    # Keep the protected check names stable while pinning the Linux runner.
+    name: E2E Tests (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
 
     steps:
       - name: Checkout code
@@ -56,51 +264,64 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version-file: ".nvmrc"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Install lightningcss native binary
-        run: npm install lightningcss --no-save
+      - name: Check isolated licensing test trust
+        run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Install Playwright system deps
+      - name: Verify hosted licensing fixture tools (Linux)
         if: runner.os == 'Linux'
         run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            echo "Installing Playwright system deps (attempt ${attempt}/3)"
-            if timeout 300 npx playwright install-deps; then
-              echo "Playwright system dependencies installed"
-              exit 0
-            fi
-            echo "::warning::Playwright system dependency install attempt ${attempt} timed out or failed"
-            sleep 15
-          done
-          echo "::warning::Proceeding without explicit install-deps after retries; tests will validate runtime readiness"
-        working-directory: packages/desktop
+          command -v pg_config
+          test -x "$(pg_config --bindir)/initdb"
+          command -v openssl
+          pg_config --bindir >> "$GITHUB_PATH"
 
-      - name: Setup test license key
-        run: echo "${{ secrets.LICENSE_PRIVATE_KEY }}" > license-private-key.pem
-        working-directory: packages/desktop
+      - name: Install local licensing fixture tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@17 openssl@3
+          brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+          brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
 
-      - name: Build desktop app
-        run: npm run build:desktop
+      - name: Locate local licensing fixture tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $postgres = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $postgres) { throw 'Hosted runner PostgreSQL installation missing' }
+          Join-Path $postgres.FullName 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\Git\usr\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Run E2E tests (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npm run test:e2e --workspace=@carvd/desktop
         env:
           CI: true
-          NODE_ENV: 'test'
+          NODE_ENV: "test"
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/electron-launches/desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}.log
 
       - name: Run E2E tests (macOS/Windows)
         if: runner.os != 'Linux'
         run: npm run test:e2e --workspace=@carvd/desktop
         env:
           CI: true
-          NODE_ENV: 'test'
+          NODE_ENV: "test"
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/electron-launches/desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}.log
+
+      - name: Upload Electron launch measurements
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/electron-launches/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload test results
         if: always()
@@ -110,9 +331,11 @@ jobs:
           path: packages/desktop/playwright-report/
           retention-days: 7
 
-  lint:
-    name: Lint & Type Check
-    runs-on: ubuntu-latest
+  linux-package:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
+    name: Linux Package Smoke Test
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -121,30 +344,81 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build desktop app
+        run: npm run build --workspace=@carvd/desktop
+
+      # Package the dependencies installed by npm ci; do not resolve a second, unlocked tree.
+      - name: Package and verify Linux artifacts
+        working-directory: packages/desktop
+        run: |
+          npx --no-install electron-builder --linux AppImage deb --x64 --publish never
+
+          VERSION=$(node -p "require('./package.json').version")
+          APPIMAGE="dist/Carvd.Studio-${VERSION}-x86_64.AppImage"
+          DEB="dist/Carvd.Studio-${VERSION}-amd64.deb"
+
+          test -x "$APPIMAGE"
+          test "$(stat -c%s "$APPIMAGE")" -gt 1000000
+          file "$APPIMAGE" | grep -q "ELF 64-bit.*x86-64"
+
+          test "$(stat -c%s "$DEB")" -gt 1000000
+          dpkg-deb --info "$DEB" > /dev/null
+          grep -q "$(basename "$APPIMAGE")" dist/latest-linux.yml
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.website == 'true'
+    name: Lint & Type Check
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
 
       - name: Run ESLint (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run lint --workspace=@carvd/desktop
 
       - name: Run TypeScript type check (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run typecheck --workspace=@carvd/desktop
 
       - name: Check formatting (desktop)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
         run: npm run format:check --workspace=@carvd/desktop
 
+      - name: Run ESLint (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
+        run: npm run lint --workspace=@carvd/website
+
       - name: Run TypeScript type check (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
         run: npm run typecheck --workspace=@carvd/website
 
       - name: Check formatting (website)
+        if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
         run: npm run format:check --workspace=@carvd/website
 
   website-tests:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
     name: Website Unit Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -153,8 +427,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version-file: ".nvmrc"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
@@ -162,18 +436,20 @@ jobs:
       - name: Run website unit tests
         run: npm run test:run --workspace=@carvd/website
         env:
-          NODE_ENV: 'test'
+          NODE_ENV: "test"
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           files: ./packages/website/coverage/lcov.info
           flags: website
           fail_ci_if_error: false
 
   website-e2e:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
     name: Website E2E Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -182,14 +458,18 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version-file: ".nvmrc"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        run: |
+          if ! timeout 90 npx playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
+          npx playwright install chromium
         working-directory: packages/website
 
       - name: Build website
@@ -207,3 +487,110 @@ jobs:
           name: website-playwright-report
           path: packages/website/playwright-report/
           retention-days: 7
+
+  website-commerce-privacy:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.website == 'true'
+    name: Website Commerce & Privacy Boundary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - run: npm ci
+      - name: Install Chromium
+        working-directory: packages/website
+        run: |
+          if ! timeout 90 npx playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
+          npx playwright install chromium
+      - name: Verify the built website on mobile Chromium
+        # Playwright builds with synthetic analytics, checkout and auth fixtures, then serves Vite preview.
+        run: >-
+          npm run test:e2e --workspace=@carvd/website --
+          analytics.spec.ts protected-shell.spec.ts support-console.spec.ts checkout.spec.ts affiliate-portals.spec.ts
+          --project="Mobile Chrome"
+        env:
+          CI: true
+
+  pr-gate:
+    name: PR Gate
+    permissions:
+      contents: read
+      actions: read
+    needs:
+      - changes
+      - api-tests
+      - unit-tests
+      - desktop-pr-e2e
+      - desktop-release-e2e
+      - linux-package
+      - lint
+      - website-tests
+      - website-e2e
+      - website-commerce-privacy
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - name: Assert required job results
+        id: required
+        env:
+          DESKTOP_SHARDS: ${{ inputs.desktop_shards }}
+          CLASSIFIER_RESULT: ${{ needs.changes.result }}
+          CLASSIFIER_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
+          JOB_RESULTS: |
+            {
+              "api-tests": "${{ needs.api-tests.result }}",
+              "unit-tests": "${{ needs.unit-tests.result }}",
+              "desktop-pr-e2e": "${{ needs.desktop-pr-e2e.result }}",
+              "desktop-release-e2e": "${{ needs.desktop-release-e2e.result }}",
+              "linux-package": "${{ needs.linux-package.result }}",
+              "lint": "${{ needs.lint.result }}",
+              "website-tests": "${{ needs.website-tests.result }}",
+              "website-e2e": "${{ needs.website-e2e.result }}",
+              "website-commerce-privacy": "${{ needs.website-commerce-privacy.result }}"
+            }
+        run: node .github/scripts/assert-required-jobs.mjs
+      - name: Read recent desktop PR timing history
+        if: always() && needs.changes.outputs.profile == 'pr'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REVISION: ${{ needs.changes.outputs.workflow_revision }}
+        run: node .github/scripts/ci-observations.mjs
+      - name: Collect current-attempt Electron launch measurements
+        if: always() && needs.changes.outputs.desktop == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-metrics-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics
+      - name: Read workflow run and job timings (${{ needs.changes.outputs.workflow_revision }})
+        id: timings
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          event_at="$(gh api "$run" --jq .created_at)"
+          echo "event_at=$event_at" >> "$GITHUB_OUTPUT"
+          gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -s '[.[].jobs[] | {name, conclusion, started_at, completed_at, steps}]' > "$RUNNER_TEMP/ci-jobs.json"
+      - name: Check execution budget
+        if: always()
+        env:
+          REQUIRED_JOB_NAMES: ${{ steps.required.outputs.required_job_names }}
+          PROFILE: ${{ needs.changes.outputs.profile }}
+          EVENT_AT: ${{ steps.timings.outputs.event_at }}
+        run: node .github/scripts/check-ci-budget.mjs "$RUNNER_TEMP/ci-jobs.json"

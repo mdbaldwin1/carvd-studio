@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "license-delivery": {
+      "path": "/v1/cron/license-delivery",
+      "requestMethod": "GET",
+      "schedule": "*/5 * * * *"
+    },
+    "affiliate-reconciliation": {
+      "path": "/v1/cron/affiliate-reconciliation",
+      "requestMethod": "GET",
+      "schedule": "*/5 * * * *"
+    }
+  }
+}

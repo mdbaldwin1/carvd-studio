@@ -4,6 +4,10 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import { copyFileSync, mkdirSync } from 'fs';
 import { resolve } from 'path';
 import { visualizer } from 'rollup-plugin-visualizer';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const licenseFixture = require('./scripts/license-e2e-build.cjs').licenseE2EBuild(process.env);
 
 // Custom plugin to copy splash.html to output
 const copySplashPlugin = () => ({
@@ -37,6 +41,18 @@ const copySplashPlugin = () => ({
 
 export default defineConfig({
   main: {
+    ...(licenseFixture
+      ? {
+          resolve: {
+            alias: { './license-public-keys': resolve(__dirname, 'tests/e2e/helpers/license-public-keys.ts') }
+          },
+          define: {
+            __CARVD_LICENSE_FIXTURE__: true,
+            __CARVD_E2E_LICENSE_PUBLIC_KEY__: JSON.stringify(licenseFixture.publicKey),
+            'import.meta.env.MAIN_VITE_LICENSE_API_URL': JSON.stringify(licenseFixture.url)
+          }
+        }
+      : { define: { __CARVD_LICENSE_FIXTURE__: false } }),
     plugins: [externalizeDepsPlugin(), copySplashPlugin()],
     build: {
       rollupOptions: {
@@ -48,6 +64,7 @@ export default defineConfig({
     }
   },
   preload: {
+    define: { __CARVD_LICENSE_FIXTURE__: Boolean(licenseFixture) },
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {

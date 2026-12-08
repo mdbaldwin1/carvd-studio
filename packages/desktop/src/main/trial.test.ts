@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { app } from 'electron';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { store } from './store';
 import {
   getTrialStatus,
@@ -137,6 +138,21 @@ describe('trial', () => {
     });
   });
 
+  it.each(['development', 'test'])('ignores trial test controls in packaged builds with NODE_ENV=%s', (mode) => {
+    vi.stubEnv('NODE_ENV', mode);
+    Object.assign(app, { isPackaged: true });
+    const startDate = Date.now() - 5 * MS_PER_DAY;
+    store.set('trialFirstLaunchDate', startDate);
+    try {
+      resetTrial();
+      simulateTrialDaysRemaining(1);
+      simulateTrialExpired();
+      expect(store.get('trialFirstLaunchDate')).toBe(startDate);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe('resetTrialAcknowledgement', () => {
     it('resets acknowledged back to false', () => {
       acknowledgeTrialExpired();
@@ -151,6 +167,7 @@ describe('trial', () => {
     it('resets trial in development mode', () => {
       const originalEnv = process.env.NODE_ENV;
       process.env.NODE_ENV = 'development';
+      Object.assign(app, { isPackaged: false });
 
       // Set some trial state
       store.set('trialFirstLaunchDate', Date.now() - 10 * MS_PER_DAY);
@@ -162,6 +179,7 @@ describe('trial', () => {
       expect(hasAcknowledgedTrialExpired()).toBe(false);
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
 
     it('does nothing in production mode', () => {
@@ -176,6 +194,7 @@ describe('trial', () => {
       expect(store.get('trialFirstLaunchDate')).toBe(startDate);
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
   });
 
@@ -183,6 +202,7 @@ describe('trial', () => {
     it('simulates specific days remaining in dev mode', () => {
       const originalEnv = process.env.NODE_ENV;
       process.env.NODE_ENV = 'development';
+      Object.assign(app, { isPackaged: false });
 
       const status = simulateTrialDaysRemaining(3);
 
@@ -191,6 +211,7 @@ describe('trial', () => {
       expect(status.shouldShowBanner).toBe(true); // day 11, past banner start
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
 
     it('returns current status in production mode', () => {
@@ -206,6 +227,7 @@ describe('trial', () => {
       expect(status.daysRemaining).toBe(9);
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
   });
 
@@ -213,6 +235,7 @@ describe('trial', () => {
     it('simulates expired trial in dev mode', () => {
       const originalEnv = process.env.NODE_ENV;
       process.env.NODE_ENV = 'development';
+      Object.assign(app, { isPackaged: false });
 
       const status = simulateTrialExpired();
 
@@ -221,6 +244,7 @@ describe('trial', () => {
       expect(status.daysRemaining).toBe(0);
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
 
     it('returns current status in production mode', () => {
@@ -235,6 +259,7 @@ describe('trial', () => {
       expect(status.daysRemaining).toBe(9);
 
       process.env.NODE_ENV = originalEnv;
+      Object.assign(app, { isPackaged: true });
     });
   });
 });

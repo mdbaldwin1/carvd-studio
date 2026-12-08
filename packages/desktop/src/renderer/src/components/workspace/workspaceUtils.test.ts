@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { RectCutFeature } from '../../types';
+import { describe, expect, it, vi } from 'vitest';
 
 // Use real Three.js so rotation math actually works in getPartAABB tests
 vi.unmock('three');
@@ -6,17 +7,29 @@ vi.unmock('three');
 import {
   LIGHTING_PRESETS,
   isOrbitControls,
-  setRightClickTarget,
-  getRightClickTarget,
-  clearRightClickTarget,
-  getPartAABB
+  pauseOrbitControls,
+  resumeOrbitControls,
+  resetWorkspaceCursor,
+  setWorkspaceCursor,
+  getPartAABB,
+  bindWindowPointerSession,
+  createPointerRafQueue,
+  getPlaneSnapAxes
 } from './workspaceUtils';
+import { createGeometryCache } from '../../interaction/geometry/cache';
+import { createTestPart } from '../../../../../tests/helpers/factories';
 
 // ============================================================
 // Tests
 // ============================================================
 
 describe('workspaceUtils', () => {
+  it('keeps snaps in the visible plane for straight-on views', () => {
+    expect(getPlaneSnapAxes({ x: 0, y: -1, z: 0 })).toEqual({ x: true, y: false, z: true });
+    expect(getPlaneSnapAxes({ x: 1, y: 0, z: 0 })).toEqual({ x: false, y: true, z: true });
+    expect(getPlaneSnapAxes({ x: 0, y: 0, z: -1 })).toEqual({ x: true, y: true, z: false });
+    expect(getPlaneSnapAxes({ x: 0.6, y: 0.8, z: 0 })).toEqual({ x: true, y: true, z: true });
+  });
   describe('LIGHTING_PRESETS', () => {
     it('defines all four lighting modes', () => {
       expect(LIGHTING_PRESETS.default).toBeDefined();
@@ -62,51 +75,163 @@ describe('workspaceUtils', () => {
     });
   });
 
-  describe('right-click target management', () => {
-    beforeEach(() => {
-      clearRightClickTarget();
+  describe('orbit control lifecycle helpers', () => {
+    it('pauses and resumes orbit controls when the controls support enabled state', () => {
+      const controls = {
+        enabled: true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false
+      };
+
+      pauseOrbitControls(controls as never);
+      expect(controls.enabled).toBe(false);
+
+      resumeOrbitControls(controls as never);
+      expect(controls.enabled).toBe(true);
     });
 
-    it('starts with null target', () => {
-      expect(getRightClickTarget()).toBeNull();
-    });
+    it('ignores null and non-orbit controls', () => {
+      const notControls = { addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false };
 
-    it('sets and gets a background target', () => {
-      setRightClickTarget({ type: 'background' });
-      expect(getRightClickTarget()).toEqual({ type: 'background' });
-    });
-
-    it('sets and gets a part target', () => {
-      setRightClickTarget({ type: 'part' });
-      expect(getRightClickTarget()).toEqual({ type: 'part' });
-    });
-
-    it('sets and gets a guide target with position', () => {
-      setRightClickTarget({
-        type: 'guide',
-        worldPosition: { x: 1, y: 2, z: 3 },
-        guideId: 'guide-1'
-      });
-      const target = getRightClickTarget();
-      expect(target).toEqual({
-        type: 'guide',
-        worldPosition: { x: 1, y: 2, z: 3 },
-        guideId: 'guide-1'
-      });
-    });
-
-    it('clears the target', () => {
-      setRightClickTarget({ type: 'part' });
-      clearRightClickTarget();
-      expect(getRightClickTarget()).toBeNull();
-    });
-
-    it('overwrites previous target', () => {
-      setRightClickTarget({ type: 'part' });
-      setRightClickTarget({ type: 'background' });
-      expect(getRightClickTarget()!.type).toBe('background');
+      expect(() => pauseOrbitControls(null)).not.toThrow();
+      expect(() => resumeOrbitControls(notControls as never)).not.toThrow();
+      expect('enabled' in notControls).toBe(false);
     });
   });
+
+  describe('workspace cursor helpers', () => {
+    it('sets and resets the body cursor on the provided target', () => {
+      const target = { body: { style: { cursor: 'auto' } } };
+
+      setWorkspaceCursor('grabbing', target);
+      expect(target.body.style.cursor).toBe('grabbing');
+
+      resetWorkspaceCursor(target);
+      expect(target.body.style.cursor).toBe('auto');
+    });
+  });
+
+  describe('bindWindowPointerSession', () => {
+    it('binds pointer move and terminal listeners and removes them on cleanup', () => {
+      const listeners = new Map<string, unknown>();
+      const target = {
+        addEventListener: vi.fn((type: string, listener: unknown) => {
+          listeners.set(type, listener);
+        }),
+        removeEventListener: vi.fn((type: string, listener: unknown) => {
+          expect(listeners.get(type)).toBe(listener);
+          listeners.delete(type);
+        })
+      };
+      const onMove = vi.fn();
+      const onEnd = vi.fn();
+
+      const cleanup = bindWindowPointerSession(target, { onMove, onEnd });
+
+      expect(target.addEventListener).toHaveBeenCalledWith('pointermove', onMove);
+      expect(target.addEventListener).toHaveBeenCalledWith('pointerup', onEnd);
+      expect(target.addEventListener).toHaveBeenCalledWith('pointercancel', onEnd);
+      expect(target.addEventListener).toHaveBeenCalledWith('blur', onEnd);
+
+      cleanup();
+
+      expect(listeners.size).toBe(0);
+      expect(target.removeEventListener).toHaveBeenCalledWith('pointermove', onMove);
+      expect(target.removeEventListener).toHaveBeenCalledWith('pointerup', onEnd);
+      expect(target.removeEventListener).toHaveBeenCalledWith('pointercancel', onEnd);
+      expect(target.removeEventListener).toHaveBeenCalledWith('blur', onEnd);
+    });
+
+    it('passes listener options when provided', () => {
+      const target = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      };
+      const onMove = vi.fn();
+      const onEnd = vi.fn();
+
+      bindWindowPointerSession(target, {
+        onMove,
+        onEnd,
+        moveOptions: { passive: false },
+        endOptions: { passive: true }
+      });
+
+      expect(target.addEventListener).toHaveBeenCalledWith('pointermove', onMove, { passive: false });
+      expect(target.addEventListener).toHaveBeenCalledWith('pointerup', onEnd, { passive: true });
+      expect(target.addEventListener).toHaveBeenCalledWith('pointercancel', onEnd, { passive: true });
+      expect(target.addEventListener).toHaveBeenCalledWith('blur', onEnd, { passive: true });
+    });
+  });
+
+  describe('createPointerRafQueue', () => {
+    it('coalesces pointer moves to one animation frame and cancels pending work', () => {
+      let nextFrameId = 1;
+      const frames = new Map<number, () => void>();
+      const target = {
+        requestAnimationFrame: vi.fn((callback: () => void) => {
+          const frameId = nextFrameId++;
+          frames.set(frameId, callback);
+          return frameId;
+        }),
+        cancelAnimationFrame: vi.fn((frameId: number) => {
+          frames.delete(frameId);
+        })
+      };
+      const onFrame = vi.fn();
+      const firstEvent = { clientX: 1 } as PointerEvent;
+      const latestEvent = { clientX: 2 } as PointerEvent;
+
+      const queue = createPointerRafQueue(target, onFrame);
+
+      queue.schedule(firstEvent);
+      queue.schedule(latestEvent);
+
+      expect(target.requestAnimationFrame).toHaveBeenCalledTimes(1);
+
+      frames.get(1)?.();
+
+      expect(onFrame).toHaveBeenCalledWith(latestEvent);
+
+      const canceledEvent = { clientX: 3 } as PointerEvent;
+      queue.schedule(canceledEvent);
+      queue.cancel();
+
+      expect(target.cancelAnimationFrame).toHaveBeenCalledWith(2);
+      expect(frames.has(2)).toBe(false);
+      expect(onFrame).not.toHaveBeenCalledWith(canceledEvent);
+    });
+  });
+
+  it('flushes the last pointer sample before release even when no animation frame ran', () => {
+    let callback: (() => void) | undefined;
+    const target = {
+      requestAnimationFrame: vi.fn((cb: () => void) => {
+        callback = cb;
+        return 1;
+      }),
+      cancelAnimationFrame: vi.fn()
+    };
+    const apply = vi.fn();
+    const queue = createPointerRafQueue(target, apply);
+    queue.schedule({ clientX: 10 } as PointerEvent);
+    queue.schedule({ clientX: 90 } as PointerEvent);
+    queue.flush();
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ clientX: 90 });
+    expect(target.cancelAnimationFrame).toHaveBeenCalledWith(1);
+    callback?.();
+    queue.flush();
+    expect(apply).toHaveBeenCalledTimes(1);
+    queue.schedule({ clientX: 100 } as PointerEvent);
+    queue.cancel();
+    queue.flush();
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  // Right-click target globals were removed in Phase 3b cleanup — context
+  // menu routing now flows through the session controller and hit-test
+  // service. See ADR-002 + ADR-003.
 
   describe('getPartAABB', () => {
     it('calculates AABB for un-rotated part at origin', () => {
@@ -242,6 +367,56 @@ describe('workspaceUtils', () => {
       expect(aabb.maxY).toBeCloseTo(4);
       expect(aabb.minZ).toBeCloseTo(0);
       expect(aabb.maxZ).toBeCloseTo(4);
+    });
+
+    it('accounts for feature-backed shapes', () => {
+      const part = {
+        position: { x: 10, y: 2, z: -3 },
+        rotation: { x: 0, y: 0, z: 0 },
+        length: 24,
+        width: 12,
+        thickness: 0.75,
+        features: [
+          {
+            id: 'feature-1',
+            kind: 'rect_cut',
+            version: 1 as const,
+            enabled: true,
+            target: { type: 'corner', corner: 'front_left_corner' },
+            reference: { primaryFrom: 'min', secondaryFrom: 'min' },
+            cutType: 'corner_notch',
+            parameters: {
+              size: { length: 2, width: 2 },
+              depthMode: 'through'
+            },
+            placement: { x: 0, z: 0 }
+          } satisfies RectCutFeature
+        ]
+      };
+
+      const aabb = getPartAABB(part);
+      expect(aabb.minX).toBeCloseTo(-2);
+      expect(aabb.maxX).toBeCloseTo(22);
+      expect(aabb.minZ).toBeCloseTo(-9);
+      expect(aabb.maxZ).toBeCloseTo(3);
+    });
+
+    it('can derive local bounds from the geometry bundle cache', () => {
+      const part = createTestPart({
+        id: 'cached-part',
+        position: { x: 3, y: 4, z: 5 },
+        rotation: { x: 45, y: 30, z: 15 },
+        length: 8,
+        width: 4,
+        thickness: 2
+      });
+      const cache = createGeometryCache();
+
+      const legacyAabb = getPartAABB(part);
+      const cachedAabb = getPartAABB(part, cache);
+
+      expect(cachedAabb).toEqual(legacyAabb);
+      expect(cache.size()).toBe(1);
     });
   });
 });

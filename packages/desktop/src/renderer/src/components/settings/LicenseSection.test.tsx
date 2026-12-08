@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { LicenseSection } from './LicenseSection';
+import { analytics } from '@renderer/utils/analytics';
+
+vi.mock('@renderer/utils/analytics', () => ({ analytics: { capture: vi.fn() } }));
 
 beforeAll(() => {
   window.confirm = vi.fn();
@@ -23,6 +26,21 @@ describe('LicenseSection', () => {
       licenseOrderId: 'ORD-12345',
       licenseActivatedAt: '2025-01-15T10:00:00Z'
     };
+
+    it('shows signed-certificate access and deactivation without customer or order details', () => {
+      render(
+        <LicenseSection
+          licenseMode="licensed"
+          licenseData={{ licenseEmail: null, licenseOrderId: null, licenseActivatedAt: '2026-01-01T00:00:00.000Z' }}
+          onDeactivateLicense={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      expect(screen.getByText('License Active')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Deactivate License' })).toBeInTheDocument();
+      expect(screen.queryByText('Email:')).not.toBeInTheDocument();
+      expect(screen.queryByText('Order ID:')).not.toBeInTheDocument();
+    });
 
     it('shows active license info', () => {
       render(<LicenseSection licenseMode="licensed" licenseData={licenseData} onClose={vi.fn()} />);
@@ -104,6 +122,21 @@ describe('LicenseSection', () => {
       expect(link).toBeInTheDocument();
       expect(link.getAttribute('href')).toBe('https://carvd-studio.com/pricing');
       expect(link.getAttribute('target')).toBe('_blank');
+    });
+
+    it('records the settings checkout link with its current license mode', () => {
+      render(<LicenseSection licenseMode="free" licenseData={licenseData} onClose={vi.fn()} />);
+
+      const link = screen.getByRole('link', { name: 'Purchase License' });
+      // This unit test verifies analytics; Electron owns external navigation.
+      // Prevent happy-dom from performing a real network request for the anchor.
+      link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+      fireEvent.click(link);
+
+      expect(analytics.capture).toHaveBeenCalledWith('checkout_opened', {
+        surface: 'settings',
+        license_mode: 'free'
+      });
     });
 
     it('shows enter license key button when callback provided', () => {

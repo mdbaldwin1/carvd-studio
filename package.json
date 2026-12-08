@@ -16,6 +16,7 @@
     "package:mac:x64": "npm run package:mac:x64 --workspace=@carvd/desktop",
     "package:mac:universal": "npm run package:mac:universal --workspace=@carvd/desktop",
     "package:win": "npm run package:win --workspace=@carvd/desktop",
+    "package:linux": "npm run package:linux --workspace=@carvd/desktop",
     "deploy:website": "cd packages/website && vercel --prod",
     "lint": "npm run lint --workspaces --if-present",
     "format": "npm run format --workspaces --if-present",
@@ -44,9 +45,12 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "9.0.7"
     },
-    "@xmldom/xmldom": "0.8.12",
+    "@vercel/routing-utils": {
+      "path-to-regexp": "6.3.0"
+    },
+    "@xmldom/xmldom": "0.8.15",
     "app-builder-lib": {
-      "minimatch": "10.2.3"
+      "minimatch": "10.2.5"
     },
     "electron-winstaller": {
       "lodash": "4.18.1"
@@ -64,19 +68,25 @@
       "minimatch": "3.1.5"
     },
     "jsdom": {
-      "undici": "7.24.0"
+      "undici": "7.29.1"
     },
     "jspdf": {
-      "dompurify": "3.3.2"
+      "dompurify": "3.5.1"
     },
+    "cross-spawn@>=7 <8": "7.1.2",
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tar": "7.5.13",
+    "tar": "7.5.22",
     "vitest-axe": {
       "lodash-es": "4.18.1"
-    }
+    },
+    "fast-uri@>=3 <4": "3.1.9",
+    "fflate@>=0.6 <0.7": "0.6.11",
+    "fflate@>=0.8 <0.9": "0.8.3",
+    "js-yaml@>=4 <5": "4.3.2",
+    "brace-expansion@>=2 <3": "2.1.7"
   },
   "lint-staged": {
     "*.{ts,tsx}": [
@@ -92,6 +102,7 @@
     "husky": "^9.1.7",
     "lint-staged": "^16.2.7",
     "prettier": "^3.8.1",
+    "three-mesh-bvh": "^0.9.7",
     "vite": "^8.0.5"
   },
   "optionalDependencies": {
