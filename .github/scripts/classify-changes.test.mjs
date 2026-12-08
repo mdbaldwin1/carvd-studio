@@ -52,6 +52,13 @@ const cases = [
     none,
   ],
   ["unknown path", "unrecognized/new-file.ts\n", all],
+  ["case-mismatched docs directory", "DOCS/example.md\n", all],
+  ["case-mismatched packages directory", "PACKAGES/DESKTOP/license.ts\n", all],
+  [
+    "desktop licensing with mixed-case filename",
+    "packages/desktop/src/renderer/src/components/settings/LicenseSection.tsx\n",
+    { ...none, api: true, desktop: true },
+  ],
   [
     "mixed surface",
     "packages/desktop/src/main/index.ts\npackages/website/src/index.tsx\n",

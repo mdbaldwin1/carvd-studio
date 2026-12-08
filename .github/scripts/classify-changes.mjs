@@ -5,12 +5,13 @@ import { pathToFileURL } from "node:url";
 export const PATH_RULES = [
   { pattern: /^packages\/api\//, surfaces: ["api", "desktop"] },
   {
-    pattern: /^packages\/desktop\/.*(?:license|licensing)/i,
+    pattern: /^packages\/desktop\//,
+    qualifier: /(?:license|licensing)/i,
     surfaces: ["api", "desktop"],
   },
   { pattern: /^packages\/desktop\//, surfaces: ["desktop"] },
   { pattern: /^packages\/website\//, surfaces: ["website"] },
-  { pattern: /^(?:docs\/.*|[^/]+)\.md$/i, surfaces: [] },
+  { pattern: /^(?:docs\/.*|[^/]+)\.[mM][dD]$/, surfaces: [] },
 ];
 
 const noSurfaces = () => ({
@@ -49,7 +50,10 @@ export function classifyChanges(
       return allSurfaces();
     }
 
-    const rule = PATH_RULES.find(({ pattern }) => pattern.test(path));
+    const rule = PATH_RULES.find(
+      ({ pattern, qualifier }) =>
+        pattern.test(path) && (!qualifier || qualifier.test(path)),
+    );
     if (!rule) return allSurfaces();
     for (const surface of rule.surfaces) selected[surface] = true;
   }
