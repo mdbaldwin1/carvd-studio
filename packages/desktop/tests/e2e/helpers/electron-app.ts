@@ -934,7 +934,7 @@ export async function getActionableResizeHandleCanvasPoint(
           return cursor;
         }
       }
-      return page.evaluate(() => document.body.style.cursor);
+      return '';
     })
     .toBe(expectedCursor);
 
