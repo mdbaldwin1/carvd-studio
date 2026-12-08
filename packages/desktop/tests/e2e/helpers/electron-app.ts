@@ -897,7 +897,8 @@ export async function getResizeHandleCanvasPoint(
 
 export async function getActionableResizeHandleCanvasPoint(
   page: Page,
-  handle: { x: -1 | 0 | 1; y: -1 | 0 | 1; z: -1 | 0 | 1 }
+  handle: { x: -1 | 0 | 1; y: -1 | 0 | 1; z: -1 | 0 | 1 },
+  expectedCursor: 'nwse-resize' | 'ns-resize' | 'ew-resize' | 'nesw-resize'
 ): Promise<{ x: number; y: number }> {
   const partPoint = await getSelectedPartCanvasPoint(page);
   await page.mouse.move(partPoint.x, partPoint.y);
@@ -928,14 +929,14 @@ export async function getActionableResizeHandleCanvasPoint(
         const candidate = { x: projected.x + offset.x, y: projected.y + offset.y };
         await page.mouse.move(candidate.x, candidate.y);
         const cursor = await page.evaluate(() => document.body.style.cursor);
-        if (/resize$/.test(cursor)) {
+        if (cursor === expectedCursor) {
           point = candidate;
           return cursor;
         }
       }
       return page.evaluate(() => document.body.style.cursor);
     })
-    .toMatch(/resize$/);
+    .toBe(expectedCursor);
 
   if (!point) throw new Error('No actionable resize handle screen point is available');
   return point;
