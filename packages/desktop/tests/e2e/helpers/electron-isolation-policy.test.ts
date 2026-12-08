@@ -212,3 +212,25 @@ test('lifecycle checks follow harness and preload bindings, leaving unrelated lo
       source
     );
 });
+
+test('nested fixture bindings retain protected app receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'test("x", async ({running: {electronApp}}) => electronApp.close())'
+      ),
+    /requires isolation/i
+  );
+});
+
+test('preload type queries retain protected receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'async function check(api: typeof window.electronAPI) { return api.readFile(file); }'
+      ),
+    /requires isolation/i
+  );
+});

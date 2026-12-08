@@ -163,10 +163,6 @@ function checkRendererAccess(file: string, source: string) {
   const checker = ts.createProgram([file], options, host).getTypeChecker();
   type Origin = 'preload' | 'app' | 'harness' | 'launch';
   const bindings = new Map<ts.Symbol, Origin>();
-  function bind(name: ts.BindingName, origin?: Origin) {
-    const symbol = ts.isIdentifier(name) && checker.getSymbolAtLocation(name);
-    if (symbol && origin) bindings.set(symbol, origin);
-  }
   function member(node: ts.PropertyAccessExpression | ts.ElementAccessExpression) {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
     if (ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
@@ -201,6 +197,31 @@ function checkRendererAccess(file: string, source: string) {
     )
       throw new Error(`${file} uses ${operation ?? 'a computed preload operation'}, which requires isolation`);
   }
+  function bindingOrigin(name: string, receiver?: Origin): Origin | undefined {
+    if (name === 'electronAPI') return 'preload';
+    if (name === 'running') return 'app';
+    return receiver;
+  }
+  function bind(name: ts.BindingName, receiver?: Origin): void {
+    if (ts.isIdentifier(name)) {
+      const symbol = checker.getSymbolAtLocation(name);
+      if (symbol && receiver) bindings.set(symbol, receiver);
+      return;
+    }
+    for (const field of name.elements) {
+      if (ts.isOmittedExpression(field)) continue;
+      const property = field.propertyName ?? field.name;
+      const operation = ts.isIdentifier(property) || ts.isStringLiteralLike(property) ? property.text : undefined;
+      check(receiver, operation);
+      bind(field.name, operation ? bindingOrigin(operation, receiver) : receiver);
+    }
+  }
+  function annotatedOrigin(type?: ts.TypeNode): Origin | undefined {
+    if (!type) return;
+    const annotation = type.getText(syntax).replace(/\s/g, '');
+    if (annotation === 'ElectronAPI' || annotation === 'typeofwindow.electronAPI') return 'preload';
+    if (annotation === 'RunningElectronApp') return 'app';
+  }
   function inspect(node: ts.Node): void {
     if (
       ts.isBinaryExpression(node) &&
@@ -223,18 +244,8 @@ function checkRendererAccess(file: string, source: string) {
         }
     }
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const type = node.type?.getText(syntax);
-      const receiver =
-        type === 'ElectronAPI' ? 'preload' : type === 'RunningElectronApp' ? 'app' : origin(node.initializer);
+      const receiver = annotatedOrigin(node.type) ?? origin(node.initializer);
       bind(node.name, receiver);
-      if (ts.isObjectBindingPattern(node.name))
-        for (const field of node.name.elements) {
-          const name = field.propertyName ?? field.name;
-          if (!ts.isIdentifier(name) && !ts.isStringLiteralLike(name)) continue;
-          check(receiver, name.text);
-          if (name.text === 'electronAPI') bind(field.name, 'preload');
-          if (name.text === 'running') bind(field.name, 'app');
-        }
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
       check(origin(node.expression), member(node));
