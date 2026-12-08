@@ -27,10 +27,18 @@ export interface RouterCatalogSignatureVerification {
   source?: string;
 }
 
+export interface TestProfileResetResult {
+  profile: string;
+  windowCount: number;
+  queuedDialogs: number;
+  projectFiles: number;
+}
+
 // The contract the preload bridge exposes on `window.electronAPI`.
 // Both the preload implementation and the renderer's global declaration
 // import this, so the two cannot drift apart.
 export interface ElectronAPI {
+  resetTestProfile?: () => Promise<TestProfileResetResult>;
   onOpenProject: (callback: (filePath: string) => void) => () => void;
   onSettingsChanged: (callback: (changes: Record<string, unknown>) => void) => () => void;
   onMenuCommand: (callback: (command: string, ...args: unknown[]) => void) => () => void;

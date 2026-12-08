@@ -75,6 +75,7 @@ export interface LaunchElectronAppOptions {
   hasCompletedWelcome?: boolean;
   userDataDir?: string;
   projectPaths?: string[];
+  reusable?: boolean;
 }
 
 export type ProjectSnapshot = {
@@ -122,6 +123,11 @@ export type ProjectSnapshot = {
   activeSession: unknown;
 };
 
+let electronLaunchCount = 0;
+export function getElectronLaunchCount(): number {
+  return electronLaunchCount;
+}
+
 export async function launchElectronApp(options: LaunchElectronAppOptions = {}): Promise<RunningElectronApp> {
   if (
     !/^https:\/\/127\.0\.0\.1:\d+\/v1$/.test(process.env.CARVD_E2E_LICENSE_URL ?? '') ||
@@ -129,10 +135,16 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
   ) {
     throw new Error('Use npm run test:e2e: the local HTTPS licensing fixture and trusted test CA are required.');
   }
+  if (options.reusable && options.userDataDir !== undefined)
+    throw new Error('Reusable workers require a fresh profile');
   const appPath = path.resolve(__dirname, '../../..');
   const isNewProfile = options.userDataDir === undefined;
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-e2e-'));
   assertTestProfile(userDataDir);
+  const profileToken = options.reusable ? randomUUID() : undefined;
+  if (profileToken) {
+    fs.writeFileSync(path.join(userDataDir, '.reusable-e2e'), profileToken, { flag: 'wx', mode: 0o600 });
+  }
   const analyticsConsent = options.analyticsConsent ?? (isNewProfile ? 'denied' : undefined);
   // A fresh profile otherwise schedules the welcome tutorial, which seeds the
   // "Simple Writing Desk" project and lands in the editor. waitForAppReady
@@ -175,10 +187,12 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
       env: {
         ...process.env,
         NODE_ENV: 'test',
+        CARVD_E2E_PROFILE_TOKEN: profileToken ?? '',
         CARVD_E2E_ANALYTICS_MODE: options.analyticsMode ?? 'success'
       }
     });
 
+    electronLaunchCount++;
     processHandle = electronApp.process();
     processHandle.stderr?.on('data', (chunk: Buffer) => {
       consoleMessages.push(`[main] ${chunk.toString()}`);

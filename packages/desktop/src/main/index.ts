@@ -95,7 +95,29 @@ import { registerAnalyticsIpcHandlers } from './analytics/analyticsIpc';
 import { registerAnalyticsLifecycle } from './analytics/analyticsLifecycle';
 import { createDesktopAnalyticsContext } from './analytics/posthogTransport';
 
+declare const __CARVD_LICENSE_FIXTURE__: boolean;
+
 const isTestMode = isTestRuntime();
+let reusableWindow: BrowserWindow | undefined;
+let pendingProfileOperations = 0;
+// Track a mutating IPC request from entry through its last asynchronous side effect.
+// Ordinary builds register the original handler directly.
+function handleProfileIO(channel: string, handler: Parameters<typeof ipcMain.handle>[1]): void {
+  if (!__CARVD_LICENSE_FIXTURE__) {
+    ipcMain.handle(channel, handler);
+    return;
+  }
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!reusableWindow) return handler(event, ...args);
+    pendingProfileOperations++;
+    try {
+      return await handler(event, ...args);
+    } finally {
+      pendingProfileOperations--;
+    }
+  });
+}
+
 const queuedTestSaveDialogPaths: string[] = [];
 const queuedTestOpenDialogPaths: string[][] = [];
 
@@ -365,7 +387,7 @@ function createSplashWindow(): BrowserWindow {
 // File to open after window is ready (for file association)
 let pendingFileToOpen: string | null = null;
 
-function createWindow(fileToOpen?: string): BrowserWindow {
+function createWindow(fileToOpen?: string, reusable = false): BrowserWindow {
   const bounds = getWindowBounds();
   const isMac = process.platform === 'darwin';
   const isTest = isTestMode;
@@ -401,7 +423,10 @@ function createWindow(fileToOpen?: string): BrowserWindow {
     icon: appIconPath ?? undefined,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      additionalArguments: analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : [],
+      additionalArguments: [
+        ...(analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : []),
+        ...(__CARVD_LICENSE_FIXTURE__ && reusable ? ['--carvd-reusable-e2e'] : [])
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       // SECURITY NOTE: Sandbox is disabled because the preload script requires
@@ -555,7 +580,7 @@ ipcMain.handle('set-preference', (_event, key: string, value: unknown) => {
   store.set(key as keyof typeof store.store, value as never);
 });
 
-ipcMain.handle('router-catalog:transact-libraries', async (_event, payload: unknown) => {
+handleProfileIO('router-catalog:transact-libraries', async (_event, payload: unknown) => {
   const { transactRouterCatalogLibraries } = await import('./routerCatalogTransaction');
   return transactRouterCatalogLibraries(store as unknown as { store: Record<string, unknown> }, payload, (changes) => {
     BrowserWindow.getAllWindows().forEach((win) => win.webContents.send('settings-changed', changes));
@@ -568,7 +593,7 @@ ipcMain.handle('router-catalog:verify-signature', async (_event, text: unknown) 
   return verifyRouterCatalogSignature(text, store.get('trustedRouterPublishers', []));
 });
 
-ipcMain.handle('show-save-dialog', async (event, options) => {
+handleProfileIO('show-save-dialog', async (event, options) => {
   const queuedResult = getQueuedTestSaveDialogResult();
   if (queuedResult) {
     return queuedResult;
@@ -591,7 +616,7 @@ ipcMain.handle('show-save-dialog', async (event, options) => {
   }
 });
 
-ipcMain.handle('show-open-dialog', async (event, options) => {
+handleProfileIO('show-open-dialog', async (event, options) => {
   const queuedResult = getQueuedTestOpenDialogResult();
   if (queuedResult) {
     return queuedResult;
@@ -643,7 +668,7 @@ ipcMain.handle('write-file', async (_event, filePath: string, data: string) => {
 });
 
 // Write binary file (for PDFs, images, etc.)
-ipcMain.handle('write-binary-file', async (_event, filePath: string, data: number[]) => {
+handleProfileIO('write-binary-file', async (_event, filePath: string, data: number[]) => {
   if (!isPathSafe(filePath)) {
     throw new Error('Invalid file path');
   }
@@ -715,13 +740,13 @@ ipcMain.handle('open-licenses-file', async () => {
 });
 
 // License management
-ipcMain.handle('verify-license', async (_event, licenseKey: string) => {
+handleProfileIO('verify-license', async (_event, licenseKey: string) => {
   const result = await verifyLicense(licenseKey);
   // License data is now cached automatically in license.ts
   return result;
 });
 
-ipcMain.handle('activate-license', async (_event, licenseKey: string) => {
+handleProfileIO('activate-license', async (_event, licenseKey: string) => {
   return await activateLicenseKey(licenseKey);
 });
 
@@ -733,7 +758,7 @@ ipcMain.handle('get-license-key', () => {
   return getStoredLicenseKey();
 });
 
-ipcMain.handle('check-license-valid', async () => {
+handleProfileIO('check-license-valid', async () => {
   const licenseKey = getStoredLicenseKey();
   if (!licenseKey) {
     return { valid: false };
@@ -741,7 +766,7 @@ ipcMain.handle('check-license-valid', async () => {
   return await verifyLicense(licenseKey);
 });
 
-ipcMain.handle('deactivate-license', async () => {
+handleProfileIO('deactivate-license', async () => {
   return await deactivateLicenseKey();
 });
 
@@ -830,7 +855,7 @@ ipcMain.handle('set-custom-colors', (_event, colors: string[]) => {
 });
 
 // App state export/import
-ipcMain.handle('export-app-state', async (event) => {
+handleProfileIO('export-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -855,7 +880,7 @@ ipcMain.handle('export-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('preview-import-app-state', async (event) => {
+handleProfileIO('preview-import-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -895,7 +920,7 @@ ipcMain.handle('preview-import-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
+handleProfileIO('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
   if (!isPathSafe(filePath)) {
     return { success: false, error: 'Invalid file path' };
   }
@@ -923,7 +948,7 @@ ipcMain.handle('import-app-state', async (_event, filePath: string, options: Imp
 });
 
 // Individual item export/import
-ipcMain.handle('export-template', async (event, templateId: string) => {
+handleProfileIO('export-template', async (event, templateId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -951,7 +976,7 @@ ipcMain.handle('export-template', async (event, templateId: string) => {
   }
 });
 
-ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
+handleProfileIO('export-assembly', async (event, assemblyId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -979,7 +1004,7 @@ ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
   }
 });
 
-ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
+handleProfileIO('export-stocks', async (event, stockIds: string[]) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1008,7 +1033,7 @@ ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
   }
 });
 
-ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1046,7 +1071,7 @@ ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
+handleProfileIO('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1085,7 +1110,7 @@ ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1272,7 +1297,7 @@ ipcMain.handle('reload-window', (event, ignoreCache: boolean) => {
 });
 
 // Print to PDF - uses Electron's native PDF generation
-ipcMain.handle('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
+handleProfileIO('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1308,7 +1333,7 @@ ipcMain.handle('get-recovery-dir', () => {
   return getAutoRecoveryDir();
 });
 
-ipcMain.handle('save-recovery-file', async (_event, fileName: string, data: string) => {
+handleProfileIO('save-recovery-file', async (_event, fileName: string, data: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1333,7 +1358,7 @@ ipcMain.handle('read-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
+handleProfileIO('delete-recovery-file', async (_event, fileName: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1346,7 +1371,7 @@ ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('list-recovery-files', async () => {
+handleProfileIO('list-recovery-files', async () => {
   try {
     await ensureRecoveryDir();
     const files = await readdir(getAutoRecoveryDir());
@@ -1491,7 +1516,26 @@ app.whenReady().then(async () => {
       createWindow(filePath);
     }
   } else {
-    createWindow();
+    const reusable =
+      __CARVD_LICENSE_FIXTURE__ &&
+      !!process.env.CARVD_E2E_PROFILE_TOKEN &&
+      (await import('./reusableTestReset')).installReusableTestReset({
+        workerWindow: () => reusableWindow,
+        resetDocument: join(__dirname, 'splash.html'),
+        settle: async () => {
+          await pendingTextWrite;
+          if (pendingProfileOperations || pendingSaveDialogs.size || quitRequested || windowsAllowedToClose.size) {
+            throw new Error('Unresolved native operation during worker reset');
+          }
+        },
+        clearDialogQueues: () => {
+          queuedTestSaveDialogPaths.length = 0;
+          queuedTestOpenDialogPaths.length = 0;
+          return queuedTestSaveDialogPaths.length + queuedTestOpenDialogPaths.length;
+        }
+      });
+    const firstWindow = createWindow(undefined, reusable);
+    if (reusable) reusableWindow = firstWindow;
   }
 
   // Initialize auto-updater (skip in development and test)

@@ -3,6 +3,10 @@ const path = require('node:path');
 
 const outputRoots = ['out/main', 'out/preload'];
 const forbidden = [
+  'e2e:reset-profile',
+  'resetTestProfile',
+  'CARVD_E2E_PROFILE_TOKEN',
+  '--carvd-reusable-e2e',
   'analytics:test:set-mode',
   'analytics:test:get-state',
   'analytics:test:flush',
@@ -33,5 +37,5 @@ if (violations.length > 0) {
   console.error(`Production test-control boundary failed:\n${violations.join('\n')}`);
   process.exitCode = 1;
 } else {
-  console.log('Production build excludes analytics and licensing E2E controls.');
+  console.log('Production build excludes analytics, licensing and reusable-profile E2E controls.');
 }

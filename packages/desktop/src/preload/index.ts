@@ -1,12 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AnalyticsConsent, DesktopAnalyticsEvent } from '../shared/analytics';
 
+declare const __CARVD_LICENSE_FIXTURE__: boolean;
+
 const analyticsTestBridgeEnabled =
   import.meta.env.PRELOAD_VITE_ANALYTICS_E2E === '1' && process.argv.includes('--analytics-e2e-control');
 
 // Expose protected methods that allow the renderer process to use
 // ipcRenderer without exposing the entire object
 contextBridge.exposeInMainWorld('electronAPI', {
+  ...(typeof __CARVD_LICENSE_FIXTURE__ !== 'undefined' &&
+  __CARVD_LICENSE_FIXTURE__ &&
+  process.argv.includes('--carvd-reusable-e2e')
+    ? { resetTestProfile: () => ipcRenderer.invoke('e2e:reset-profile') }
+    : {}),
   // Project file operations
   onOpenProject: (callback: (filePath: string) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, filePath: string) => callback(filePath);
