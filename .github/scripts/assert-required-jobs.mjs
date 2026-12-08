@@ -9,7 +9,7 @@ function shardIndices(input = process.env.DESKTOP_SHARDS) {
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
-function requiredJobs(classifierResult, outputs) {
+export function requiredJobs(classifierResult, outputs) {
   if (classifierResult !== "success") {
     throw new Error(
       `changes: expected success, got ${classifierResult || "missing"}`,

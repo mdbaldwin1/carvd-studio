@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { generateKeyPairSync } = require('node:crypto');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
+const { shardArguments } = require('./desktop-shard.cjs');
 const desktop = path.resolve(__dirname, '..');
 const root = path.resolve(desktop, '../..');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-license-e2e-'));
@@ -285,7 +286,7 @@ async function main() {
   await run(process.execPath, [require.resolve('electron')], { env: testEnv });
   activeTests = startChild(
     process.execPath,
-    [require.resolve('@playwright/test/cli'), 'test', ...process.argv.slice(2)],
+    [require.resolve('@playwright/test/cli'), 'test', ...shardArguments(process.argv.slice(2), directory)],
     { cwd: desktop, env: testEnv, stdio: 'inherit' }
   );
   const result = await waitForWork(activeTests.completion);

@@ -193,6 +193,11 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     });
 
     electronLaunchCount++;
+    const launchLog = process.env.CARVD_E2E_LAUNCH_LOG;
+    if (launchLog) {
+      fs.mkdirSync(path.dirname(launchLog), { recursive: true });
+      fs.appendFileSync(launchLog, options.reusable ? 'reusable\n' : 'isolated\n');
+    }
     processHandle = electronApp.process();
     processHandle.stderr?.on('data', (chunk: Buffer) => {
       consoleMessages.push(`[main] ${chunk.toString()}`);

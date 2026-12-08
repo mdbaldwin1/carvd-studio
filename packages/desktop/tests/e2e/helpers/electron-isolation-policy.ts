@@ -150,15 +150,100 @@ const protectedPreloadOperations = {
   analyticsTestFlush: true
 } satisfies Record<Exclude<keyof ElectronAPI, RendererPreloadOperation> | AnalyticsTestOperation, true>;
 
-const lifecycleOperations = new Set([
-  'electronApp',
-  'processHandle',
-  'userDataDir',
-  'queueOpenPaths',
-  'queueSavePath',
-  'sendNativeMenuCommand',
-  ...Object.keys(protectedPreloadOperations)
-]);
+const harnessFunctions = new Set(['queueOpenPaths', 'queueSavePath', 'sendNativeMenuCommand']);
+const appHandles = new Set(['electronApp', 'processHandle', 'userDataDir']);
+
+function checkRendererAccess(file: string, source: string) {
+  // Bind only the spec itself. Local aliases resolve lexically without loading
+  // the app or its dependencies for each inventory check.
+  const options = { noLib: true, noResolve: true, target: ts.ScriptTarget.Latest };
+  const syntax = ts.createSourceFile(file, source, options.target, true);
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) => (name === file ? syntax : undefined);
+  const checker = ts.createProgram([file], options, host).getTypeChecker();
+  type Origin = 'preload' | 'app' | 'harness' | 'launch';
+  const bindings = new Map<ts.Symbol, Origin>();
+  function bind(name: ts.BindingName, origin?: Origin) {
+    const symbol = ts.isIdentifier(name) && checker.getSymbolAtLocation(name);
+    if (symbol && origin) bindings.set(symbol, origin);
+  }
+  function member(node: ts.PropertyAccessExpression | ts.ElementAccessExpression) {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
+  }
+  function origin(node?: ts.Expression): Origin | undefined {
+    if (!node) return;
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (symbol) return bindings.get(symbol);
+      if (node.text === 'launchElectronApp') return 'launch';
+      if (node.text === 'running') return 'app';
+      if (node.text === 'electronAPI') return 'preload';
+    }
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isAwaitExpression(node)
+    )
+      return origin(node.expression);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      if (member(node) === 'electronAPI') return 'preload';
+      if (origin(node.expression) === 'harness' && member(node) === 'launchElectronApp') return 'launch';
+    }
+    if (ts.isCallExpression(node) && origin(node.expression) === 'launch') return 'app';
+  }
+  function check(receiver: Origin | undefined, operation?: string) {
+    if (
+      (receiver === 'preload' && (!operation || Object.hasOwn(protectedPreloadOperations, operation))) ||
+      (receiver === 'app' && operation && appHandles.has(operation)) ||
+      (receiver === 'harness' && operation && harnessFunctions.has(operation))
+    )
+      throw new Error(`${file} uses ${operation ?? 'a computed preload operation'}, which requires isolation`);
+  }
+  function inspect(node: ts.Node): void {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    )
+      bind(node.left, origin(node.right));
+    if (
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      /(?:^|\/)electron-app(?:\.[tj]s)?$/.test(node.moduleSpecifier.text)
+    ) {
+      const imports = node.importClause?.namedBindings;
+      if (imports && ts.isNamespaceImport(imports)) bind(imports.name, 'harness');
+      if (imports && ts.isNamedImports(imports))
+        for (const item of imports.elements) {
+          const name = (item.propertyName ?? item.name).text;
+          check('harness', name);
+          if (name === 'launchElectronApp') bind(item.name, 'launch');
+        }
+    }
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const type = node.type?.getText(syntax);
+      const receiver =
+        type === 'ElectronAPI' ? 'preload' : type === 'RunningElectronApp' ? 'app' : origin(node.initializer);
+      bind(node.name, receiver);
+      if (ts.isObjectBindingPattern(node.name))
+        for (const field of node.name.elements) {
+          const name = field.propertyName ?? field.name;
+          if (!ts.isIdentifier(name) && !ts.isStringLiteralLike(name)) continue;
+          check(receiver, name.text);
+          if (name.text === 'electronAPI') bind(field.name, 'preload');
+          if (name.text === 'running') bind(field.name, 'app');
+        }
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
+      check(origin(node.expression), member(node));
+    if (ts.isCallExpression(node) && node.arguments.length && origin(node.expression) === 'launch')
+      throw new Error(`${file} requires isolation for custom Electron launch options`);
+    ts.forEachChild(node, inspect);
+  }
+  inspect(syntax);
+}
 
 export function validateElectronSpec(file: string, source: string) {
   const family = electronSpecFamilies[file];
@@ -170,27 +255,6 @@ export function validateElectronSpec(file: string, source: string) {
   if (isolation === 'isolated' && usesReusableFixture) {
     throw new Error(`${file} must remain isolated (${family})`);
   }
-  if (family === 'renderer') {
-    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-    function inspect(node: ts.Node): void {
-      const namedOperation =
-        ts.isIdentifier(node) ||
-        (ts.isStringLiteralLike(node) &&
-          (ts.isElementAccessExpression(node.parent) || ts.isBindingElement(node.parent)));
-      if (namedOperation && lifecycleOperations.has(node.text)) {
-        throw new Error(`${file} uses ${node.text}, which requires isolation`);
-      }
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'launchElectronApp' &&
-        node.arguments.length
-      ) {
-        throw new Error(`${file} requires isolation for custom Electron launch options`);
-      }
-      ts.forEachChild(node, inspect);
-    }
-    inspect(syntax);
-  }
+  if (family === 'renderer') checkRendererAccess(file, source);
   return { isolation, usesReusableFixture };
 }

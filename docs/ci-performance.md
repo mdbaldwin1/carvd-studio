@@ -4,7 +4,7 @@ The goal is a required PR check within **10 minutes of the first selected job st
 
 ## Validation profiles and path selection
 
-**Rollout status (December 8, 2026):** The accelerated workflows have landed on `develop` and have not yet been promoted to `main`. The current `main` workflow still has a push-triggered `Test` and a `Release` caller without an explicit profile. Branch protection already requires `PR Gate` on both branches; the next `develop` → `main` promotion will bring the new workflow definitions to `main`. The descriptions below apply to refs containing the accelerated workflows.
+**Rollout status (December 8, 2026).** `develop` uses the accelerated workflow and requires `PR Gate`. Until promotion, `main` uses the legacy push-triggered Test workflow and requires its seven legacy checks for hotfixes. Follow the [branch protection procedure](#branch-protection) during the next `develop` → `main` promotion.
 
 In the accelerated workflow, `Test` runs automatically on pull requests targeting `develop` or `main`, not on branch pushes. Superseded runs for the same PR are cancelled. Once promoted to `main`, `Release` invokes `Test` with `profile: release` on pushes to `main` (or a release dispatch); the release's packaging and publication steps wait for validation and credential checks.
 
@@ -27,7 +27,7 @@ The selected jobs are:
 
 The classifier runs Node contract tests in every profile. `PR Gate` always runs after its dependencies, explicitly requiring success for selected jobs and `skipped` for unselected jobs. An absent/invalid classification, missing required job, cancellation, unexpected skip, failure, or missing timing evidence blocks the gate. The gate also validates each expected matrix job independently using the current run attempt's Actions job records.
 
-The release profile selects **all** fast suites regardless of changes, including API, desktop unit/lint/typecheck/format/package smoke, and website unit/lint/typecheck/format/E2E/commerce/privacy. It skips the PR shards and runs exactly one unsharded Electron E2E suite per OS: Ubuntu 24.04 (displayed as `ubuntu-latest`), macOS, and Windows. CI mode fails tests that pass only on retry. The release timing budget is informational, not a ten-minute cutoff.
+The release profile selects **all** fast suites regardless of changes, including API, desktop unit/lint/typecheck/format/package smoke, and website unit/lint/typecheck/format/E2E/commerce/privacy. It skips the PR shards and runs exactly one unsharded Electron E2E suite per OS: Ubuntu 24.04 (displayed as `ubuntu-latest`), macOS, and Windows. Desktop Electron CI fails a test that passes only on retry. The release timing budget is informational, not a ten-minute cutoff.
 
 ### Validate release coverage without publishing
 
@@ -49,6 +49,13 @@ The [budget checker](../.github/scripts/check-ci-budget.mjs) records:
 
 See the `CI timing` section of the Actions run summary for the exact assertion-time values, jobs sorted by duration, and timing JSON. The `PR Gate` job's completion timestamp is a slightly later, conservative measure of when the actual check became ready. Both report styles are useful; do not mix them when comparing runs.
 
+The gate also reports the following observations in Markdown and JSON.
+
+- Per-job setup and test seconds sum completed, named Actions steps in each category. Build, lint, upload, cleanup and orchestration can account for the remaining wall time. The desktop test step includes fixture provisioning, the Electron build and Playwright. Blank cells indicate unavailable or inapplicable measurements.
+- Shard balance uses complete selected shard job wall times. The report shows the median, largest absolute percentage deviation, and each shard outside ±20% of the median.
+- The launch helper counts successful Electron process launches (isolated and reusable), including retries. Each desktop job uploads its small launch log and reusable-worker records. The gate downloads only metrics for the current attempt, checks reusable launches against worker reports, and shows how many selected desktop jobs contributed. A partial total counts observed jobs only. A missing total is displayed as unavailable.
+- Informational P95 uses elapsed time from Actions run creation to the completed `PR Gate`. The gate reads the most recent 30 successful pull-request runs of this workflow and takes the latest 20 with a successful desktop shard and the same executed `test.yml` Git blob. The timing step name records the blob from the checked-out merge revision. Older, unmarked runs and docs-only runs do not contribute. With 20 observations the nearest-rank P95 is the 19th shortest duration. Smaller samples show **insufficient history** with the count. An unavailable history API is explicitly reported. The 600-second hard check always uses required jobs from the current attempt.
+
 Measured on December 8, 2026 (UTC), using Actions run creation, first selected job start, and completed gate timestamps:
 
 | PR/run                                                                      | Shards | Event    | First start | Gate complete | Initial queue | Execution to completion | Event to completion |
@@ -59,11 +66,23 @@ Measured on December 8, 2026 (UTC), using Actions run creation, first selected j
 
 All selected jobs succeeded in these runs. #501 was desktop-only: API and website jobs were skipped. #500 and #502 selected all surfaces. #501's exact execution to budget assertion was 466.966s; #502's was 413.633s. In #502, the six-shard local discovery counts were 44/44/44/43/43/43: all 261 cases assigned exactly once, without reducing coverage. The hosted shard job durations in shard order were 342/264/249/354/241/203s; the slowest was 354s, below the 480s timeout. The API job took 376s, longer than any desktop shard.
 
-An [earlier four-shard run of #502](https://github.com/mdbaldwin1/carvd-studio/actions/runs/47992875548) assigned 73 cases to one shard; it was cancelled at the eight-minute job timeout and the gate failed. The switch to six shards resolved the timeout without relaxing the budget or omitting tests. The six-shard run still has duration variance despite balanced counts (median 256.5s; the slowest was about 38% above median). Use the investigation procedure below to monitor and tune that variance; passing the hard budget does not mean shard costs are identical.
+An [earlier four-shard run of #502](https://github.com/mdbaldwin1/carvd-studio/actions/runs/47992875548) assigned 73 cases to one shard; it was cancelled at the eight-minute job timeout and the gate failed. The switch to six shards resolved the timeout without relaxing the budget or omitting tests. The six-shard run still has duration variance despite balanced counts (median 256.5s; the slowest was about 38% above median). The default partition now groups whole specs using those six hosted blob reports. It assigns the most expensive spec first to the lightest shard, including new specs at the median measured spec cost until refreshed. The predicted test workloads are 176.9–178.6 seconds across six shards. Hosted job wall times also include setup and fixture overhead; qualify the ±20% target on a subsequent hosted run.
 
 ### Branch protection
 
-PRs #499, #500, #501, and #502 were merged into `develop`. Both `develop` and `main` now require the single stable `PR Gate` context from GitHub Actions (app ID `15368`), with strict required checks (up-to-date base), administrator enforcement, and conversation resolution retained. Variable shard names and individually skipped checks should not become required branch-protection contexts. Do not bypass a failed or pending gate; wait for a successful check from the current commit.
+The current `develop` rule requires only `PR Gate` from GitHub Actions (app ID `15368`). The current `main` rule requires `Unit & Integration Tests`, `E2E Tests (ubuntu-latest)`, `E2E Tests (macos-latest)`, `E2E Tests (windows-latest)`, `Lint & Type Check`, `Website Unit Tests`, and `Website E2E Tests` from that app. Both branches retain strict required checks, administrator enforcement and required conversation resolution.
+
+1. Inspect both rules before promotion. In the promotion PR, verify a standalone successful `PR Gate` from the `Test` workflow on the current commit. Coordinate the switch with promotion so hotfixes from the legacy `main` retain satisfiable checks.
+2. Once the promotion PR emits that context, the branch administrator can switch `main` to require only `PR Gate` from app `15368` for the cutover, retaining the other protection settings. Merge through the normal protected PR workflow. If the candidate does not emit the gate, retain the legacy rule and investigate the workflow.
+3. After promotion, verify the protected rule and confirm the next PR based on the promoted `main` emits `PR Gate`. Use these read-only commands with the promotion or hotfix PR number.
+
+```bash
+for branch in develop main; do
+  gh api "repos/{owner}/{repo}/branches/$branch/protection" \
+    --jq '{strict:.required_status_checks.strict, checks:.required_status_checks.checks, admins:.enforce_admins.enabled, conversations:.required_conversation_resolution.enabled}'
+done
+gh pr checks <pr-number> --json name,workflow,state,link
+```
 
 ## Reproduce a desktop shard locally
 
@@ -73,9 +92,9 @@ Use Node from `.nvmrc`, `npm ci`, and PostgreSQL client/server binaries (`initdb
 npm ci
 npx --no-install playwright install-deps chromium
 export PATH="$(pg_config --bindir):$PATH"
-CI=true NODE_ENV=test PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/shard-2 \
+CI=true NODE_ENV=test PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/shard-2 PLAYWRIGHT_BLOB_OUTPUT_NAME=report-2.zip \
   xvfb-run --auto-servernum npm run test:e2e:shard --workspace=@carvd/desktop -- \
-  --shard=2/6 --output=test-results/shard-2
+  --weighted-shard=2/6 --output=test-results/shard-2
 ```
 
 On macOS or Windows, use the same npm command and environment variables for the desired shell, omitting `xvfb-run`. To run the full suite locally, run `npm run test:e2e --workspace=@carvd/desktop` (under Xvfb on headless Linux). The licensing runner [test-license-flow.cjs](../packages/desktop/scripts/test-license-flow.cjs) is required: every shard provisions a separate disposable PostgreSQL database, loopback HTTPS license service, CA/signing trust, and builds an E2E-specific Electron app before launching Playwright. Never reuse a built E2E app across shards, point the fixture at a live service, or invoke bare Playwright for actual E2E execution. CI uses one Playwright worker per shard. Local discovery only (does not execute the application or require fixture trust) can be checked with:
@@ -83,20 +102,30 @@ On macOS or Windows, use the same npm command and environment variables for the 
 ```bash
 cd packages/desktop
 npx --no-install playwright test --list
-npx --no-install playwright test --list --shard=2/6
+node scripts/desktop-shard.cjs 2 > /tmp/carvd-shard-2.txt
+npx --no-install playwright test --list --test-list=/tmp/carvd-shard-2.txt
+node --test scripts/desktop-shard.node-test.cjs
 ```
 
-Compare the union of all six shard lists with the full list, checking for missing or duplicate case identities.
+The Node test compares the six list outputs against the unsharded Playwright inventory and rejects any missing or repeated case. Counts other than six continue to use Playwright’s native sharding. To refresh the checked-in spec weights, download all six blob artifacts from the same successful Linux attempt into one directory. Run the following commands from `packages/desktop`, review the diff, and rerun discovery and a hosted desktop PR. The input should include all specs, platform skips and normal first-attempt durations.
+
+```bash
+PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/carvd-hosted.json npx --no-install playwright merge-reports --reporter=json /path/to/all-blob-zips
+node scripts/desktop-shard.cjs --weights /tmp/carvd-hosted.json > /tmp/carvd-new-weights.json
+cp /tmp/carvd-new-weights.json scripts/desktop-shard-weights.json
+node --test scripts/desktop-shard.node-test.cjs
+```
 
 ### Reports and diagnostics
 
 The local output paths below are relative to `packages/desktop`. GitHub stores these artifacts for seven days. Download artifacts for the correct **run attempt**, not a mixture of reruns.
 
-| Artifact in Actions                           | Source directory        | Contents                                                                                                                     |
-| --------------------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `desktop-blob-shard-N-attempt-A`              | `blob-report/shard-N/`  | Raw Playwright blob report (missing blob fails the upload)                                                                   |
-| `desktop-diagnostics-shard-N-attempt-A`       | `test-results/shard-N/` | Failure output, traces on first retry, failure screenshots/videos, reusable worker launch metrics under `electron-launches/` |
-| `playwright-report-OS` (release profile only) | `playwright-report/`    | Full OS-specific HTML report                                                                                                 |
+| Artifact in Actions                                                  | Source directory                                                               | Contents                                                     |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `desktop-blob-shard-N-attempt-A`                                     | `blob-report/shard-N/`                                                         | Raw Playwright blob report (missing blob fails the upload)   |
+| `desktop-diagnostics-shard-N-attempt-A`                              | `test-results/shard-N/`                                                        | Failure output and launch records under `electron-launches/` |
+| `desktop-metrics-shard-N-attempt-A` / `desktop-metrics-OS-attempt-A` | `test-results/shard-N/electron-launches/` or `test-results/electron-launches/` | Successful launches and per-reusable-worker counters         |
+| `playwright-report-OS` (release profile only)                        | `playwright-report/`                                                           | Full OS-specific HTML report                                 |
 
 Uploads are attempted even when tests fail; a timed-out or cancelled job may not reach its upload steps. For a combined PR report, download/unzip all blob artifacts from a single attempt into a directory, then run Playwright's report merger from the desktop workspace:
 
@@ -116,7 +145,7 @@ The reusable worker launches one Electron process and resets before each test: d
 
 ## Investigating budget regressions
 
-1. Start with the current attempt's gate summary and timing JSON. Distinguish initial runner queue from execution, and check job conclusions and per-job start/end times. A long pause after the classifier is part of the hard limit.
+1. For a missing classifier, selected job or matrix member after a partial rerun, open the Actions run and choose **Re-run all jobs** (CLI: `gh run rerun <run-id>`). Re-running only failed jobs leaves successful jobs in the previous attempt. The gate needs one complete attempt for its hard clock. Start with the current attempt's gate summary and timing JSON. Distinguish initial runner queue from execution, and check job conclusions and per-job start/end times. A long pause after the classifier is part of the hard limit.
 2. Identify the critical path and inspect step logs for dependency installation/cache misses, fixture provisioning/build, test runtime/retries, and artifact upload/cleanup. If API, website, or packaging is now the slowest job, inspect that job rather than adding Electron runners blindly.
 3. For shards, compare discovered test counts, durations against the median, raw blob timings, and diagnostics. Verify reusable worker metrics still report one launch per worker and ensure isolation/reset tests pass. If a shard hits eight minutes or differs by more than 20% from the median, investigate and tune shard count or workload balance as needed and rerun on a real PR; equal case counts do not guarantee equal run times.
 4. Test alternative counts with `gh workflow run test.yml --ref <branch> -f profile=pr -f desktop_shards=<count>` (manual PR profile selects all surfaces if there is no PR merge base). Verify the union of shard lists is the full inventory exactly once, all expected jobs pass, and the ten-minute gate still passes. Update workflow input defaults, the gate script's default, and their contract tests together if the chosen default changes.

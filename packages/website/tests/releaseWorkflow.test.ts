@@ -191,10 +191,9 @@ describe("release publication gates", () => {
     const shard = steps.find((step) =>
       step.run?.includes("npm run test:e2e:shard"),
     );
-    expect(shard?.run).toContain(
-      'npm run test:e2e:shard --workspace=@carvd/desktop -- --shard="$SHARD/$COUNT"',
-    );
+    expect(shard?.run).toContain('--weighted-shard="$SHARD/$COUNT"');
     expect(shard?.env).toMatchObject({
+      PLAYWRIGHT_BLOB_OUTPUT_NAME: "report-${{ matrix.shard }}.zip",
       SHARD: "${{ matrix.shard }}",
       COUNT: "${{ strategy.job-total }}",
     });
@@ -202,6 +201,41 @@ describe("release publication gates", () => {
     expect(manifest.scripts["test:e2e:shard"]).toMatch(
       /^node scripts\/test-license-flow\.cjs(?: |$)/,
     );
+  });
+
+  it("keeps optional history and launch metrics separate from mandatory current-attempt evidence", () => {
+    const gate = tests.jobs["pr-gate"];
+    expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
+    const download = gate.steps.find((s: { uses?: string }) =>
+      s.uses?.startsWith("actions/download-artifact@"),
+    );
+    expect(download).toMatchObject({
+      "continue-on-error": true,
+      with: {
+        pattern: "desktop-metrics-*-attempt-${{ github.run_attempt }}",
+        path: "${{ runner.temp }}/ci-metrics",
+      },
+    });
+    const history = gate.steps.find((s: { run?: string }) =>
+      s.run?.includes("ci-observations.mjs"),
+    );
+    expect(history["continue-on-error"]).toBe(true);
+    const current = gate.steps.find((s: { id?: string }) => s.id === "timings");
+    expect(current.name).toContain("needs.changes.outputs.workflow_revision");
+    expect(current.run).toContain("/attempts/$GITHUB_RUN_ATTEMPT/jobs");
+    expect(current.run).toContain("steps");
+    expect(current["continue-on-error"]).not.toBe(true);
+    for (const name of ["desktop-pr-e2e", "desktop-release-e2e"]) {
+      const metric = tests.jobs[name].steps.find(
+        (s: { with?: { name?: string } }) =>
+          s.with?.name?.startsWith("desktop-metrics-"),
+      );
+      expect(metric).toMatchObject({
+        if: "always()",
+        "continue-on-error": true,
+      });
+      expect(metric.with.path).toMatch(/electron-launches\/$/);
+    }
   });
 
   it("runs the complete desktop suite once on each release platform", () => {

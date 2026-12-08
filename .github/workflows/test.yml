@@ -34,6 +34,7 @@ jobs:
     name: Classify Changes
     runs-on: ubuntu-24.04
     outputs:
+      workflow_revision: ${{ steps.matrix.outputs.workflow_revision }}
       shard_indices: ${{ steps.matrix.outputs.indices }}
       profile: ${{ steps.classify.outputs.profile }}
       desktop: ${{ steps.classify.outputs.desktop }}
@@ -58,6 +59,7 @@ jobs:
           DESKTOP_SHARDS: ${{ inputs.desktop_shards }}
         run: |
           indices="$(node .github/scripts/assert-required-jobs.mjs --shard-indices)"
+          echo "workflow_revision=$(git rev-parse HEAD:.github/workflows/test.yml)" >> "$GITHUB_OUTPUT"
           echo "indices=$indices" >> "$GITHUB_OUTPUT"
       - name: Classify affected surfaces
         id: classify
@@ -161,6 +163,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify weighted desktop shard discovery
+        run: node --test packages/desktop/scripts/desktop-shard.node-test.cjs
       - name: Run unit tests
         run: npm run test:unit --workspace=@carvd/desktop
         env:
@@ -204,10 +208,12 @@ jobs:
           NODE_ENV: test
           SHARD: ${{ matrix.shard }}
           COUNT: ${{ strategy.job-total }}
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/shard-${{ matrix.shard }}/electron-launches/desktop-metrics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.log
+          PLAYWRIGHT_BLOB_OUTPUT_NAME: report-${{ matrix.shard }}.zip
           PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/shard-${{ matrix.shard }}
         run: >-
           xvfb-run --auto-servernum npm run test:e2e:shard --workspace=@carvd/desktop --
-          --shard="$SHARD/$COUNT" --output="test-results/shard-$SHARD"
+          --weighted-shard="$SHARD/$COUNT" --output="test-results/shard-$SHARD"
       - name: Upload raw shard report
         if: always()
         uses: actions/upload-artifact@v7
@@ -215,6 +221,15 @@ jobs:
           name: desktop-blob-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: packages/desktop/blob-report/shard-${{ matrix.shard }}/
           if-no-files-found: error
+          retention-days: 7
+      - name: Upload Electron launch measurements
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-metrics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/shard-${{ matrix.shard }}/electron-launches/
+          if-no-files-found: warn
           retention-days: 7
       - name: Upload shard failure diagnostics
         if: always()
@@ -297,6 +312,7 @@ jobs:
         env:
           CI: true
           NODE_ENV: "test"
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/electron-launches/desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}.log
 
       - name: Run E2E tests (macOS/Windows)
         if: runner.os != 'Linux'
@@ -304,6 +320,17 @@ jobs:
         env:
           CI: true
           NODE_ENV: "test"
+          CARVD_E2E_LAUNCH_LOG: ${{ github.workspace }}/packages/desktop/test-results/electron-launches/desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}.log
+
+      - name: Upload Electron launch measurements
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-metrics-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/electron-launches/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload test results
         if: always()
@@ -534,7 +561,22 @@ jobs:
               "website-commerce-privacy": "${{ needs.website-commerce-privacy.result }}"
             }
         run: node .github/scripts/assert-required-jobs.mjs
-      - name: Read workflow run and job timings
+      - name: Read recent desktop PR timing history
+        if: always() && needs.changes.outputs.profile == 'pr'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REVISION: ${{ needs.changes.outputs.workflow_revision }}
+        run: node .github/scripts/ci-observations.mjs
+      - name: Collect current-attempt Electron launch measurements
+        if: always() && needs.changes.outputs.desktop == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-metrics-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics
+      - name: Read workflow run and job timings (${{ needs.changes.outputs.workflow_revision }})
         id: timings
         if: always()
         env:
@@ -545,7 +587,7 @@ jobs:
           event_at="$(gh api "$run" --jq .created_at)"
           echo "event_at=$event_at" >> "$GITHUB_OUTPUT"
           gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
-            jq -s '[.[].jobs[] | {name, conclusion, started_at, completed_at}]' > "$RUNNER_TEMP/ci-jobs.json"
+            jq -s '[.[].jobs[] | {name, conclusion, started_at, completed_at, steps}]' > "$RUNNER_TEMP/ci-jobs.json"
       - name: Check execution budget
         if: always()
         env:
