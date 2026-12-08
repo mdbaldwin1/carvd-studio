@@ -170,7 +170,7 @@ test.describe('legacy migration through the real local API', () => {
     expect(migrated.license_certificate).toEqual(expect.any(String));
     expect(migrated.license_instance_id).toBeUndefined();
     expect(migrated.license_migration_pending).toBeUndefined();
-    await closeElectronApp(running, { removeUserData: false });
+    await closeElectronApp(running, { removeUserData: false, gracefulShutdown: true });
     running = undefined;
     await licenseFixture({ action: 'mode', key, mode: 'offline' });
     const beforeOffline = await licenseFixture({ action: 'count', key });
@@ -191,13 +191,13 @@ test.describe('legacy migration through the real local API', () => {
     running = await launchElectronApp({ userDataDir: directory });
     await expectLicenseMode(running.window, 'licensed');
     expect(readLicenseProfile(directory).license_migration_pending).toBe(true);
-    await closeElectronApp(running, { removeUserData: false });
+    await closeElectronApp(running, { removeUserData: false, gracefulShutdown: true });
     running = undefined;
     await licenseFixture({ action: 'mode', key, mode: 'revoked' });
     running = await launchElectronApp({ userDataDir: directory });
     await expectLicenseMode(running.window, 'free');
     expect(readLicenseProfile(directory).license_migration_rejected).toBe(true);
-    await closeElectronApp(running, { removeUserData: false });
+    await closeElectronApp(running, { removeUserData: false, gracefulShutdown: true });
     running = undefined;
     await licenseFixture({ action: 'mode', key, mode: 'offline' });
     running = await launchElectronApp({ userDataDir: directory });
@@ -210,7 +210,7 @@ test.describe('legacy migration through the real local API', () => {
       seedLegacyProfile(directory, key);
       running = await launchElectronApp({ userDataDir: directory });
       await expectLicenseMode(running.window, 'licensed');
-      await closeElectronApp(running, { removeUserData: false });
+      await closeElectronApp(running, { removeUserData: false, gracefulShutdown: true });
       running = undefined;
       const profile = readLicenseProfile(directory);
       if (mutation === 'wrong-device') profile.license_installation_id = randomUUID();

@@ -313,10 +313,6 @@ async function closeElectronProcess(
   // app.quit can dispose Playwright's channel before afterEach. Its original
   // ChildProcess still owns the authoritative exit status and exit event.
   const proc = processHandle ?? electronApp.process();
-  if (proc.exitCode !== null || proc.signalCode !== null) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
-  let shutdownDeadlineReached = false;
   // Opt-in functional testing only: this host independently reproduces Electron's
   // post-quit native hang without Carvd or Playwright. Never relax the default gate.
   const allowPostQuitCleanup =
@@ -325,6 +321,32 @@ async function closeElectronProcess(
     !!runtime &&
     runtime.bundleId.startsWith('com.carvd-studio.e2e.') &&
     proc.spawnfile === runtime.executablePath;
+  const assertSuccessfulExit = () => {
+    if (proc.exitCode === null && proc.signalCode === null) return;
+    if (proc.exitCode === 0 && proc.signalCode === null) return;
+    // This opt-in macOS-only path is allowed only after both JavaScript
+    // shutdown milestones completed; its owned SIGKILL cleans up a native
+    // Electron process that remained after Node had already exited normally.
+    if (
+      allowPostQuitCleanup &&
+      quitEvidence?.quit === true &&
+      quitEvidence.nodeExit === true &&
+      proc.exitCode === null &&
+      proc.signalCode === 'SIGKILL'
+    )
+      return;
+    if (proc.signalCode !== null) {
+      throw new Error(`Test Electron PID ${proc.pid} terminated by signal ${proc.signalCode}`);
+    }
+    throw new Error(`Test Electron PID ${proc.pid} exited with exit code ${proc.exitCode}`);
+  };
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    assertSuccessfulExit();
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+  let shutdownDeadlineReached = false;
   const exited = new Promise<void>((resolve) => {
     // The process can exit between the check above and this listener.
     if (proc.exitCode !== null || proc.signalCode !== null) {
@@ -468,6 +490,7 @@ async function closeElectronProcess(
     if (timer) clearTimeout(timer);
     if (diagnosticTimer) clearTimeout(diagnosticTimer);
   }
+  assertSuccessfulExit();
 }
 
 export async function getMainWindow(electronApp: ElectronApplication): Promise<Page> {

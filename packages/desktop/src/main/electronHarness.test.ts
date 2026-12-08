@@ -90,6 +90,22 @@ test('dedicated lifecycle coverage explicitly exercises graceful production quit
   expect(calls).not.toContain('exit');
 });
 
+test('teardown rejects an already-exited child with a nonzero code', async () => {
+  const { running, proc } = fakeRunning();
+  proc.exitCode = 17;
+  await expect(closeElectronApp(running)).rejects.toThrow('exit code 17');
+  expect(fs.existsSync(running.userDataDir)).toBe(true);
+  fs.rmSync(running.userDataDir, { recursive: true, force: true });
+});
+
+test('teardown rejects an already-exited child terminated by a signal', async () => {
+  const { running, proc } = fakeRunning();
+  proc.signalCode = 'SIGABRT';
+  await expect(closeElectronApp(running)).rejects.toThrow('signal SIGABRT');
+  expect(fs.existsSync(running.userDataDir)).toBe(true);
+  fs.rmSync(running.userDataDir, { recursive: true, force: true });
+});
+
 test('launches without the local licensing fixture fail before the Electron boundary', async () => {
   vi.stubEnv('CARVD_E2E_LICENSE_URL', undefined);
   vi.stubEnv('NODE_EXTRA_CA_CERTS', undefined);

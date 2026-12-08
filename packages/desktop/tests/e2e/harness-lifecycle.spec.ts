@@ -20,6 +20,9 @@ test('isolated runtime launches and gracefully exits without touching generic El
   const running = await launchElectronApp();
   const proc = running.electronApp.process();
   try {
+    await running.electronApp.evaluate(({ app }) => {
+      app.once('before-quit', () => process.stderr.write('CARVD_HARNESS_GRACEFUL_BEFORE_QUIT\n'));
+    });
     await createBlankProject(running.window, 'Isolated Graceful Shutdown');
     if (process.platform === 'darwin') {
       expect(running.runtime?.bundleId).toMatch(/^com\.carvd-studio\.e2e\./);
@@ -35,6 +38,7 @@ test('isolated runtime launches and gracefully exits without touching generic El
   }
   expect(proc.exitCode).toBe(0);
   expect(proc.signalCode).toBeNull();
+  expect(running.consoleMessages.join('')).toContain('CARVD_HARNESS_GRACEFUL_BEFORE_QUIT');
   expect(
     running.consoleMessages.filter((message) => /FATAL|GPU process exited unexpectedly|SIGSEGV|SIGTRAP/.test(message))
   ).toEqual([]);
