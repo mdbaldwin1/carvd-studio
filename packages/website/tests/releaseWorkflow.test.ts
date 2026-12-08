@@ -188,6 +188,15 @@ describe("release publication gates", () => {
     expect(
       steps.some((step) => step.uses?.startsWith("actions/download-artifact@")),
     ).toBe(false);
+    const prepare = steps.find((step) =>
+      step.run?.includes("playwright install-deps chromium"),
+    );
+    expect(prepare?.run).toContain(
+      "timeout 90 npx --no-install playwright install-deps chromium",
+    );
+    expect(prepare?.run).toContain(
+      "Proceeding with hosted-runner dependencies",
+    );
     const shard = steps.find((step) =>
       step.run?.includes("npm run test:e2e:shard"),
     );
@@ -201,6 +210,34 @@ describe("release publication gates", () => {
     expect(manifest.scripts["test:e2e:shard"]).toMatch(
       /^node scripts\/test-license-flow\.cjs(?: |$)/,
     );
+  });
+
+  it.each(["website-e2e", "website-commerce-privacy"])(
+    "bounds Playwright OS dependency setup for %s without skipping Chromium installation",
+    (jobName) => {
+      const steps = tests.jobs[jobName].steps as { run?: string }[];
+      const install = steps.find((step) =>
+        step.run?.includes("playwright install-deps chromium"),
+      );
+      expect(install?.run).toContain(
+        "timeout 90 npx playwright install-deps chromium",
+      );
+      expect(install?.run).toContain(
+        "Proceeding with hosted-runner dependencies",
+      );
+      expect(install?.run).toContain("npx playwright install chromium");
+      expect(install?.run).not.toContain("install --with-deps chromium");
+    },
+  );
+
+  it("uses the hosted PostgreSQL client before attempting a bounded fallback install", () => {
+    const steps = tests.jobs["api-tests"].steps as { run?: string }[];
+    const install = steps.find((step) =>
+      step.run?.includes("postgresql-client"),
+    );
+    expect(install?.run).toContain("if ! command -v psql");
+    expect(install?.run).toContain("timeout 90 bash -c");
+    expect(install?.run).toContain("command -v psql");
   });
 
   it("keeps optional history and launch metrics separate from mandatory current-attempt evidence", () => {
