@@ -1,28 +1,16 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
 import {
   clickMenuItem,
-  closeElectronApp,
   getCanvasPoint,
   getProjectSnapshot,
-  launchElectronApp,
   openSelectionContextMenu,
   rightClickCanvas,
-  seedProject,
-  type RunningElectronApp
+  seedProject
 } from './helpers/electron-app';
 
 test.describe('Context menu matrix', () => {
-  let running: RunningElectronApp;
-
-  test.beforeEach(async () => {
-    running = await launchElectronApp();
-  });
-
-  test.afterEach(async () => {
-    await closeElectronApp(running);
-  });
-
-  test('shows and applies the single selected part menu', async () => {
+  test('shows and applies the single selected part menu', async ({ running }) => {
     await seedProject(running.window, 'stocked-one-part');
     await openSelectionContextMenu(running.window);
     const menu = running.window.getByRole('menu');
@@ -42,7 +30,7 @@ test.describe('Context menu matrix', () => {
       .toBe(1);
   });
 
-  test('shows and applies the multiple selected parts menu', async () => {
+  test('shows and applies the multiple selected parts menu', async ({ running }) => {
     await seedProject(running.window, 'two-parts');
     await openSelectionContextMenu(running.window);
     const menu = running.window.getByRole('menu');
@@ -55,7 +43,7 @@ test.describe('Context menu matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(running.window)).groups.length).toBe(1);
   });
 
-  test('shows and applies the single selected group menu', async () => {
+  test('shows and applies the single selected group menu', async ({ running }) => {
     await seedProject(running.window, 'one-group');
     await openSelectionContextMenu(running.window);
     const menu = running.window.getByRole('menu');
@@ -67,7 +55,7 @@ test.describe('Context menu matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(running.window)).groups.length).toBe(0);
   });
 
-  test('shows and applies the multiple selected groups menu', async () => {
+  test('shows and applies the multiple selected groups menu', async ({ running }) => {
     await seedProject(running.window, 'two-groups');
     await openSelectionContextMenu(running.window);
     const menu = running.window.getByRole('menu');
@@ -81,7 +69,7 @@ test.describe('Context menu matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(running.window)).groups.length).toBe(1);
   });
 
-  test('shows and applies the mixed selected parts and groups menu', async () => {
+  test('shows and applies the mixed selected parts and groups menu', async ({ running }) => {
     await seedProject(running.window, 'mixed-part-and-group');
     await openSelectionContextMenu(running.window);
     const menu = running.window.getByRole('menu');
@@ -95,7 +83,7 @@ test.describe('Context menu matrix', () => {
     expect(snapshot.groupMembers.filter((member) => member.groupId === snapshot.groups[0].id)).toHaveLength(2);
   });
 
-  test('shows and applies background menu actions from a real right click', async () => {
+  test('shows and applies background menu actions from a real right click', async ({ running }) => {
     await seedProject(running.window, 'one-part');
 
     const point = await getCanvasPoint(running.window, 0.15, 0.8);
@@ -111,7 +99,7 @@ test.describe('Context menu matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(running.window)).snapGuides.length).toBe(1);
   });
 
-  test('shows and applies guide menu actions', async () => {
+  test('shows and applies guide menu actions', async ({ running }) => {
     await seedProject(running.window, 'guide');
     await running.window.evaluate(() => {
       const guide = window.useProjectStore.getState().snapGuides[0];

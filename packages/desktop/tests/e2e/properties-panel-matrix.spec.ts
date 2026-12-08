@@ -1,24 +1,9 @@
-import { expect, test } from '@playwright/test';
-import {
-  closeElectronApp,
-  getProjectSnapshot,
-  launchElectronApp,
-  seedProject,
-  type RunningElectronApp
-} from './helpers/electron-app';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
+import { getProjectSnapshot, seedProject } from './helpers/electron-app';
 
 test.describe('properties panel matrix', () => {
-  let running: RunningElectronApp;
-
-  test.beforeEach(async () => {
-    running = await launchElectronApp();
-  });
-
-  test.afterEach(async () => {
-    await closeElectronApp(running);
-  });
-
-  test('single part properties edit grain direction, color, assigned stock, and notes', async () => {
+  test('single part properties edit grain direction, color, assigned stock, and notes', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'one-part');
     const stockId = await addProjectStock(window, 'Properties Cherry', '#884422');
@@ -43,7 +28,7 @@ test.describe('properties panel matrix', () => {
     );
   });
 
-  test('custom colors can be added from color controls and reused', async () => {
+  test('custom colors can be added from color controls and reused', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'one-part');
     await window.evaluate(() => {
@@ -62,7 +47,7 @@ test.describe('properties panel matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(window)).parts[0].color).toBe('#345678');
   });
 
-  test('multi-selection properties apply shared editable fields to all selected parts', async () => {
+  test('multi-selection properties apply shared editable fields to all selected parts', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'two-parts');
     const stockId = await addProjectStock(window, 'Batch Maple', '#ddaa66');
@@ -78,7 +63,7 @@ test.describe('properties panel matrix', () => {
     await expect.poll(async () => (await getProjectSnapshot(window)).parts.length).toBe(4);
   });
 
-  test('free mode hides or blocks grain controls', async () => {
+  test('free mode hides or blocks grain controls', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'stocked-one-part');
     await window.evaluate(() => {
