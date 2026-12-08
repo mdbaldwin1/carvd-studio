@@ -321,6 +321,7 @@ async function closeElectronProcess(
     !!runtime &&
     runtime.bundleId.startsWith('com.carvd-studio.e2e.') &&
     proc.spawnfile === runtime.executablePath;
+  let teardownSentPostQuitKill = false;
   const assertSuccessfulExit = () => {
     if (proc.exitCode === null && proc.signalCode === null) return;
     if (proc.exitCode === 0 && proc.signalCode === null) return;
@@ -329,6 +330,7 @@ async function closeElectronProcess(
     // Electron process that remained after Node had already exited normally.
     if (
       allowPostQuitCleanup &&
+      teardownSentPostQuitKill &&
       quitEvidence?.quit === true &&
       quitEvidence.nodeExit === true &&
       proc.exitCode === null &&
@@ -471,7 +473,8 @@ async function closeElectronProcess(
         reason: 'Native process remained after the 30s strict shutdown deadline'
       })
     );
-    if (!proc.kill('SIGKILL')) throw error;
+    teardownSentPostQuitKill = proc.kill('SIGKILL');
+    if (!teardownSentPostQuitKill) throw error;
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([

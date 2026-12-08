@@ -248,6 +248,33 @@ test.each([true, false])('opt-in cleanup requires both shutdown milestones: %s',
   fs.rmSync(runtimeDirectory, { recursive: true, force: true });
 });
 
+test.runIf(process.platform === 'darwin')(
+  'opt-in cleanup rejects an external SIGKILL even when shutdown milestones were observed',
+  async () => {
+    vi.stubEnv('CARVD_E2E_ALLOW_POST_QUIT_CLEANUP', '1');
+    const { running, proc } = fakeRunning();
+    const runtimeDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'carvd-cleanup-unit-runtime-'));
+    running.runtime = {
+      directory: runtimeDirectory,
+      executablePath: path.join(runtimeDirectory, 'Electron'),
+      loaderPath: 'test',
+      bundleId: 'com.carvd-studio.e2e.unit'
+    };
+    Object.assign(proc, {
+      spawnfile: running.runtime.executablePath,
+      signalCode: 'SIGKILL'
+    });
+    running.quitEvidence = { quit: true, nodeExit: true };
+
+    await expect(closeElectronApp(running, { gracefulShutdown: true })).rejects.toThrow('signal SIGKILL');
+    expect(proc.kill).not.toHaveBeenCalled();
+    expect(fs.existsSync(running.userDataDir)).toBe(true);
+
+    fs.rmSync(running.userDataDir, { recursive: true, force: true });
+    fs.rmSync(runtimeDirectory, { recursive: true, force: true });
+  }
+);
+
 test.runIf(process.platform === 'darwin').each(['missing', 'empty', 'stack'] as const)(
   'slow-quit diagnostics distinguish command success from a captured %s report',
   async (report) => {
