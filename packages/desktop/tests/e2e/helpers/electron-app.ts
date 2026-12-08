@@ -885,28 +885,59 @@ export async function getResizeHandleCanvasPoint(
   await page.waitForFunction(() => typeof window.__carvdE2E?.getResizeHandleScreenPoint === 'function', null, {
     timeout: 10000
   });
+  const point = await page.evaluate(
+    (targetHandle) => window.__carvdE2E?.getResizeHandleScreenPoint(targetHandle) ?? null,
+    handle
+  );
+  if (!point) {
+    throw new Error('No resize handle screen point is available');
+  }
+  return point;
+}
+
+export async function getActionableResizeHandleCanvasPoint(
+  page: Page,
+  handle: { x: -1 | 0 | 1; y: -1 | 0 | 1; z: -1 | 0 | 1 }
+): Promise<{ x: number; y: number }> {
   const partPoint = await getSelectedPartCanvasPoint(page);
   await page.mouse.move(partPoint.x, partPoint.y);
 
   let point: { x: number; y: number } | null = null;
+  const offsets = [
+    { x: 0, y: 0 },
+    { x: -2, y: 0 },
+    { x: 2, y: 0 },
+    { x: 0, y: -2 },
+    { x: 0, y: 2 },
+    { x: -3, y: -3 },
+    { x: 3, y: -3 },
+    { x: -3, y: 3 },
+    { x: 3, y: 3 }
+  ];
   await expect
     .poll(async () => {
-      point = await page.evaluate(
-        (targetHandle) => window.__carvdE2E?.getResizeHandleScreenPoint(targetHandle) ?? null,
-        handle
-      );
-      if (!point) return '';
+      await page.mouse.move(partPoint.x, partPoint.y);
+      const projected = await getResizeHandleCanvasPoint(page, handle);
 
       // Board handles mount only after the part is hovered. Re-enter the
-      // projected handle on each poll so React Three Fiber performs a fresh
-      // hit test after that conditional render has committed.
-      await page.mouse.move(point.x + 2, point.y + 2);
-      await page.mouse.move(point.x, point.y);
+      // projected handle on each poll so React Three Fiber performs fresh hit
+      // tests after that conditional render has committed. The projected edge
+      // and the part body overlap, so probe within the handle's hit target and
+      // return the coordinate the canvas itself identifies as actionable.
+      for (const offset of offsets) {
+        const candidate = { x: projected.x + offset.x, y: projected.y + offset.y };
+        await page.mouse.move(candidate.x, candidate.y);
+        const cursor = await page.evaluate(() => document.body.style.cursor);
+        if (/resize$/.test(cursor)) {
+          point = candidate;
+          return cursor;
+        }
+      }
       return page.evaluate(() => document.body.style.cursor);
     })
     .toMatch(/resize$/);
 
-  if (!point) throw new Error('No resize handle screen point is available');
+  if (!point) throw new Error('No actionable resize handle screen point is available');
   return point;
 }
 

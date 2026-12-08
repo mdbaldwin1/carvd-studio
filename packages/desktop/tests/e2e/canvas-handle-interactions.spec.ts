@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test';
 import {
   closeElectronApp,
   dragCanvas,
+  getActionableResizeHandleCanvasPoint,
   getProjectSnapshot,
-  getResizeHandleCanvasPoint,
   getRotationHandleCanvasPoint,
   launchElectronApp,
   seedProject,
@@ -25,7 +25,7 @@ test.describe('Canvas resize and rotation handles', () => {
     await seedProject(running.window, 'one-part');
     const before = await getProjectSnapshot(running.window);
 
-    const handle = await getResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 });
+    const handle = await getActionableResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 });
     await expect.poll(() => running.window.evaluate(() => document.body.style.cursor)).toBe('ew-resize');
     await dragCanvas(running.window, handle, { x: 95, y: -25 });
 
@@ -50,7 +50,7 @@ test.describe('Canvas resize and rotation handles', () => {
       window.useSelectionStore.getState().selectPart(part.id);
     });
 
-    const handle = await getResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 });
+    const handle = await getActionableResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 });
     await dragCanvas(running.window, handle, { x: 240, y: -80 });
 
     const after = await getProjectSnapshot(running.window);
