@@ -64,6 +64,7 @@ export default defineConfig({
     }
   },
   preload: {
+    define: { __CARVD_LICENSE_FIXTURE__: Boolean(licenseFixture) },
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {

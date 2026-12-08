@@ -95,7 +95,21 @@ import { registerAnalyticsIpcHandlers } from './analytics/analyticsIpc';
 import { registerAnalyticsLifecycle } from './analytics/analyticsLifecycle';
 import { createDesktopAnalyticsContext } from './analytics/posthogTransport';
 
+declare const __CARVD_LICENSE_FIXTURE__: boolean;
+
 const isTestMode = isTestRuntime();
+let reusableWindow: BrowserWindow | undefined;
+let pendingProfileOperations = 0;
+// Exclusive to the fixture. A still-pending native dialog or persistence request
+// cannot prove a clean baseline, even if its requesting document has gone away.
+function trackProfileOperation<T>(operation: Promise<T>): Promise<T> {
+  if (!__CARVD_LICENSE_FIXTURE__ || !reusableWindow) return operation;
+  pendingProfileOperations++;
+  return operation.finally(() => {
+    pendingProfileOperations--;
+  });
+}
+
 const queuedTestSaveDialogPaths: string[] = [];
 const queuedTestOpenDialogPaths: string[][] = [];
 
@@ -133,7 +147,7 @@ async function showSaveDialog(
     return queuedResult;
   }
 
-  return dialog.showSaveDialog(win, options);
+  return trackProfileOperation(dialog.showSaveDialog(win, options));
 }
 
 async function showOpenDialog(
@@ -145,7 +159,7 @@ async function showOpenDialog(
     return queuedResult;
   }
 
-  return dialog.showOpenDialog(win, options);
+  return trackProfileOperation(dialog.showOpenDialog(win, options));
 }
 
 // =============================================================================
@@ -365,7 +379,7 @@ function createSplashWindow(): BrowserWindow {
 // File to open after window is ready (for file association)
 let pendingFileToOpen: string | null = null;
 
-function createWindow(fileToOpen?: string): BrowserWindow {
+function createWindow(fileToOpen?: string, reusable = false): BrowserWindow {
   const bounds = getWindowBounds();
   const isMac = process.platform === 'darwin';
   const isTest = isTestMode;
@@ -401,7 +415,10 @@ function createWindow(fileToOpen?: string): BrowserWindow {
     icon: appIconPath ?? undefined,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      additionalArguments: analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : [],
+      additionalArguments: [
+        ...(analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : []),
+        ...(__CARVD_LICENSE_FIXTURE__ && reusable ? ['--carvd-reusable-e2e'] : [])
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       // SECURITY NOTE: Sandbox is disabled because the preload script requires
@@ -716,13 +733,13 @@ ipcMain.handle('open-licenses-file', async () => {
 
 // License management
 ipcMain.handle('verify-license', async (_event, licenseKey: string) => {
-  const result = await verifyLicense(licenseKey);
+  const result = await trackProfileOperation(verifyLicense(licenseKey));
   // License data is now cached automatically in license.ts
   return result;
 });
 
 ipcMain.handle('activate-license', async (_event, licenseKey: string) => {
-  return await activateLicenseKey(licenseKey);
+  return await trackProfileOperation(activateLicenseKey(licenseKey));
 });
 
 ipcMain.handle('get-license-data', () => {
@@ -738,11 +755,11 @@ ipcMain.handle('check-license-valid', async () => {
   if (!licenseKey) {
     return { valid: false };
   }
-  return await verifyLicense(licenseKey);
+  return await trackProfileOperation(verifyLicense(licenseKey));
 });
 
 ipcMain.handle('deactivate-license', async () => {
-  return await deactivateLicenseKey();
+  return await trackProfileOperation(deactivateLicenseKey());
 });
 
 // Trial system
@@ -1278,10 +1295,12 @@ ipcMain.handle('print-to-pdf', async (event, options: { defaultFileName?: string
 
   try {
     // Show save dialog
-    const result = await dialog.showSaveDialog(win, {
-      defaultPath: options.defaultFileName || 'document.pdf',
-      filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
-    });
+    const result = await trackProfileOperation(
+      dialog.showSaveDialog(win, {
+        defaultPath: options.defaultFileName || 'document.pdf',
+        filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
+      })
+    );
 
     if (result.canceled || !result.filePath) {
       return { success: false, canceled: true };
@@ -1308,7 +1327,7 @@ ipcMain.handle('get-recovery-dir', () => {
   return getAutoRecoveryDir();
 });
 
-ipcMain.handle('save-recovery-file', async (_event, fileName: string, data: string) => {
+async function saveRecoveryFile(fileName: string, data: string) {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1319,7 +1338,10 @@ ipcMain.handle('save-recovery-file', async (_event, fileName: string, data: stri
   const filePath = join(getAutoRecoveryDir(), fileName);
   await writeFile(filePath, data, 'utf-8');
   return filePath;
-});
+}
+ipcMain.handle('save-recovery-file', (_event, fileName: string, data: string) =>
+  trackProfileOperation(saveRecoveryFile(fileName, data))
+);
 
 ipcMain.handle('read-recovery-file', async (_event, fileName: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
@@ -1491,7 +1513,26 @@ app.whenReady().then(async () => {
       createWindow(filePath);
     }
   } else {
-    createWindow();
+    const reusable =
+      __CARVD_LICENSE_FIXTURE__ &&
+      !!process.env.CARVD_E2E_PROFILE_TOKEN &&
+      (await import('./reusableTestReset')).installReusableTestReset({
+        workerWindow: () => reusableWindow,
+        resetDocument: join(__dirname, 'splash.html'),
+        settle: async () => {
+          await pendingTextWrite;
+          if (pendingProfileOperations || pendingSaveDialogs.size || quitRequested || windowsAllowedToClose.size) {
+            throw new Error('Unresolved native operation during worker reset');
+          }
+        },
+        clearDialogQueues: () => {
+          queuedTestSaveDialogPaths.length = 0;
+          queuedTestOpenDialogPaths.length = 0;
+          return queuedTestSaveDialogPaths.length + queuedTestOpenDialogPaths.length;
+        }
+      });
+    const firstWindow = createWindow(undefined, reusable);
+    if (reusable) reusableWindow = firstWindow;
   }
 
   // Initialize auto-updater (skip in development and test)
