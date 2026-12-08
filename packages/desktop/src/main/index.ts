@@ -422,7 +422,7 @@ function createWindow(fileToOpen?: string, reusable = false): BrowserWindow {
     trafficLightPosition: isMac ? { x: 16, y: 14 } : undefined,
     icon: appIconPath ?? undefined,
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: join(__dirname, '../preload/index.mjs'),
       additionalArguments: [
         ...(analyticsTestControlsEnabled ? ['--analytics-e2e-control'] : []),
         ...(__CARVD_LICENSE_FIXTURE__ && reusable ? ['--carvd-reusable-e2e'] : [])
