@@ -16,6 +16,13 @@ test('resets a contaminated profile, editor stores, dialogs and an extra window 
   mkdirSync(documents, { recursive: true });
   const projectPath = path.join(documents, 'worker-project.carvd');
   const originalLibrary = await running.window.evaluate(() => window.electronAPI.getPreference('stockLibrary'));
+  const recentMenu = () =>
+    running.electronApp.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()
+        ?.items.find((item) => item.label === 'File')
+        ?.submenu?.items.find((item) => item.label === 'Open Recent')
+        ?.submenu?.items.map(({ label, enabled }) => ({ label, enabled }))
+    );
   await seedProject(running.window, 'stocked-one-part');
   await running.window.evaluate(async (projectFile) => {
     const api = window.electronAPI;
@@ -41,7 +48,9 @@ test('resets a contaminated profile, editor stores, dialogs and an extra window 
   expect(await running.electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
   expect(await getProjectSnapshot(running.window)).toMatchObject({ parts: [expect.anything()] });
   expect(readFileSync(projectPath, 'utf8')).toBe('worker owned project');
+  expect(await recentMenu()).toContainEqual({ label: 'worker-project.carvd', enabled: true });
   await resetReusableElectronApp(running);
+  expect(await recentMenu()).toEqual([{ label: 'No Recent Projects', enabled: false }]);
   expect(getElectronLaunchCount()).toBe(1);
   expect(running.electronApp.process().pid).toBe(pid);
   expect(realpathSync(running.userDataDir)).toBe(profile);
@@ -117,4 +126,62 @@ test('refuses an unverifiable reset without relaunching or deleting project data
   } finally {
     writeFileSync(owned, token);
   }
+});
+
+test('rejects reset while a backup import can still write the library', async ({ running }) => {
+  const backup = path.join(running.userDataDir, 'import.carvd-backup');
+  const color = '#1b3458';
+  writeFileSync(
+    backup,
+    JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      data: { userTemplates: [], assemblyLibrary: [], stockLibrary: [], customColors: [color] }
+    })
+  );
+  // Hold the real import between its file read and its preference commit.
+  const gate = await running.electronApp.evaluateHandle((_electron, file) => {
+    const io = process.getBuiltinModule('node:fs/promises');
+    const { syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+    const original = io.readFile;
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    io.readFile = (async (...args: Parameters<typeof original>) => {
+      const content = await original(...args);
+      if (String(args[0]) === file) {
+        entered.resolve();
+        await released.promise;
+      }
+      return content;
+    }) as typeof original;
+    syncBuiltinESMExports();
+    return {
+      entered: entered.promise,
+      restore() {
+        io.readFile = original;
+        syncBuiltinESMExports();
+        released.resolve();
+      }
+    };
+  }, backup);
+  try {
+    await running.window.evaluate((file) => {
+      void window.electronAPI.importAppState(file, {
+        mergeStrategy: 'replace',
+        includeTemplates: false,
+        includeAssemblies: false,
+        includeStocks: false,
+        includeColors: true
+      });
+    }, backup);
+    await gate.evaluate((gate) => gate.entered);
+    await expect(resetReusableElectronApp(running)).rejects.toThrow(/Unresolved native operation/);
+  } finally {
+    await gate.evaluate((gate) => gate.restore());
+    await gate.dispose();
+  }
+  await expect.poll(() => running.window.evaluate(() => window.electronAPI.getCustomColors())).toEqual([color]);
+  await resetReusableElectronApp(running);
+  expect(await running.window.evaluate(() => window.electronAPI.getCustomColors())).toEqual([]);
+  expect(getElectronLaunchCount()).toBe(1);
 });

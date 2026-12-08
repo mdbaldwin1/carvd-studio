@@ -100,13 +100,21 @@ declare const __CARVD_LICENSE_FIXTURE__: boolean;
 const isTestMode = isTestRuntime();
 let reusableWindow: BrowserWindow | undefined;
 let pendingProfileOperations = 0;
-// Exclusive to the fixture. A still-pending native dialog or persistence request
-// cannot prove a clean baseline, even if its requesting document has gone away.
-function trackProfileOperation<T>(operation: Promise<T>): Promise<T> {
-  if (!__CARVD_LICENSE_FIXTURE__ || !reusableWindow) return operation;
-  pendingProfileOperations++;
-  return operation.finally(() => {
-    pendingProfileOperations--;
+// Track a mutating IPC request from entry through its last asynchronous side effect.
+// Ordinary builds register the original handler directly.
+function handleProfileIO(channel: string, handler: Parameters<typeof ipcMain.handle>[1]): void {
+  if (!__CARVD_LICENSE_FIXTURE__) {
+    ipcMain.handle(channel, handler);
+    return;
+  }
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!reusableWindow) return handler(event, ...args);
+    pendingProfileOperations++;
+    try {
+      return await handler(event, ...args);
+    } finally {
+      pendingProfileOperations--;
+    }
   });
 }
 
@@ -147,7 +155,7 @@ async function showSaveDialog(
     return queuedResult;
   }
 
-  return trackProfileOperation(dialog.showSaveDialog(win, options));
+  return dialog.showSaveDialog(win, options);
 }
 
 async function showOpenDialog(
@@ -159,7 +167,7 @@ async function showOpenDialog(
     return queuedResult;
   }
 
-  return trackProfileOperation(dialog.showOpenDialog(win, options));
+  return dialog.showOpenDialog(win, options);
 }
 
 // =============================================================================
@@ -572,7 +580,7 @@ ipcMain.handle('set-preference', (_event, key: string, value: unknown) => {
   store.set(key as keyof typeof store.store, value as never);
 });
 
-ipcMain.handle('router-catalog:transact-libraries', async (_event, payload: unknown) => {
+handleProfileIO('router-catalog:transact-libraries', async (_event, payload: unknown) => {
   const { transactRouterCatalogLibraries } = await import('./routerCatalogTransaction');
   return transactRouterCatalogLibraries(store as unknown as { store: Record<string, unknown> }, payload, (changes) => {
     BrowserWindow.getAllWindows().forEach((win) => win.webContents.send('settings-changed', changes));
@@ -585,7 +593,7 @@ ipcMain.handle('router-catalog:verify-signature', async (_event, text: unknown) 
   return verifyRouterCatalogSignature(text, store.get('trustedRouterPublishers', []));
 });
 
-ipcMain.handle('show-save-dialog', async (event, options) => {
+handleProfileIO('show-save-dialog', async (event, options) => {
   const queuedResult = getQueuedTestSaveDialogResult();
   if (queuedResult) {
     return queuedResult;
@@ -608,7 +616,7 @@ ipcMain.handle('show-save-dialog', async (event, options) => {
   }
 });
 
-ipcMain.handle('show-open-dialog', async (event, options) => {
+handleProfileIO('show-open-dialog', async (event, options) => {
   const queuedResult = getQueuedTestOpenDialogResult();
   if (queuedResult) {
     return queuedResult;
@@ -660,7 +668,7 @@ ipcMain.handle('write-file', async (_event, filePath: string, data: string) => {
 });
 
 // Write binary file (for PDFs, images, etc.)
-ipcMain.handle('write-binary-file', async (_event, filePath: string, data: number[]) => {
+handleProfileIO('write-binary-file', async (_event, filePath: string, data: number[]) => {
   if (!isPathSafe(filePath)) {
     throw new Error('Invalid file path');
   }
@@ -732,14 +740,14 @@ ipcMain.handle('open-licenses-file', async () => {
 });
 
 // License management
-ipcMain.handle('verify-license', async (_event, licenseKey: string) => {
-  const result = await trackProfileOperation(verifyLicense(licenseKey));
+handleProfileIO('verify-license', async (_event, licenseKey: string) => {
+  const result = await verifyLicense(licenseKey);
   // License data is now cached automatically in license.ts
   return result;
 });
 
-ipcMain.handle('activate-license', async (_event, licenseKey: string) => {
-  return await trackProfileOperation(activateLicenseKey(licenseKey));
+handleProfileIO('activate-license', async (_event, licenseKey: string) => {
+  return await activateLicenseKey(licenseKey);
 });
 
 ipcMain.handle('get-license-data', () => {
@@ -750,16 +758,16 @@ ipcMain.handle('get-license-key', () => {
   return getStoredLicenseKey();
 });
 
-ipcMain.handle('check-license-valid', async () => {
+handleProfileIO('check-license-valid', async () => {
   const licenseKey = getStoredLicenseKey();
   if (!licenseKey) {
     return { valid: false };
   }
-  return await trackProfileOperation(verifyLicense(licenseKey));
+  return await verifyLicense(licenseKey);
 });
 
-ipcMain.handle('deactivate-license', async () => {
-  return await trackProfileOperation(deactivateLicenseKey());
+handleProfileIO('deactivate-license', async () => {
+  return await deactivateLicenseKey();
 });
 
 // Trial system
@@ -847,7 +855,7 @@ ipcMain.handle('set-custom-colors', (_event, colors: string[]) => {
 });
 
 // App state export/import
-ipcMain.handle('export-app-state', async (event) => {
+handleProfileIO('export-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -872,7 +880,7 @@ ipcMain.handle('export-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('preview-import-app-state', async (event) => {
+handleProfileIO('preview-import-app-state', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -912,7 +920,7 @@ ipcMain.handle('preview-import-app-state', async (event) => {
   }
 });
 
-ipcMain.handle('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
+handleProfileIO('import-app-state', async (_event, filePath: string, options: ImportOptions) => {
   if (!isPathSafe(filePath)) {
     return { success: false, error: 'Invalid file path' };
   }
@@ -940,7 +948,7 @@ ipcMain.handle('import-app-state', async (_event, filePath: string, options: Imp
 });
 
 // Individual item export/import
-ipcMain.handle('export-template', async (event, templateId: string) => {
+handleProfileIO('export-template', async (event, templateId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -968,7 +976,7 @@ ipcMain.handle('export-template', async (event, templateId: string) => {
   }
 });
 
-ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
+handleProfileIO('export-assembly', async (event, assemblyId: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -996,7 +1004,7 @@ ipcMain.handle('export-assembly', async (event, assemblyId: string) => {
   }
 });
 
-ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
+handleProfileIO('export-stocks', async (event, stockIds: string[]) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1025,7 +1033,7 @@ ipcMain.handle('export-stocks', async (event, stockIds: string[]) => {
   }
 });
 
-ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-template', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1063,7 +1071,7 @@ ipcMain.handle('import-template', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
+handleProfileIO('import-assembly', async (event, options?: { replaceIfExists?: boolean; importStocks?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1102,7 +1110,7 @@ ipcMain.handle('import-assembly', async (event, options?: { replaceIfExists?: bo
   }
 });
 
-ipcMain.handle('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
+handleProfileIO('import-stocks', async (event, options?: { replaceIfExists?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
@@ -1289,18 +1297,16 @@ ipcMain.handle('reload-window', (event, ignoreCache: boolean) => {
 });
 
 // Print to PDF - uses Electron's native PDF generation
-ipcMain.handle('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
+handleProfileIO('print-to-pdf', async (event, options: { defaultFileName?: string; landscape?: boolean }) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { success: false, error: 'No window available' };
 
   try {
     // Show save dialog
-    const result = await trackProfileOperation(
-      dialog.showSaveDialog(win, {
-        defaultPath: options.defaultFileName || 'document.pdf',
-        filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
-      })
-    );
+    const result = await dialog.showSaveDialog(win, {
+      defaultPath: options.defaultFileName || 'document.pdf',
+      filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
+    });
 
     if (result.canceled || !result.filePath) {
       return { success: false, canceled: true };
@@ -1327,7 +1333,7 @@ ipcMain.handle('get-recovery-dir', () => {
   return getAutoRecoveryDir();
 });
 
-async function saveRecoveryFile(fileName: string, data: string) {
+handleProfileIO('save-recovery-file', async (_event, fileName: string, data: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1338,10 +1344,7 @@ async function saveRecoveryFile(fileName: string, data: string) {
   const filePath = join(getAutoRecoveryDir(), fileName);
   await writeFile(filePath, data, 'utf-8');
   return filePath;
-}
-ipcMain.handle('save-recovery-file', (_event, fileName: string, data: string) =>
-  trackProfileOperation(saveRecoveryFile(fileName, data))
-);
+});
 
 ipcMain.handle('read-recovery-file', async (_event, fileName: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
@@ -1355,7 +1358,7 @@ ipcMain.handle('read-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
+handleProfileIO('delete-recovery-file', async (_event, fileName: string) => {
   if (!isRecoveryFileNameSafe(fileName)) {
     throw new Error('Invalid recovery file name');
   }
@@ -1368,7 +1371,7 @@ ipcMain.handle('delete-recovery-file', async (_event, fileName: string) => {
   }
 });
 
-ipcMain.handle('list-recovery-files', async () => {
+handleProfileIO('list-recovery-files', async () => {
   try {
     await ensureRecoveryDir();
     const files = await readdir(getAutoRecoveryDir());

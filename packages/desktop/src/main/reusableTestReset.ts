@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { registerTestProfileReset } from './testProfile';
 import { store } from './store';
+import { refreshMenu } from './menu';
 import type { TestProfileResetResult } from '../shared/electronAPI';
 
 interface ResetContext {
@@ -66,6 +67,7 @@ export function installReusableTestReset(context: ResetContext): boolean {
         for (const file of projectFiles(profile)) unlinkSync(file);
         license.store = initialLicense;
         store.store = initialPreferences;
+        refreshMenu();
         await worker.webContents.session.clearStorageData();
         const remaining = projectFiles(profile).length;
         if (
