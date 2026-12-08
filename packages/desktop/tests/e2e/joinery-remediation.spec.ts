@@ -1,21 +1,8 @@
-import { expect, test } from '@playwright/test';
-import {
-  closeElectronApp,
-  getSelectedPartCanvasPoint,
-  launchElectronApp,
-  seedProject,
-  type RunningElectronApp
-} from './helpers/electron-app';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
+import { getSelectedPartCanvasPoint, seedProject } from './helpers/electron-app';
 
-let running: RunningElectronApp;
-test.beforeEach(async () => {
-  running = await launchElectronApp();
-});
-test.afterEach(async () => {
-  await closeElectronApp(running);
-});
-
-test('creates prepared tenon stock and closes the second board around its exposed end', async () => {
+test('creates prepared tenon stock and closes the second board around its exposed end', async ({ running }) => {
   const { window } = running;
   await seedProject(window, 'stocked-one-part');
   await window.evaluate(() => {
@@ -79,7 +66,7 @@ test('creates prepared tenon stock and closes the second board around its expose
   await expect.poll(snapshot).toEqual(complete);
 });
 
-test('keeps a quick canvas-fallback drag when move and release arrive in one task', async () => {
+test('keeps a quick canvas-fallback drag when move and release arrive in one task', async ({ running }) => {
   const { window } = running;
   await seedProject(window, 'one-part');
   await window.evaluate(() => {
@@ -119,7 +106,7 @@ test('keeps a quick canvas-fallback drag when move and release arrive in one tas
   await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().parts[0].position)).toEqual(before);
 });
 
-test('lays out and seats a sliding dovetail with shop measurements', async () => {
+test('lays out and seats a sliding dovetail with shop measurements', async ({ running }) => {
   const { window } = running;
   await seedProject(window, 'one-part');
   await window.evaluate(() => {
@@ -151,7 +138,7 @@ test('lays out and seats a sliding dovetail with shop measurements', async () =>
   ).toEqual([2, 1]);
 });
 
-test('preserves an authored underside placement through rendering and undo', async () => {
+test('preserves an authored underside placement through rendering and undo', async ({ running }) => {
   const { window } = running;
   await seedProject(window, 'one-part');
   const before = await window.evaluate(() => window.useProjectStore.getState().parts[0].position);

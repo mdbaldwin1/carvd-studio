@@ -83,3 +83,12 @@ test('an uncancelled successful run exits zero and removes its temporary materia
   assert.deepEqual(result.errors, []);
   assert.equal(result.thrown, undefined);
 });
+
+test('the E2E runner enforces the Electron isolation inventory before launching Playwright', async () => {
+  const result = await exercise();
+  const policy = result.commands.findIndex(
+    ({ args }) => args.includes('--test') && args.some((arg) => arg.endsWith('electron-isolation-policy.test.ts'))
+  );
+  const playwright = result.commands.findIndex(({ args }) => args.includes(require.resolve('@playwright/test/cli')));
+  assert.ok(policy >= 0 && policy < playwright);
+});

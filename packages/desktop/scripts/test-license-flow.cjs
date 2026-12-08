@@ -274,7 +274,8 @@ async function main() {
   await run(process.execPath, [
     '--test',
     path.join(__dirname, 'license-e2e-build.node-test.cjs'),
-    path.join(__dirname, 'license-runner.node-test.cjs')
+    path.join(__dirname, 'license-runner.node-test.cjs'),
+    path.join(desktop, 'tests/e2e/helpers/electron-isolation-policy.test.ts')
   ]);
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error('Start this runner with npm run test:e2e or npm run test:license');

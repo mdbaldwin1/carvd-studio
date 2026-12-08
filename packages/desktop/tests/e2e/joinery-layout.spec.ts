@@ -1,15 +1,8 @@
-import { expect, test } from '@playwright/test';
-import { launchElectronApp, closeElectronApp, seedProject, type RunningElectronApp } from './helpers/electron-app';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
+import { seedProject } from './helpers/electron-app';
 
 test.describe('woodworking reference assembly', () => {
-  let running: RunningElectronApp;
-  test.beforeEach(async () => {
-    running = await launchElectronApp();
-  });
-  test.afterEach(async () => {
-    await closeElectronApp(running);
-  });
-
   for (const [kind, counts] of [
     ['box', [2, 2]],
     ['through_dovetail', [3, 2]],
@@ -19,7 +12,7 @@ test.describe('woodworking reference assembly', () => {
     ['twin_tenon', [2, 2]],
     ['haunched_tenon', [2, 2]]
   ] as const)
-    test(`lays out and seats ${kind} as atomic operations`, async () => {
+    test(`lays out and seats ${kind} as atomic operations`, async ({ running }) => {
       const { window } = running;
       await seedProject(window, 'one-part');
       await window.evaluate(() => {
@@ -67,7 +60,7 @@ test.describe('woodworking reference assembly', () => {
     });
 
   for (const kind of ['domino', 'biscuit', 'loose_tenon', 'dowel_pin'] as const)
-    test(`cuts and seats a real ${kind} part`, async () => {
+    test(`cuts and seats a real ${kind} part`, async ({ running }) => {
       const { window } = running;
       await seedProject(window, 'stocked-one-part');
       await window.evaluate((insertKind) => {
@@ -106,7 +99,7 @@ test.describe('woodworking reference assembly', () => {
       await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().parts)).toEqual(cut);
     });
 
-  test('creates purchased factory shapes through stock assignment without decorative cuts', async () => {
+  test('creates purchased factory shapes through stock assignment without decorative cuts', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'one-part');
     await window.evaluate(() => {
@@ -149,7 +142,7 @@ test.describe('woodworking reference assembly', () => {
     }
   });
 
-  test('previews, cancels, places, and undoes a joint without coordinate entry', async () => {
+  test('previews, cancels, places, and undoes a joint without coordinate entry', async ({ running }) => {
     const { window } = running;
     await seedProject(window, 'one-part');
     await window.evaluate(() => {

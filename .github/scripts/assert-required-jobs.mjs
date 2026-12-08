@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 function shardIndices(input = process.env.DESKTOP_SHARDS) {
-  const count = Number(input || 4);
+  const count = Number(input || 6);
   if (!Number.isInteger(count) || count < 1 || count > 256) {
     throw new Error("desktop_shards must be an integer from 1 to 256");
   }
