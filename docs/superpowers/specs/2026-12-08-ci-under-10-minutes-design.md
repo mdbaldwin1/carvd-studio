@@ -50,15 +50,15 @@ This is inexpensive and predictable but loses broad regression coverage for desk
 
 ### 3. Change-aware fast gate plus sharded Linux E2E, with full release qualification
 
-This is the selected approach. PRs run fast checks relevant to their changed paths. Desktop-impacting changes run the complete Linux Electron E2E suite split into four shards, while macOS and Windows full suites run only in release validation. Release workflows invoke the reusable full profile once and do not also trigger a second push-based Test workflow. A stable aggregate `PR Gate` is the only required branch-protection context.
+This is the selected approach. PRs run fast checks relevant to their changed paths. Desktop-impacting changes run the complete Linux Electron E2E suite split into six shards by default, while macOS and Windows full suites run only in release validation. Release workflows invoke the reusable full profile once and do not also trigger a second push-based Test workflow. A stable aggregate `PR Gate` is the only required branch-protection context.
 
-The four-shard starting point is based on the observed 19–23 minute Linux suite. It should produce approximately five to seven minutes of test execution plus setup. The shard count is configuration, not an architectural constant, and may be tuned from measured P95 results.
+The initial four-shard run put 73 tests on shard 3, including licensing, native file, recovery, and release-authoring cases. That shard reached the eight-minute timeout after case 59. Six shards are now the default. Callers can set `desktop_shards` explicitly. [PR #502 validation run](https://github.com/mdbaldwin1/carvd-studio/actions/runs/47992875548)
 
 ## Architecture
 
 ### Workflow profiles
 
-`.github/workflows/test.yml` becomes a reusable workflow with explicit inputs: `profile` (`pr` or `release`) and `desktop_shards` (default `4`):
+`.github/workflows/test.yml` becomes a reusable workflow with explicit inputs: `profile` (`pr` or `release`) and `desktop_shards` (default `6`):
 
 - `pr`: path-aware jobs, Linux-only sharded desktop E2E, and a stable aggregate gate.
 - `release`: every fast job unconditionally plus exhaustive Linux, Windows, and macOS desktop E2E.
@@ -73,7 +73,7 @@ Every conditional job reports success, failure, cancellation, or skip to the agg
 
 ### Desktop PR E2E
 
-Desktop-impacting PRs run four self-contained Linux shard jobs. Each shard creates its own ephemeral license fixture, signing key, embedded public key/API URL, Electron build, and Playwright run using `--shard=N/4`. The Electron build is sub-second locally and is not the bottleneck; sharing a prebuilt artifact would incorrectly couple independent ephemeral fixture material. Test and blob-report directories are uniquely named per shard, and failure diagnostics are uploaded under `if: always()`.
+Desktop-impacting PRs run six self-contained Linux shard jobs by default. Each shard creates its own ephemeral license fixture, signing key, embedded public key/API URL, Electron build, and Playwright run using `--shard=N/6`. The Electron build is sub-second locally and is not the bottleneck; sharing a prebuilt artifact would incorrectly couple independent ephemeral fixture material. Test and blob-report directories are uniquely named per shard, and failure diagnostics are uploaded under `if: always()`.
 
 Each selected desktop shard has an eight-minute job timeout so the aggregate gate has time to evaluate within the hard budget. The ten-minute execution budget is enforced by a final timing assertion in `PR Gate`. A budget miss fails with measured durations and the slowest jobs. Event-to-gate and queue-time metrics come from GitHub Actions job timestamps through the Actions API using read-only actions permission; inability to obtain timing data fails closed for the execution-budget assertion and is surfaced explicitly.
 
@@ -102,17 +102,17 @@ CI writes a machine-readable timing summary containing event time, first-require
 - non-desktop PR execution budget: at most 7 minutes;
 - desktop-impacting PR execution budget: at most 10 minutes;
 - event-to-gate latency: at most 10 minutes P95, reported but not failed on external queue delay;
-- four Linux shards each within 20% of the median shard duration;
+- each of the six default Linux shards within 20% of the median shard duration;
 - reusable E2E classes launch no more than once per Playwright worker attempt;
 - release runs exactly one exhaustive cross-platform validation matrix per Release workflow execution.
 
 ## Workflow Contract
 
-- Pull requests call `test.yml` with `profile: pr` and `desktop_shards: 4`; releases call it once with `profile: release`.
+- Pull requests use the `pr` profile and default to six desktop shards. Releases call `test.yml` once with `profile: release`.
 - `workflow_dispatch` exposes the same inputs and defaults to `profile: release`.
 - Workflow concurrency is keyed by workflow and pull request (or ref when no PR) with `cancel-in-progress: true`, so obsolete commits do not consume runners or leave competing required contexts.
 - PR classification uses the pull request base SHA/merge base and head SHA supplied by GitHub, never a shallow `HEAD^` guess.
-- Four shard jobs emit distinct Playwright blob-report artifacts and failure artifacts. Reports may be merged for presentation, but each shard's raw artifact remains independently downloadable.
+- Each shard job emits distinct Playwright blob-report artifacts and failure artifacts. Reports may be merged for presentation, but each shard's raw artifact remains independently downloadable.
 - The aggregate gate consumes explicit classifier outputs and explicit job results; no selected job may disappear behind a false job-level condition.
 
 ## Rollout

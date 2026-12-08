@@ -40,6 +40,7 @@ function runGate({
         ...process.env,
         GITHUB_OUTPUT: "",
         GITHUB_STEP_SUMMARY: "",
+        DESKTOP_SHARDS: "",
         ...env,
         CLASSIFIER_RESULT: classifier,
         CLASSIFIER_OUTPUTS: JSON.stringify(outputs),
@@ -133,10 +134,12 @@ test("exports the exact expected Linux shards to the budget checker even for dir
     assert.deepEqual(names, [
       "Classify Changes",
       "Unit & Integration Tests",
-      "Linux E2E shard 1 of 4",
-      "Linux E2E shard 2 of 4",
-      "Linux E2E shard 3 of 4",
-      "Linux E2E shard 4 of 4",
+      "Linux E2E shard 1 of 6",
+      "Linux E2E shard 2 of 6",
+      "Linux E2E shard 3 of 6",
+      "Linux E2E shard 4 of 6",
+      "Linux E2E shard 5 of 6",
+      "Linux E2E shard 6 of 6",
       "Linux Package Smoke Test",
       "Lint & Type Check",
     ]);
@@ -147,7 +150,8 @@ test("exports the exact expected Linux shards to the budget checker even for dir
 
 test("matrix uses configured shard count; refuses zero, fractions, and oversized matrices", () => {
   for (const [count, expected] of [
-    ["", [1, 2, 3, 4]],
+    ["", [1, 2, 3, 4, 5, 6]],
+    ["4", [1, 2, 3, 4]],
     ["2", [1, 2]],
     ["0", null],
     ["1.5", null],
@@ -180,7 +184,7 @@ test("a selected shard failure still exports the selection for the timing summar
       results: { ...desktopResults, "desktop-pr-e2e": "failure" },
     });
     assert.equal(result.status, 1);
-    assert.match(readFileSync(output, "utf8"), /Linux E2E shard 4 of 4/);
+    assert.match(readFileSync(output, "utf8"), /Linux E2E shard 6 of 6/);
   } finally {
     rmSync(dir, { recursive: true });
   }

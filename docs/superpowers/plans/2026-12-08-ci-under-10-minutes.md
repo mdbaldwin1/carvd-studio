@@ -56,7 +56,7 @@ Expected: PASS.
 
 In `test.yml`:
 
-- add `workflow_call` inputs `profile` (`pr`/`release`) and `desktop_shards` (default `4`);
+- add `workflow_call` inputs `profile` (`pr`/`release`) and `desktop_shards` (default `6`);
 - make direct PR events use the PR profile and manual dispatch default to release;
 - remove `push` triggers;
 - add PR/ref concurrency with `cancel-in-progress: true`;
@@ -126,7 +126,7 @@ Expected: PASS.
 
 ### Step 5: Add the sharded PR matrix
 
-For desktop-impacting PRs, generate four Linux shard entries and run `--shard=N/4`; give each selected shard an eight-minute timeout. Use unique blob-report/output/artifact names and upload raw reports and failure diagnostics under `if: always()`. For release, retain one complete E2E entry per OS (Linux, macOS, Windows), not four copies of every OS.
+For desktop-impacting PRs, generate six Linux shard entries by default and run `--shard=N/6`. Give each selected shard an eight-minute timeout. Use unique blob-report/output/artifact names and upload raw reports and failure diagnostics under `if: always()`. For release, run the complete E2E suite once on each OS (Linux, macOS, Windows).
 
 Give `PR Gate` read-only Actions permission, fetch the current run's timestamps through the Actions API, and invoke the budget checker after required-job truth evaluation.
 
@@ -136,7 +136,7 @@ Expected: PASS.
 ### Step 6: Local shard smoke and commit
 
 Run one representative local shard through the real wrapper:
-`npm run test:e2e --workspace=@carvd/desktop -- --shard=1/4`
+`npm run test:e2e --workspace=@carvd/desktop -- --shard=1/6`
 Expected: PASS with the local fixture, build, and cleanup completing normally.
 
 Commit: `perf: shard desktop pull request tests`

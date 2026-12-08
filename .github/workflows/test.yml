@@ -12,7 +12,7 @@ on:
       desktop_shards:
         description: Number of Linux desktop E2E shards for PR validation
         type: number
-        default: 4
+        default: 6
   workflow_dispatch:
     inputs:
       profile:
@@ -23,7 +23,7 @@ on:
       desktop_shards:
         description: Number of Linux desktop E2E shards for PR validation
         type: number
-        default: 4
+        default: 6
 
 concurrency:
   group: ${{ github.workflow }}-validation-${{ github.event.pull_request.number || github.ref }}

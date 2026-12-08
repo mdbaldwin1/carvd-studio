@@ -160,6 +160,16 @@ describe("release publication gates", () => {
     expect(release.on).toHaveProperty("workflow_dispatch");
   });
 
+  it.each(["workflow_call", "workflow_dispatch"])(
+    "%s defaults to six Linux desktop PR shards",
+    (trigger) => {
+      expect(tests.on[trigger].inputs.desktop_shards).toMatchObject({
+        type: "number",
+        default: 6,
+      });
+    },
+  );
+
   it("runs each Linux PR shard through its own desktop licensing fixture", () => {
     const job = tests.jobs["desktop-pr-e2e"];
     expect(job.if).toBe(

@@ -29,10 +29,10 @@ test('explicit E2E builds reject malformed trust or a non-loopback HTTPS endpoin
 
 for (const [index, mode] of [
   [1, '--headed'],
-  [2, '--debug']
+  [6, '--debug']
 ]) {
   test(`the installed Playwright runner receives shard ${index}, its independent outputs and ${mode}`, async () => {
-    const args = [mode, `--shard=${index}/4`, '--reporter=line,blob', '--output', `test-results/shard-${index}`];
+    const args = [mode, `--shard=${index}/6`, '--reporter=line,blob', '--output', `test-results/shard-${index}`];
     const blobDir = `blob-report/shard-${index}`;
     const result = await exercise({ args, env: { PLAYWRIGHT_BLOB_OUTPUT_DIR: blobDir } });
     assert.equal(result.code, 0, result.errors.join('\n'));

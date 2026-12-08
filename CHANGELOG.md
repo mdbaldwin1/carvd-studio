@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Desktop canvas, properties, and joinery tests reuse one Electron process per worker and verify a blank project before every test. The E2E runner checks the isolation policy for every spec.
-- Desktop-impacting pull requests split the Linux Electron suite across four independently built shards. The PR gate enforces ten minutes from the first required job start and reports the initial queue separately.
+- Desktop-impacting pull requests split the Linux Electron suite across six independently built shards by default. The PR gate enforces ten minutes from the first required job start and reports the initial queue separately.
 - Pull requests validate affected surfaces through one required PR gate, while releases continue to run exhaustive validation without a duplicate push-triggered Test workflow.
 
 - Release desktop 1.3.2 with Carvd-hosted license validation and the canonical production licensing API.
