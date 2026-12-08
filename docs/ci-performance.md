@@ -4,7 +4,9 @@ The goal is a required PR check within **10 minutes of the first selected job st
 
 ## Validation profiles and path selection
 
-`Test` runs automatically on pull requests targeting `develop` or `main`, not on branch pushes. Superseded runs for the same PR are cancelled. `Release` invokes `Test` with `profile: release` on pushes to `main` (or a release dispatch); the release's packaging and publication steps wait for validation and credential checks.
+**Rollout status (December 8, 2026):** The accelerated workflows have landed on `develop` and have not yet been promoted to `main`. The current `main` workflow still has a push-triggered `Test` and a `Release` caller without an explicit profile. Branch protection already requires `PR Gate` on both branches; the next `develop` → `main` promotion will bring the new workflow definitions to `main`. The descriptions below apply to refs containing the accelerated workflows.
+
+In the accelerated workflow, `Test` runs automatically on pull requests targeting `develop` or `main`, not on branch pushes. Superseded runs for the same PR are cancelled. Once promoted to `main`, `Release` invokes `Test` with `profile: release` on pushes to `main` (or a release dispatch); the release's packaging and publication steps wait for validation and credential checks.
 
 The PR classifier checks the merge-base-to-head diff, using NUL-delimited paths with rename detection disabled so both sides of a rename are considered. The first matching rule in [classify-changes.mjs](../.github/scripts/classify-changes.mjs) applies to each path; the selected surfaces are combined across all changed paths.
 
