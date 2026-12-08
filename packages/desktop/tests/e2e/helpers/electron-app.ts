@@ -885,13 +885,28 @@ export async function getResizeHandleCanvasPoint(
   await page.waitForFunction(() => typeof window.__carvdE2E?.getResizeHandleScreenPoint === 'function', null, {
     timeout: 10000
   });
-  const point = await page.evaluate(
-    (targetHandle) => window.__carvdE2E?.getResizeHandleScreenPoint(targetHandle) ?? null,
-    handle
-  );
-  if (!point) {
-    throw new Error('No resize handle screen point is available');
-  }
+  const partPoint = await getSelectedPartCanvasPoint(page);
+  await page.mouse.move(partPoint.x, partPoint.y);
+
+  let point: { x: number; y: number } | null = null;
+  await expect
+    .poll(async () => {
+      point = await page.evaluate(
+        (targetHandle) => window.__carvdE2E?.getResizeHandleScreenPoint(targetHandle) ?? null,
+        handle
+      );
+      if (!point) return '';
+
+      // Board handles mount only after the part is hovered. Re-enter the
+      // projected handle on each poll so React Three Fiber performs a fresh
+      // hit test after that conditional render has committed.
+      await page.mouse.move(point.x + 2, point.y + 2);
+      await page.mouse.move(point.x, point.y);
+      return page.evaluate(() => document.body.style.cursor);
+    })
+    .toMatch(/resize$/);
+
+  if (!point) throw new Error('No resize handle screen point is available');
   return point;
 }
 

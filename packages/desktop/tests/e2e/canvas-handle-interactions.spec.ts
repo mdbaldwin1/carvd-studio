@@ -26,6 +26,7 @@ test.describe('Canvas resize and rotation handles', () => {
     const before = await getProjectSnapshot(running.window);
 
     const handle = await getResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 });
+    await expect.poll(() => running.window.evaluate(() => document.body.style.cursor)).toBe('ew-resize');
     await dragCanvas(running.window, handle, { x: 95, y: -25 });
 
     const after = await getProjectSnapshot(running.window);
