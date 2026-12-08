@@ -42,24 +42,33 @@ test('every Electron spec has an explicit, current isolation decision', () => {
 
 test('lifecycle, native file, and persistence suites require their own Electron session', () => {
   const required = [
-    'harness-lifecycle',
-    'window-app-behavior',
-    'custom-cuts-assembly',
-    'update-restart',
-    'quit-lifecycle-release',
-    'recovery-autosave-matrix',
     'analytics',
-    'license-trial-lifecycle',
-    'project-file-lifecycle',
-    'native-import-export-matrix',
+    'canvas-selection-edge-cases',
+    'capability-discovery',
+    'custom-cuts-assembly',
+    'custom-cuts-hands-on-qa',
     'custom-cuts-round6',
     'custom-cuts-round7',
     'custom-cuts-round8',
     'custom-cuts-round9',
-    'canvas-selection-edge-cases',
-    'release-joinery-authoring',
+    'cut-list-export-validation-matrix',
+    'data-license-matrix',
+    'form-validation-matrix',
+    'happy-path',
+    'harness-lifecycle',
+    'library-import-prompt',
+    'license-trial-lifecycle',
+    'native-import-export-matrix',
+    'native-menu-matrix',
     'part-cuts-lifecycle',
-    'template-editing-lifecycle'
+    'project-file-lifecycle',
+    'quit-lifecycle-release',
+    'recovery-autosave-matrix',
+    'release-joinery-authoring',
+    'settings-library-assembly-matrix',
+    'template-editing-lifecycle',
+    'update-restart',
+    'window-app-behavior'
   ];
   for (const name of required) {
     assert.throws(
@@ -90,6 +99,47 @@ test('a renderer classification cannot mask native or process lifecycle operatio
       source
     );
   }
+});
+
+test('migrated renderer specs reject protected preload operations', async (t) => {
+  for (const operation of [
+    'showOpenDialog',
+    'confirmClose',
+    'exportAppState',
+    'simulateTrialDays',
+    'captureAnalytics',
+    'readFile',
+    'reloadWindow',
+    'deleteRecoveryFile',
+    'addRecentProject',
+    'downloadUpdate',
+    'importTemplate',
+    'printToPdf',
+    'resetTestProfile',
+    'analyticsTestFlush'
+  ]) {
+    await t.test(operation, () => {
+      const source = `import { test } from './helpers/reusable-electron-app';
+        test('renderer action', async ({ running }) => {
+          await running.window.evaluate(() => window.electronAPI.${operation}());
+        });`;
+      assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', source), /requires isolation/i);
+    });
+  }
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        "const api = window.electronAPI; api['showSaveDialog']({})"
+      ),
+    /requires isolation/i
+  );
+  assert.doesNotThrow(() =>
+    policy.validateElectronSpec(
+      'canvas-transforms.spec.ts',
+      "const { getPreference: get } = window.electronAPI; get('brightnessMultiplier')"
+    )
+  );
 });
 
 test('report the pre-migration launch baseline for renderer specs from the expanded Playwright inventory', (t) => {

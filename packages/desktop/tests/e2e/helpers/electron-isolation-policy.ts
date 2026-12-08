@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import type { ElectronAPI } from '../../../src/shared/electronAPI';
 
 // The family follows the behavior when a spec is renamed. Mixed specs inherit
 // their strongest isolation requirement; only renderer specs are migration candidates.
@@ -49,26 +50,114 @@ export const electronSpecFamilies: Readonly<Record<string, string>> = {
   'window-app-behavior.spec.ts': 'window and startup'
 };
 
-// These operations address a process, native file dialog, profile, or lifecycle
-// directly. Check identifiers (including imported names before aliasing) so a
-// renderer label cannot accidentally move such a test into the shared process.
+// A new preload operation needs an isolation decision at typecheck time.
+// The fixture restores renderer preferences and library data between tests.
+type RendererPreloadOperation =
+  | 'getPreference'
+  | 'setPreference'
+  | 'transactRouterCatalogLibraries'
+  | 'verifyRouterCatalogSignature'
+  | 'getAppVersion'
+  | 'getPlatform'
+  | 'isTestMode'
+  | 'getUserTemplates'
+  | 'addUserTemplate'
+  | 'updateUserTemplate'
+  | 'removeUserTemplate'
+  | 'trackTemplateUsage'
+  | 'getCustomColors'
+  | 'addCustomColor'
+  | 'removeCustomColor'
+  | 'setCustomColors';
+
+type AnalyticsTestOperation = 'analyticsTestSetMode' | 'analyticsTestGetState' | 'analyticsTestFlush';
+const protectedPreloadOperations = {
+  resetTestProfile: true,
+  onOpenProject: true,
+  onSettingsChanged: true,
+  onMenuCommand: true,
+  captureAnalytics: true,
+  getAnalyticsConsent: true,
+  setAnalyticsConsent: true,
+  showSaveDialog: true,
+  showOpenDialog: true,
+  queueTestSaveDialogPath: true,
+  queueTestOpenDialogPaths: true,
+  readFile: true,
+  writeFile: true,
+  reloadWindow: true,
+  writeBinaryFile: true,
+  showItemInFolder: true,
+  getRecentProjects: true,
+  addRecentProject: true,
+  clearRecentProjects: true,
+  removeRecentProject: true,
+  updateRecentProjectPath: true,
+  getFileStats: true,
+  getProjectThumbnails: true,
+  getFavoriteProjects: true,
+  addFavoriteProject: true,
+  removeFavoriteProject: true,
+  isFavoriteProject: true,
+  reorderFavoriteProjects: true,
+  setWindowTitle: true,
+  confirmClose: true,
+  cancelClose: true,
+  onBeforeClose: true,
+  openLicensesFile: true,
+  verifyLicense: true,
+  activateLicense: true,
+  getLicenseData: true,
+  getLicenseKey: true,
+  checkLicenseValid: true,
+  deactivateLicense: true,
+  getTrialStatus: true,
+  acknowledgeTrialExpired: true,
+  resetTrial: true,
+  simulateTrialDays: true,
+  simulateTrialExpired: true,
+  getHasCompletedWelcome: true,
+  setHasCompletedWelcome: true,
+  resetWelcomeTutorial: true,
+  exportAppState: true,
+  previewImportAppState: true,
+  importAppState: true,
+  exportTemplate: true,
+  exportAssembly: true,
+  exportStocks: true,
+  importTemplate: true,
+  importAssembly: true,
+  importStocks: true,
+  setTitleBarOverlay: true,
+  printToPdf: true,
+  getRecoveryDir: true,
+  saveRecoveryFile: true,
+  readRecoveryFile: true,
+  deleteRecoveryFile: true,
+  listRecoveryFiles: true,
+  openExternal: true,
+  checkForUpdates: true,
+  downloadUpdate: true,
+  quitAndInstall: true,
+  getUpdateInfo: true,
+  onUpdateAvailable: true,
+  onUpdateDownloadProgress: true,
+  onUpdateDownloaded: true,
+  onUpdateError: true,
+  onUpdateJustInstalled: true,
+  analyticsTestSetMode: true,
+  analyticsTestGetState: true,
+  analyticsTestFlush: true
+} satisfies Record<Exclude<keyof ElectronAPI, RendererPreloadOperation> | AnalyticsTestOperation, true>;
+
 const lifecycleOperations = new Set([
   'electronApp',
   'processHandle',
   'userDataDir',
   'queueOpenPaths',
   'queueSavePath',
-  'queueTestOpenDialogPaths',
-  'queueTestSaveDialogPath',
   'sendNativeMenuCommand',
-  'quitAndInstall',
-  'saveRecoveryFile',
-  'listRecoveryFiles',
-  'setAnalyticsConsent',
-  'activateLicense',
-  'deactivateLicense',
-  'resetTrial',
-  'simulateTrialExpired'
+  ...Object.keys(protectedPreloadOperations)
 ]);
 
 export function validateElectronSpec(file: string, source: string) {
@@ -82,9 +171,13 @@ export function validateElectronSpec(file: string, source: string) {
     throw new Error(`${file} must remain isolated (${family})`);
   }
   if (family === 'renderer') {
-    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
     function inspect(node: ts.Node): void {
-      if (ts.isIdentifier(node) && lifecycleOperations.has(node.text)) {
+      const namedOperation =
+        ts.isIdentifier(node) ||
+        (ts.isStringLiteralLike(node) &&
+          (ts.isElementAccessExpression(node.parent) || ts.isBindingElement(node.parent)));
+      if (namedOperation && lifecycleOperations.has(node.text)) {
         throw new Error(`${file} uses ${node.text}, which requires isolation`);
       }
       if (
