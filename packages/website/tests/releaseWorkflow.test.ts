@@ -188,6 +188,15 @@ describe("release publication gates", () => {
     expect(
       steps.some((step) => step.uses?.startsWith("actions/download-artifact@")),
     ).toBe(false);
+    const prepare = steps.find((step) =>
+      step.run?.includes("playwright install-deps chromium"),
+    );
+    expect(prepare?.run).toContain(
+      "timeout 90 npx --no-install playwright install-deps chromium",
+    );
+    expect(prepare?.run).toContain(
+      "Proceeding with hosted-runner dependencies",
+    );
     const shard = steps.find((step) =>
       step.run?.includes("npm run test:e2e:shard"),
     );

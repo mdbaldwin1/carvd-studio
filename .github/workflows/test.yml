@@ -197,7 +197,9 @@ jobs:
         run: npm ci
       - name: Prepare Electron and licensing fixture tools
         run: |
-          npx --no-install playwright install-deps chromium
+          if ! timeout 90 npx --no-install playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
           if ! command -v pg_config >/dev/null || [[ ! -x "$(pg_config --bindir)/initdb" ]]; then
             sudo apt-get install -y postgresql
           fi
