@@ -135,6 +135,7 @@ describe("release publication gates", () => {
   it("requires the full reusable test workflow and credential checks before any tag or release", () => {
     expect(tests.on).toHaveProperty("workflow_call");
     expect(release.jobs.validate.uses).toBe("./.github/workflows/test.yml");
+    expect(release.jobs.validate.with.profile).toBe("release");
     expect(release.jobs.validate.secrets).toBe("inherit");
     expect(release.jobs.prepare.needs).toEqual([
       "validate",
@@ -144,7 +145,8 @@ describe("release publication gates", () => {
     expect(release.jobs["create-release"].needs).toEqual(["prepare", "build"]);
     for (const job of [
       "unit-tests",
-      "e2e-tests",
+      "desktop-pr-e2e",
+      "desktop-release-e2e",
       "linux-package",
       "lint",
       "website-tests",
@@ -152,14 +154,158 @@ describe("release publication gates", () => {
     ]) {
       expect(tests.jobs).toHaveProperty(job);
       expect(tests.jobs[job]["continue-on-error"]).not.toBe(true);
+      expect(tests.jobs["pr-gate"].needs).toContain(job);
     }
-    expect(tests.jobs["e2e-tests"].strategy.matrix.os).toEqual([
-      "ubuntu-24.04",
-      "macos-latest",
-      "windows-latest",
-    ]);
     expect(release.on.push.branches).toEqual(["main"]);
     expect(release.on).toHaveProperty("workflow_dispatch");
+  });
+
+  it.each(["workflow_call", "workflow_dispatch"])(
+    "%s defaults to six Linux desktop PR shards",
+    (trigger) => {
+      expect(tests.on[trigger].inputs.desktop_shards).toMatchObject({
+        type: "number",
+        default: 6,
+      });
+    },
+  );
+
+  it("runs each Linux PR shard through its own desktop licensing fixture", () => {
+    const job = tests.jobs["desktop-pr-e2e"];
+    expect(job.if).toBe(
+      "needs.changes.outputs.profile == 'pr' && needs.changes.outputs.desktop == 'true'",
+    );
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(job["timeout-minutes"]).toBe(8);
+    expect(job.strategy.matrix).toEqual({
+      shard: "${{ fromJSON(needs.changes.outputs.shard_indices) }}",
+    });
+    const steps = job.steps as {
+      uses?: string;
+      run?: string;
+      env?: Record<string, string>;
+    }[];
+    expect(
+      steps.some((step) => step.uses?.startsWith("actions/download-artifact@")),
+    ).toBe(false);
+    const prepare = steps.find((step) =>
+      step.run?.includes("playwright install-deps chromium"),
+    );
+    expect(prepare?.run).toContain(
+      "timeout 90 npx --no-install playwright install-deps chromium",
+    );
+    expect(prepare?.run).toContain(
+      "Proceeding with hosted-runner dependencies",
+    );
+    const shard = steps.find((step) =>
+      step.run?.includes("npm run test:e2e:shard"),
+    );
+    expect(shard?.run).toContain('--weighted-shard="$SHARD/$COUNT"');
+    expect(shard?.env).toMatchObject({
+      PLAYWRIGHT_BLOB_OUTPUT_NAME: "report-${{ matrix.shard }}.zip",
+      SHARD: "${{ matrix.shard }}",
+      COUNT: "${{ strategy.job-total }}",
+    });
+    const manifest = require("../../desktop/package.json");
+    expect(manifest.scripts["test:e2e:shard"]).toMatch(
+      /^node scripts\/test-license-flow\.cjs(?: |$)/,
+    );
+  });
+
+  it.each(["website-e2e", "website-commerce-privacy"])(
+    "bounds Playwright OS dependency setup for %s without skipping Chromium installation",
+    (jobName) => {
+      const steps = tests.jobs[jobName].steps as { run?: string }[];
+      const install = steps.find((step) =>
+        step.run?.includes("playwright install-deps chromium"),
+      );
+      expect(install?.run).toContain(
+        "timeout 90 npx playwright install-deps chromium",
+      );
+      expect(install?.run).toContain(
+        "Proceeding with hosted-runner dependencies",
+      );
+      expect(install?.run).toContain("npx playwright install chromium");
+      expect(install?.run).not.toContain("install --with-deps chromium");
+    },
+  );
+
+  it("uses the hosted PostgreSQL client before attempting a bounded fallback install", () => {
+    const steps = tests.jobs["api-tests"].steps as { run?: string }[];
+    const install = steps.find((step) =>
+      step.run?.includes("postgresql-client"),
+    );
+    expect(install?.run).toContain("if ! command -v psql");
+    expect(install?.run).toContain("timeout 90 bash -c");
+    expect(install?.run).toContain("command -v psql");
+  });
+
+  it("keeps optional history and launch metrics separate from mandatory current-attempt evidence", () => {
+    const gate = tests.jobs["pr-gate"];
+    expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
+    const download = gate.steps.find((s: { uses?: string }) =>
+      s.uses?.startsWith("actions/download-artifact@"),
+    );
+    expect(download).toMatchObject({
+      "continue-on-error": true,
+      with: {
+        pattern: "desktop-metrics-*-attempt-${{ github.run_attempt }}",
+        path: "${{ runner.temp }}/ci-metrics",
+      },
+    });
+    const history = gate.steps.find((s: { run?: string }) =>
+      s.run?.includes("ci-observations.mjs"),
+    );
+    expect(history["continue-on-error"]).toBe(true);
+    const current = gate.steps.find((s: { id?: string }) => s.id === "timings");
+    expect(current.name).toContain("needs.changes.outputs.workflow_revision");
+    expect(current.run).toContain("/attempts/$GITHUB_RUN_ATTEMPT/jobs");
+    expect(current.run).toContain("steps");
+    expect(current["continue-on-error"]).not.toBe(true);
+    for (const name of ["desktop-pr-e2e", "desktop-release-e2e"]) {
+      const metric = tests.jobs[name].steps.find(
+        (s: { with?: { name?: string } }) =>
+          s.with?.name?.startsWith("desktop-metrics-"),
+      );
+      expect(metric).toMatchObject({
+        if: "always()",
+        "continue-on-error": true,
+      });
+      expect(metric.with.path).toMatch(/electron-launches\/$/);
+    }
+  });
+
+  it("runs the complete desktop suite once on each release platform", () => {
+    const job = tests.jobs["desktop-release-e2e"];
+    expect(job.if).toBe("needs.changes.outputs.profile == 'release'");
+    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(job.strategy.matrix).toEqual({
+      os: ["ubuntu-24.04", "macos-latest", "windows-latest"],
+    });
+    const runs = job.steps.filter((step: { run?: string }) =>
+      step.run?.includes("npm run test:e2e"),
+    );
+    expect(
+      runs.map((step: { if: string; run: string }) => [step.if, step.run]),
+    ).toEqual([
+      [
+        "runner.os == 'Linux'",
+        "xvfb-run --auto-servernum npm run test:e2e --workspace=@carvd/desktop",
+      ],
+      ["runner.os != 'Linux'", "npm run test:e2e --workspace=@carvd/desktop"],
+    ]);
+    expect(
+      job.steps.some((step: { run?: string }) =>
+        step.run?.includes("playwright install-deps"),
+      ),
+    ).toBe(false);
+    const linuxTools = job.steps.find(
+      (step: { name?: string }) =>
+        step.name === "Verify hosted licensing fixture tools (Linux)",
+    );
+    expect(linuxTools?.run).toContain('test -x "$(pg_config --bindir)/initdb"');
+    expect(linuxTools?.run).toContain("command -v openssl");
+    expect(linuxTools?.run).not.toContain("apt-get");
   });
 
   it("retains NSIS installers and their differential blockmaps through publication", () => {
@@ -225,11 +371,18 @@ describe("release publication gates", () => {
         expect(binary.integrity).toMatch(/^sha512-/);
       }
     }
-    const commands = tests.jobs["e2e-tests"].steps
-      .map((step: { run?: string }) => step.run ?? "")
-      .join("\n");
-    expect(commands).toMatch(/(?:^|\n)npm ci(?:\n|$)/);
-    expect(commands).not.toMatch(/npm\s+(?:install|i|add)\b/);
+    for (const job of ["desktop-pr-e2e", "desktop-release-e2e"]) {
+      const steps = tests.jobs[job].steps;
+      const setup = steps.find((step: { uses?: string }) =>
+        step.uses?.startsWith("actions/setup-node@"),
+      );
+      expect(setup?.with["node-version-file"], job).toBe(".nvmrc");
+      const commands = steps
+        .map((step: { run?: string }) => step.run ?? "")
+        .join("\n");
+      expect(commands.match(/^npm ci$/gm), job).toHaveLength(1);
+      expect(commands, job).not.toMatch(/npm\s+(?:install|i|add)\b/);
+    }
   });
 
   const required = [

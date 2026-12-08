@@ -1,18 +1,9 @@
-import { expect, test } from '@playwright/test';
-import { closeElectronApp, launchElectronApp, seedProject, type RunningElectronApp } from './helpers/electron-app';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
+import { seedProject } from './helpers/electron-app';
 
 test.describe('Canvas toolbar controls', () => {
-  let running: RunningElectronApp;
-
-  test.beforeEach(async () => {
-    running = await launchElectronApp();
-  });
-
-  test.afterEach(async () => {
-    await closeElectronApp(running);
-  });
-
-  test('toggles display modes, grid, grain, snapping, and reference clearing', async () => {
+  test('toggles display modes, grid, grain, snapping, and reference clearing', async ({ running }) => {
     await seedProject(running.window, 'one-part');
 
     await running.window.getByRole('button', { name: 'Wire' }).click();
@@ -53,7 +44,7 @@ test.describe('Canvas toolbar controls', () => {
       .toBe(0);
   });
 
-  test('adjusts brightness and lighting preset from the lighting popover', async () => {
+  test('adjusts brightness and lighting preset from the lighting popover', async ({ running }) => {
     await seedProject(running.window, 'empty');
 
     await running.window.getByTitle('Adjust lighting').click();

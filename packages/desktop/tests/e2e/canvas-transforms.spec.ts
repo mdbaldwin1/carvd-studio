@@ -1,10 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './helpers/reusable-electron-app';
 import {
-  closeElectronApp,
   dragCanvas,
   getProjectSnapshot,
   getSelectedPartCanvasPoint,
-  launchElectronApp,
   savePartCutsFromHeader,
   seedProject,
   type RunningElectronApp
@@ -128,17 +127,7 @@ function transformDigest(transform: { position: object; rotation: object }): str
 }
 
 test.describe('Canvas transform workflows', () => {
-  let running: RunningElectronApp;
-
-  test.beforeEach(async () => {
-    running = await launchElectronApp();
-  });
-
-  test.afterEach(async () => {
-    await closeElectronApp(running);
-  });
-
-  test('moves a selected part with a real canvas drag', async () => {
+  test('moves a selected part with a real canvas drag', async ({ running }) => {
     await seedProject(running.window, 'one-part');
     const before = await getProjectSnapshot(running.window);
     const beforePosition = before.parts[0].position;
@@ -153,7 +142,7 @@ test.describe('Canvas transform workflows', () => {
     expect(after.activeSession).toBeNull();
   });
 
-  test('duplicates every feature family through the real main-canvas command', async () => {
+  test('duplicates every feature family through the real main-canvas command', async ({ running }) => {
     await seedFeaturedPart(running.window);
     const sourceBefore = await getSelectedFeaturePayload(running.window);
 
@@ -186,7 +175,9 @@ test.describe('Canvas transform workflows', () => {
     expect(duplicated.sourcePayload).toBe(sourceBefore);
   });
 
-  test('copies and pastes all featured families through the real keyboard commands without aliasing the source', async () => {
+  test('copies and pastes all featured families through the real keyboard commands without aliasing the source', async ({
+    running
+  }) => {
     await seedFeaturedPart(running.window);
     const sourceBefore = await getSelectedFeaturePayload(running.window);
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -229,7 +220,7 @@ test.describe('Canvas transform workflows', () => {
     ).toEqual({ length: 1.25, width: 10 });
   });
 
-  test('resizes a copied featured part through properties without changing its source', async () => {
+  test('resizes a copied featured part through properties without changing its source', async ({ running }) => {
     await seedFeaturedPart(running.window);
     const source = await running.window.evaluate(() => {
       const part = window.useProjectStore.getState().parts[0];
@@ -277,7 +268,9 @@ test.describe('Canvas transform workflows', () => {
     expect((await getProjectSnapshot(running.window)).cutList).toBeNull();
   });
 
-  test('keeps featured geometry local and pickable through real canvas transforms and shortcut history', async () => {
+  test('keeps featured geometry local and pickable through real canvas transforms and shortcut history', async ({
+    running
+  }) => {
     await seedFeaturedPart(running.window);
     const featuresBefore = await getSelectedFeaturePayload(running.window);
     const before = await getSelectedTransform(running.window);
@@ -373,7 +366,7 @@ test.describe('Canvas transform workflows', () => {
     expect(await getSelectedFeaturePayload(running.window)).toBe(featuresBefore);
   });
 
-  test('rotates a selected part with keyboard axis shortcuts', async () => {
+  test('rotates a selected part with keyboard axis shortcuts', async ({ running }) => {
     await seedProject(running.window, 'one-part');
     await running.window.locator('canvas').click({ force: true });
 
@@ -393,7 +386,7 @@ test.describe('Canvas transform workflows', () => {
     }
   });
 
-  test('edits dimensions through the properties panel and commits to project state', async () => {
+  test('edits dimensions through the properties panel and commits to project state', async ({ running }) => {
     await seedProject(running.window, 'one-part');
 
     const dimInputs = running.window.locator('.dimension-inputs input');

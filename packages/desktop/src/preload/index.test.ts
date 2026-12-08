@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const electron = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
@@ -55,5 +55,35 @@ describe('preload analytics bridge', () => {
     await Promise.resolve();
 
     expect(electron.invoke).toHaveBeenCalledWith('analytics:capture', { name: 'app_opened', properties: {} });
+  });
+});
+
+describe('reusable Electron reset exposure', () => {
+  const argv = process.argv;
+  afterEach(() => {
+    process.argv = argv;
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [false, true, false],
+    [true, false, false],
+    [true, true, true]
+  ])('fixture build %s with authenticated window %s exposes reset %s', async (build, authenticated, exposed) => {
+    vi.resetModules();
+    electron.exposeInMainWorld.mockClear();
+    vi.stubGlobal('__CARVD_LICENSE_FIXTURE__', build);
+    process.argv = authenticated ? [...argv, '--carvd-reusable-e2e'] : [...argv];
+    await import('./index');
+    const api = electron.exposeInMainWorld.mock.calls[0][1];
+    if (!exposed) {
+      expect(api).not.toHaveProperty('resetTestProfile');
+      return;
+    }
+    expect(api.resetTestProfile).toBeTypeOf('function');
+    const proof = { profile: 'worker', windowCount: 1, queuedDialogs: 0, projectFiles: 0 };
+    electron.invoke.mockResolvedValueOnce(proof);
+    await expect(api.resetTestProfile()).resolves.toEqual(proof);
+    expect(electron.invoke).toHaveBeenCalledWith('e2e:reset-profile');
   });
 });
