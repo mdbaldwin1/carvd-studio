@@ -476,7 +476,11 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        run: |
+          if ! timeout 90 npx playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
+          npx playwright install chromium
         working-directory: packages/website
 
       - name: Build website
@@ -509,7 +513,11 @@ jobs:
       - run: npm ci
       - name: Install Chromium
         working-directory: packages/website
-        run: npx playwright install --with-deps chromium
+        run: |
+          if ! timeout 90 npx playwright install-deps chromium; then
+            echo "::warning::Playwright dependency installation exceeded 90 seconds or failed. Proceeding with hosted-runner dependencies."
+          fi
+          npx playwright install chromium
       - name: Verify the built website on mobile Chromium
         # Playwright builds with synthetic analytics, checkout and auth fixtures, then serves Vite preview.
         run: >-

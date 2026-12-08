@@ -212,6 +212,24 @@ describe("release publication gates", () => {
     );
   });
 
+  it.each(["website-e2e", "website-commerce-privacy"])(
+    "bounds Playwright OS dependency setup for %s without skipping Chromium installation",
+    (jobName) => {
+      const steps = tests.jobs[jobName].steps as { run?: string }[];
+      const install = steps.find((step) =>
+        step.run?.includes("playwright install-deps chromium"),
+      );
+      expect(install?.run).toContain(
+        "timeout 90 npx playwright install-deps chromium",
+      );
+      expect(install?.run).toContain(
+        "Proceeding with hosted-runner dependencies",
+      );
+      expect(install?.run).toContain("npx playwright install chromium");
+      expect(install?.run).not.toContain("install --with-deps chromium");
+    },
+  );
+
   it("keeps optional history and launch metrics separate from mandatory current-attempt evidence", () => {
     const gate = tests.jobs["pr-gate"];
     expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
