@@ -34,6 +34,7 @@ jobs:
     name: Classify Changes
     runs-on: ubuntu-24.04
     outputs:
+      shard_indices: ${{ steps.matrix.outputs.indices }}
       profile: ${{ steps.classify.outputs.profile }}
       desktop: ${{ steps.classify.outputs.desktop }}
       api: ${{ steps.classify.outputs.api }}
@@ -51,6 +52,13 @@ jobs:
           node-version-file: ".nvmrc"
       - name: Verify CI scripts
         run: node --test .github/scripts/*.test.mjs
+      - name: Generate Linux shard indices
+        id: matrix
+        env:
+          DESKTOP_SHARDS: ${{ inputs.desktop_shards }}
+        run: |
+          indices="$(node .github/scripts/assert-required-jobs.mjs --shard-indices)"
+          echo "indices=$indices" >> "$GITHUB_OUTPUT"
       - name: Classify affected surfaces
         id: classify
         shell: bash
@@ -165,9 +173,61 @@ jobs:
           flags: unittests
           fail_ci_if_error: false
 
-  e2e-tests:
+  desktop-pr-e2e:
     needs: changes
-    if: needs.changes.outputs.profile == 'release' || needs.changes.outputs.desktop == 'true'
+    if: needs.changes.outputs.profile == 'pr' && needs.changes.outputs.desktop == 'true'
+    name: Linux E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shard_indices) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Electron and licensing fixture tools
+        run: |
+          npx --no-install playwright install-deps chromium
+          if ! command -v pg_config >/dev/null || [[ ! -x "$(pg_config --bindir)/initdb" ]]; then
+            sudo apt-get install -y postgresql
+          fi
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: Run Linux desktop shard
+        env:
+          CI: true
+          NODE_ENV: test
+          SHARD: ${{ matrix.shard }}
+          COUNT: ${{ strategy.job-total }}
+          PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/shard-${{ matrix.shard }}
+        run: >-
+          xvfb-run --auto-servernum npm run test:e2e:shard --workspace=@carvd/desktop --
+          --shard="$SHARD/$COUNT" --output="test-results/shard-$SHARD"
+      - name: Upload raw shard report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-blob-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/blob-report/shard-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload shard failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-diagnostics-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/desktop/test-results/shard-${{ matrix.shard }}/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  desktop-release-e2e:
+    needs: changes
+    if: needs.changes.outputs.profile == 'release'
     # Keep the protected check names stable while pinning the Linux runner.
     name: E2E Tests (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -432,11 +492,15 @@ jobs:
 
   pr-gate:
     name: PR Gate
+    permissions:
+      contents: read
+      actions: read
     needs:
       - changes
       - api-tests
       - unit-tests
-      - e2e-tests
+      - desktop-pr-e2e
+      - desktop-release-e2e
       - linux-package
       - lint
       - website-tests
@@ -452,14 +516,17 @@ jobs:
         with:
           node-version-file: ".nvmrc"
       - name: Assert required job results
+        id: required
         env:
+          DESKTOP_SHARDS: ${{ inputs.desktop_shards }}
           CLASSIFIER_RESULT: ${{ needs.changes.result }}
           CLASSIFIER_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
           JOB_RESULTS: |
             {
               "api-tests": "${{ needs.api-tests.result }}",
               "unit-tests": "${{ needs.unit-tests.result }}",
-              "e2e-tests": "${{ needs.e2e-tests.result }}",
+              "desktop-pr-e2e": "${{ needs.desktop-pr-e2e.result }}",
+              "desktop-release-e2e": "${{ needs.desktop-release-e2e.result }}",
               "linux-package": "${{ needs.linux-package.result }}",
               "lint": "${{ needs.lint.result }}",
               "website-tests": "${{ needs.website-tests.result }}",
@@ -467,3 +534,22 @@ jobs:
               "website-commerce-privacy": "${{ needs.website-commerce-privacy.result }}"
             }
         run: node .github/scripts/assert-required-jobs.mjs
+      - name: Read workflow run and job timings
+        id: timings
+        if: always() && steps.required.outputs.required_job_names != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          event_at="$(gh api "$run" --jq .created_at)"
+          echo "event_at=$event_at" >> "$GITHUB_OUTPUT"
+          gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -s '[.[].jobs[] | {name, conclusion, started_at, completed_at}]' > "$RUNNER_TEMP/ci-jobs.json"
+      - name: Check execution budget
+        if: always() && steps.required.outputs.required_job_names != ''
+        env:
+          REQUIRED_JOB_NAMES: ${{ steps.required.outputs.required_job_names }}
+          PROFILE: ${{ needs.changes.outputs.profile }}
+          EVENT_AT: ${{ steps.timings.outputs.event_at }}
+        run: node .github/scripts/check-ci-budget.mjs "$RUNNER_TEMP/ci-jobs.json"

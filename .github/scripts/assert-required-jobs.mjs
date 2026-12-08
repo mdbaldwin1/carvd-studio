@@ -1,18 +1,15 @@
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const JOB_SURFACES = {
-  "api-tests": ["api"],
-  "unit-tests": ["desktop"],
-  "e2e-tests": ["desktop"],
-  "linux-package": ["desktop"],
-  lint: ["desktop", "website"],
-  "website-tests": ["website"],
-  "website-e2e": ["website"],
-  "website-commerce-privacy": ["website"],
-};
+function shardIndices(input = process.env.DESKTOP_SHARDS) {
+  const count = Number(input || 4);
+  if (!Number.isInteger(count) || count < 1 || count > 256) {
+    throw new Error("desktop_shards must be an integer from 1 to 256");
+  }
+  return Array.from({ length: count }, (_, index) => index + 1);
+}
 
-export function assertRequiredJobs(classifierResult, outputs, results) {
+function requiredJobs(classifierResult, outputs) {
   if (classifierResult !== "success") {
     throw new Error(
       `changes: expected success, got ${classifierResult || "missing"}`,
@@ -37,13 +34,39 @@ export function assertRequiredJobs(classifierResult, outputs, results) {
     throw new Error("changes: inconsistent surface classification");
   }
 
+  const release = outputs.profile === "release";
+  const desktop = release || outputs.desktop === "true";
+  const website = release || outputs.website === "true";
+  const shards = desktop && !release ? shardIndices() : [];
+  return {
+    "api-tests":
+      release || outputs.api === "true"
+        ? ["API Lint, Types & PostgreSQL Tests"]
+        : [],
+    "unit-tests": desktop ? ["Unit & Integration Tests"] : [],
+    "desktop-pr-e2e": shards.map(
+      (index) => `Linux E2E shard ${index} of ${shards.length}`,
+    ),
+    "desktop-release-e2e": release
+      ? ["ubuntu-latest", "macos-latest", "windows-latest"].map(
+          (os) => `E2E Tests (${os})`,
+        )
+      : [],
+    "linux-package": desktop ? ["Linux Package Smoke Test"] : [],
+    lint: desktop || website ? ["Lint & Type Check"] : [],
+    "website-tests": website ? ["Website Unit Tests"] : [],
+    "website-e2e": website ? ["Website E2E Tests"] : [],
+    "website-commerce-privacy": website
+      ? ["Website Commerce & Privacy Boundary"]
+      : [],
+  };
+}
+
+function assertResults(required, results) {
   const lines = ["Required job results:"];
   const blocked = [];
-  for (const [job, surfaces] of Object.entries(JOB_SURFACES)) {
-    const selected =
-      outputs.profile === "release" ||
-      surfaces.some((surface) => outputs[surface] === "true");
-    const expected = selected ? "success" : "skipped";
+  for (const [job, names] of Object.entries(required)) {
+    const expected = names.length ? "success" : "skipped";
     const actual = results?.[job] ?? "missing";
     lines.push(`- ${job}: ${actual} (expected ${expected})`);
     if (actual !== expected) blocked.push(job);
@@ -55,15 +78,31 @@ export function assertRequiredJobs(classifierResult, outputs, results) {
   return lines.join("\n");
 }
 
+export function assertRequiredJobs(classifierResult, outputs, results) {
+  return assertResults(requiredJobs(classifierResult, outputs), results);
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  if (process.argv[2] === "--shard-indices") {
+    console.log(JSON.stringify(shardIndices()));
+    process.exit(0);
+  }
   let summary;
   try {
-    summary = assertRequiredJobs(
-      process.env.CLASSIFIER_RESULT,
-      JSON.parse(process.env.CLASSIFIER_OUTPUTS || "{}"),
+    const outputs = JSON.parse(process.env.CLASSIFIER_OUTPUTS || "{}");
+    const selected = requiredJobs(process.env.CLASSIFIER_RESULT, outputs);
+    if (process.env.GITHUB_OUTPUT) {
+      const names = ["Classify Changes", ...Object.values(selected).flat()];
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `required_job_names=${JSON.stringify(names)}\n`,
+      );
+    }
+    summary = assertResults(
+      selected,
       JSON.parse(process.env.JOB_RESULTS || "{}"),
     );
     console.log(summary);
