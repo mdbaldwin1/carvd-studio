@@ -1224,10 +1224,10 @@ test.describe('custom cuts assembly qualification', () => {
     });
   }
 
-  test('loads a legacy paired 3/8 inch dowel joint, diagnoses movement, and rejects a 1/4 to 1/2 mismatch', async () => {
-    // This workflow includes both movement directions and two cut-editor changes.
-    // Windows CI needs a larger total budget; each UI action retains its timeout.
-    test.slow(process.platform === 'win32', 'Combined dowel movement and editing workflow on Windows');
+  test('loads a legacy paired 3/8 inch dowel joint and diagnoses movement', async () => {
+    // The two real canvas drags are deliberately kept separate from the cut-editor
+    // workflow below so slow hosted pointer delivery cannot consume its test budget.
+    test.slow(process.platform === 'win32', 'Dowel movement workflow on Windows');
     await seedFixture(
       running.window,
       [
@@ -1329,6 +1329,32 @@ test.describe('custom cuts assembly qualification', () => {
         return JSON.stringify(upper.features);
       })
     ).toBe(upperFeaturesBeforeMove);
+  });
+
+  test('rejects a legacy paired dowel joint with a 1/4 to 1/2 inch mismatch', async () => {
+    await seedFixture(
+      running.window,
+      [
+        {
+          id: 'dowel-lower',
+          name: 'Dowel Lower',
+          length: 10,
+          width: 4,
+          thickness: 1,
+          position: { x: 0, y: 0, z: 0 }
+        },
+        {
+          id: 'dowel-upper',
+          name: 'Dowel Upper',
+          length: 10,
+          width: 4,
+          thickness: 1,
+          position: { x: 0, y: 1, z: 0 }
+        }
+      ],
+      'dowel-lower'
+    );
+    await seedLegacyDowelJoint(running.window, 'dowel-lower');
 
     await editFirstHoleDiameter(running.window, 'dowel-lower', 0.25);
     await editFirstHoleDiameter(running.window, 'dowel-upper', 0.5);
