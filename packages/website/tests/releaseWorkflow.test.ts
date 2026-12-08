@@ -280,7 +280,7 @@ describe("release publication gates", () => {
     expect(job.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
     expect(job.strategy.matrix).toEqual({
-      os: ["ubuntu-24.04", "macos-latest", "windows-latest"],
+      os: ["ubuntu-24.04", "macos-15-intel", "windows-latest"],
     });
     const runs = job.steps.filter((step: { run?: string }) =>
       step.run?.includes("npm run test:e2e"),
