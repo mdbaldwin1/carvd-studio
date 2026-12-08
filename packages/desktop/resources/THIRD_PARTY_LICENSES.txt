@@ -26,7 +26,7 @@ Name                                 Version    License      Source
 @react-three/fiber                   9.5.0      MIT          dependency
 class-variance-authority             0.7.1      Apache-2.0   dependency
 clsx                                 2.1.1      MIT          dependency
-electron                             43.7.9     MIT          devDependency (runtime binary)
+electron                             43.8.1     MIT          devDependency (runtime binary)
 electron-log                         5.4.3      MIT          dependency
 electron-store                       11.0.2     MIT          dependency
 electron-updater                     6.8.9      MIT          dependency
