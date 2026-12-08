@@ -234,3 +234,25 @@ test('preload type queries retain protected receiver origins', () => {
     /requires isolation/i
   );
 });
+
+test('local preload type aliases retain protected receiver origins', () => {
+  const source =
+    'type Bridge = typeof window.electronAPI; async function check(api: Bridge) { return api.readFile(file); }';
+  assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', source), /requires isolation/i, source);
+});
+
+test('parenthesized preload types retain protected receiver origins', () => {
+  const source = 'async function check(api: (typeof window.electronAPI)) { return api.readFile(file); }';
+  assert.throws(() => policy.validateElectronSpec('canvas-transforms.spec.ts', source), /requires isolation/i, source);
+});
+
+test('computed nested fixture bindings retain protected app receiver origins', () => {
+  assert.throws(
+    () =>
+      policy.validateElectronSpec(
+        'canvas-transforms.spec.ts',
+        'test("x", async ({running: {["electronApp"]: app}}) => app.close())'
+      ),
+    /requires isolation/i
+  );
+});

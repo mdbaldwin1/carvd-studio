@@ -163,6 +163,15 @@ function checkRendererAccess(file: string, source: string) {
   const checker = ts.createProgram([file], options, host).getTypeChecker();
   type Origin = 'preload' | 'app' | 'harness' | 'launch';
   const bindings = new Map<ts.Symbol, Origin>();
+  const typeAliases = new Map<ts.Symbol, ts.TypeNode>();
+  function collectTypeAliases(node: ts.Node): void {
+    if (ts.isTypeAliasDeclaration(node)) {
+      const symbol = checker.getSymbolAtLocation(node.name);
+      if (symbol) typeAliases.set(symbol, node.type);
+    }
+    ts.forEachChild(node, collectTypeAliases);
+  }
+  collectTypeAliases(syntax);
   function member(node: ts.PropertyAccessExpression | ts.ElementAccessExpression) {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
     if (ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
@@ -202,6 +211,10 @@ function checkRendererAccess(file: string, source: string) {
     if (name === 'running') return 'app';
     return receiver;
   }
+  function bindingMember(name: ts.PropertyName | ts.BindingName): string | undefined {
+    if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) return name.text;
+    if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) return name.expression.text;
+  }
   function bind(name: ts.BindingName, receiver?: Origin): void {
     if (ts.isIdentifier(name)) {
       const symbol = checker.getSymbolAtLocation(name);
@@ -211,16 +224,27 @@ function checkRendererAccess(file: string, source: string) {
     for (const field of name.elements) {
       if (ts.isOmittedExpression(field)) continue;
       const property = field.propertyName ?? field.name;
-      const operation = ts.isIdentifier(property) || ts.isStringLiteralLike(property) ? property.text : undefined;
+      const operation = bindingMember(property);
       check(receiver, operation);
       bind(field.name, operation ? bindingOrigin(operation, receiver) : receiver);
     }
   }
-  function annotatedOrigin(type?: ts.TypeNode): Origin | undefined {
+  function annotatedOrigin(type?: ts.TypeNode, seen = new Set<ts.Symbol>()): Origin | undefined {
     if (!type) return;
-    const annotation = type.getText(syntax).replace(/\s/g, '');
-    if (annotation === 'ElectronAPI' || annotation === 'typeofwindow.electronAPI') return 'preload';
-    if (annotation === 'RunningElectronApp') return 'app';
+    if (ts.isParenthesizedTypeNode(type)) return annotatedOrigin(type.type, seen);
+    if (ts.isTypeQueryNode(type) && type.exprName.getText(syntax).replace(/\s/g, '') === 'window.electronAPI')
+      return 'preload';
+    if (ts.isTypeReferenceNode(type)) {
+      const annotation = type.typeName.getText(syntax);
+      if (annotation === 'ElectronAPI') return 'preload';
+      if (annotation === 'RunningElectronApp') return 'app';
+      const symbol = checker.getSymbolAtLocation(type.typeName);
+      const aliased = symbol && !seen.has(symbol) && typeAliases.get(symbol);
+      if (symbol && aliased) {
+        seen.add(symbol);
+        return annotatedOrigin(aliased, seen);
+      }
+    }
   }
   function inspect(node: ts.Node): void {
     if (
