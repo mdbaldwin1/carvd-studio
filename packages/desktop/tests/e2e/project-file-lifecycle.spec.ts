@@ -14,6 +14,7 @@ import {
   waitForAppReady,
   type RunningElectronApp
 } from './helpers/electron-app';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 
 test.describe('project file lifecycle', () => {
   let running: RunningElectronApp;
@@ -61,7 +62,7 @@ test.describe('project file lifecycle', () => {
       const firstFile = readCarvdFile(firstPath);
       expect(firstFile.project.name).toBe('lifecycle-original');
       expect(firstFile.parts).toHaveLength(1);
-    }).toPass({ timeout: 5000 });
+    }).toPass({ timeout: scaleE2ETimeout(5000) });
     await expect.poll(async () => window.evaluate(() => window.electronAPI.getRecentProjects())).toContain(firstPath);
 
     await window.getByRole('button', { name: 'Carvd Studio home' }).click();
@@ -76,7 +77,7 @@ test.describe('project file lifecycle', () => {
     await pressShortcut(window, 's', { shift: true });
     await expect(() => {
       expect(readCarvdFile(secondPath).project.name).toBe('lifecycle-renamed');
-    }).toPass({ timeout: 5000 });
+    }).toPass({ timeout: scaleE2ETimeout(5000) });
     await expect
       .poll(async () => window.evaluate(() => window.electronAPI.getRecentProjects()))
       .toEqual(expect.arrayContaining([secondPath, firstPath]));
@@ -97,7 +98,7 @@ test.describe('project file lifecycle', () => {
     // it. Retry the complete read/parse/assertion until the new save is visible.
     await expect(async () => {
       expect(readCarvdFile(filePath).project.name).toBe('Saved renamed project');
-    }).toPass({ timeout: 30000 });
+    }).toPass({ timeout: scaleE2ETimeout(30000) });
     await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().isDirty)).toBe(false);
     await expect(window.locator('.dirty-indicator')).toHaveCount(0);
     const savedFile = fs.readFileSync(filePath, 'utf8');
