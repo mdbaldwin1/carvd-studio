@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const {
   MACOS_RELEASE_TEST_WEIGHTS,
+  MACOS_RELEASE_SHARD_CAPACITY_RATIOS,
   MACOS_SERIAL_SPECS,
   RELEASE_MACOS_SHARDS,
   caseKey,
@@ -69,7 +70,7 @@ test('new specs receive a shard and arbitrary shard counts retain weighted whole
   assert.throws(() => shardArguments(['--weighted-shard=1/257'], dir), /1 to 256/);
 });
 
-test('release shards use hosted Intel case weights and cover the complete inventory exactly once', (t) => {
+test('release shards reserve two worker lanes for heavyweight indivisible units and cover the inventory', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desktop-release-shards-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const list = (args) =>
@@ -92,7 +93,36 @@ test('release shards use hosted Intel case weights and cover the complete invent
   const union = assignments.flat();
   assert.equal(new Set(union).size, union.length);
   assert.deepEqual(union.sort(), all.sort());
-  assert.ok(Math.max(...loads) / Math.min(...loads) < 1.01);
+  assert.deepEqual(MACOS_RELEASE_SHARD_CAPACITY_RATIOS, [1, 1, 2, 2, 2]);
+  assert.ok(Math.max(...loads.slice(2)) / Math.min(...loads.slice(2)) < 1.05);
+  assert.ok(Math.max(...loads.slice(0, 2)) < Math.min(...loads.slice(2)) * 0.6);
+  const protectedUnits = [
+    'part-cuts-lifecycle.spec.ts › part cuts editing lifecycle › complete custom-cut author, edit, delete, and draft-history matrix › qualifies rectangular operations through real Part Cuts controls',
+    'release-joinery-authoring.spec.ts'
+  ];
+  for (const protectedUnit of protectedUnits) {
+    assert.equal(
+      assignments.filter((cases) =>
+        cases.some((testCase) =>
+          protectedUnit.endsWith('.spec.ts')
+            ? testCase.includes(`› ${protectedUnit}:`)
+            : caseKey(testCase) === protectedUnit
+        )
+      ).length,
+      1
+    );
+    assert.ok(
+      assignments
+        .slice(0, 2)
+        .some((cases) =>
+          cases.some((testCase) =>
+            protectedUnit.endsWith('.spec.ts')
+              ? testCase.includes(`› ${protectedUnit}:`)
+              : caseKey(testCase) === protectedUnit
+          )
+        )
+    );
+  }
   for (const serialSpec of MACOS_SERIAL_SPECS) {
     assert.equal(
       assignments.filter((cases) => cases.some((testCase) => testCase.includes(`› ${serialSpec}:`))).length,

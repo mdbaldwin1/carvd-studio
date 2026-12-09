@@ -7,6 +7,7 @@ import {
   seedProject,
   type RunningElectronApp
 } from './helpers/electron-app';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 
 type SeedAssembly = {
   id: string;
@@ -57,9 +58,11 @@ test.describe('assembly editing lifecycle', () => {
     await renameEditingAssembly(window, 'E2E Created Assembly');
     await window.getByTitle('Save (Cmd+S)').click();
 
-    await expect.poll(() => getAssemblyLibraryNames(window), { timeout: 5000 }).toContain('E2E Created Assembly');
+    await expect
+      .poll(() => getAssemblyLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
+      .toContain('E2E Created Assembly');
     await expect(window.getByRole('button', { name: /Assembly Editing Lifecycle E2E/ })).toBeVisible();
-    await expect.poll(() => isEditingAssembly(window), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => isEditingAssembly(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
   });
 
   test('edits an existing assembly in 3D and saves changes', async () => {
@@ -71,12 +74,12 @@ test.describe('assembly editing lifecycle', () => {
     await window.getByTitle('Save (Cmd+S)').click();
 
     await expect
-      .poll(() => getAssemblyByName(window, 'E2E Editable Assembly'), { timeout: 5000 })
+      .poll(() => getAssemblyByName(window, 'E2E Editable Assembly'), { timeout: scaleE2ETimeout(5000) })
       .toMatchObject({
         name: 'E2E Editable Assembly',
         parts: [expect.objectContaining({ name: 'Edited Rail', length: 31 })]
       });
-    await expect.poll(() => isEditingAssembly(window), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => isEditingAssembly(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
   });
 
   test('assembly exit dialog supports cancel, discard, and save', async () => {
@@ -95,7 +98,7 @@ test.describe('assembly editing lifecycle', () => {
     await clickEditingCancel(window);
     const discardDialog = window.getByRole('alertdialog', { name: 'Save Changes?' });
     await discardDialog.getByRole('button', { name: 'Discard Changes' }).click();
-    await expect.poll(() => isEditingAssembly(window), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => isEditingAssembly(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
     await expect.poll(() => getAssemblyPartNames(window, 'E2E Exit Assembly')).toEqual(['Assembly Rail']);
 
     await openAssemblyIn3D(window, 'E2E Exit Assembly');
@@ -103,9 +106,9 @@ test.describe('assembly editing lifecycle', () => {
     await clickEditingCancel(window);
     const saveDialog = window.getByRole('alertdialog', { name: 'Save Changes?' });
     await saveDialog.getByRole('button', { name: 'Save to Library' }).click();
-    await expect.poll(() => isEditingAssembly(window), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => isEditingAssembly(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
     await expect
-      .poll(() => getAssemblyPartNames(window, 'E2E Exit Assembly'), { timeout: 5000 })
+      .poll(() => getAssemblyPartNames(window, 'E2E Exit Assembly'), { timeout: scaleE2ETimeout(5000) })
       .toEqual(['Saved Exit Rail']);
   });
 
@@ -116,11 +119,15 @@ test.describe('assembly editing lifecycle', () => {
     const dialog = await openAssembliesLibrary(window);
     await dialog.getByRole('button', { name: /E2E Copy Delete/ }).click();
     await dialog.getByRole('button', { name: 'Duplicate' }).click();
-    await expect.poll(() => getAssemblyLibraryNames(window), { timeout: 5000 }).toContain('E2E Copy Delete (Copy)');
+    await expect
+      .poll(() => getAssemblyLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
+      .toContain('E2E Copy Delete (Copy)');
 
     await dialog.getByRole('button', { name: /E2E Copy Delete \(Copy\)/ }).click();
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect.poll(() => getAssemblyLibraryNames(window), { timeout: 5000 }).toEqual(['E2E Copy Delete']);
+    await expect
+      .poll(() => getAssemblyLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
+      .toEqual(['E2E Copy Delete']);
   });
 });
 
@@ -137,7 +144,7 @@ async function openAssemblyIn3D(window: import('@playwright/test').Page, assembl
   await dialog.getByRole('button', { name: new RegExp(assemblyName) }).click();
   await dialog.getByRole('button', { name: 'Edit in 3D' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect.poll(() => isEditingAssembly(window), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => isEditingAssembly(window), { timeout: scaleE2ETimeout(5000) }).toBe(true);
   await expect(window.locator('.header-mode-chip', { hasText: 'Assembly' })).toBeVisible();
 }
 
