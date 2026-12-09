@@ -4,7 +4,13 @@ const { execFileSync } = require('node:child_process');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments } = require('./desktop-shard.cjs');
+const {
+  MACOS_RELEASE_WEIGHTS,
+  RELEASE_MACOS_SHARDS,
+  discoverSpecs,
+  weightedSpecs,
+  shardArguments
+} = require('./desktop-shard.cjs');
 const weights = require('./desktop-shard-weights.json');
 const desktop = path.join(__dirname, '..');
 
@@ -59,7 +65,7 @@ test('new specs receive a shard and arbitrary shard counts retain weighted whole
   assert.throws(() => shardArguments(['--weighted-shard=1/257'], dir), /1 to 256/);
 });
 
-test('release shards match Intel capacity and cover the complete inventory exactly once', (t) => {
+test('release shards use hosted Intel weights and cover the complete inventory exactly once', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desktop-release-shards-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const list = (args) =>
@@ -72,11 +78,27 @@ test('release shards match Intel capacity and cover the complete inventory exact
       .filter((line) => line.trim().startsWith('[electron]'));
   const all = list([]);
   assert.equal(RELEASE_MACOS_SHARDS, 5);
-  const union = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
-    list(shardArguments([`--weighted-shard=${index + 1}/${RELEASE_MACOS_SHARDS}`], dir))
-  ).flat();
+  const loads = [];
+  const union = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) => {
+    const shard = index + 1;
+    const files = weightedSpecs(shard, undefined, MACOS_RELEASE_WEIGHTS, RELEASE_MACOS_SHARDS);
+    loads.push(files.reduce((sum, file) => sum + MACOS_RELEASE_WEIGHTS[file], 0));
+    return list(shardArguments([`--weighted-macos-shard=${shard}/${RELEASE_MACOS_SHARDS}`], dir));
+  }).flat();
   assert.equal(new Set(union).size, union.length);
   assert.deepEqual(union.sort(), all.sort());
+  assert.deepEqual(loads, [4456174, 3796494, 3803544, 3782796, 3788743]);
+  assert.ok(Math.max(...loads) / Math.min(...loads) < 1.18);
+  const withUnknown = [...discoverSpecs(), 'future-hosted.spec.ts'];
+  assert.equal(
+    Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
+      weightedSpecs(index + 1, withUnknown, MACOS_RELEASE_WEIGHTS, RELEASE_MACOS_SHARDS)
+    )
+      .flat()
+      .filter((file) => file === 'future-hosted.spec.ts').length,
+    1
+  );
+  assert.throws(() => shardArguments(['--weighted-macos-shard=6/5'], dir), /Invalid weighted shard/);
 });
 
 test('discovers both TypeScript spec extensions accepted by the Electron project', (t) => {

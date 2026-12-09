@@ -1,6 +1,7 @@
 const { globSync, readFileSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const weights = require('./desktop-shard-weights.json');
+const MACOS_RELEASE_WEIGHTS = require('./desktop-shard-macos-weights.json');
 const desktop = path.resolve(__dirname, '..');
 const RELEASE_MACOS_SHARDS = 5;
 
@@ -9,10 +10,8 @@ function discoverSpecs(directory = path.join(desktop, 'tests/e2e')) {
 }
 
 function weightedSpecs(index, files = discoverSpecs(), costs = weights, count = 6) {
-  if (!Number.isInteger(count) || count < 1 || count > 256)
-    throw new Error('Expected a shard count from 1 to 256');
-  if (!Number.isInteger(index) || index < 1 || index > count)
-    throw new Error(`Expected shard 1 to ${count}`);
+  if (!Number.isInteger(count) || count < 1 || count > 256) throw new Error('Expected a shard count from 1 to 256');
+  if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Expected shard 1 to ${count}`);
   const known = Object.values(costs).sort((a, b) => a - b);
   const weight = (file) => costs[file] ?? known[Math.floor(known.length / 2)] ?? 1;
   const bins = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
@@ -29,12 +28,19 @@ function weightedSpecs(index, files = discoverSpecs(), costs = weights, count = 
 
 function shardArguments(args, directory) {
   return args.flatMap((arg) => {
-    if (!arg.startsWith('--weighted-shard=')) return [arg];
-    const spec = arg.slice('--weighted-shard='.length);
+    const isMacos = arg.startsWith('--weighted-macos-shard=');
+    const prefix = isMacos ? '--weighted-macos-shard=' : '--weighted-shard=';
+    if (!arg.startsWith(prefix)) return [arg];
+    const spec = arg.slice(prefix.length);
     const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(spec);
     if (!match || Number(match[1]) > Number(match[2])) throw new Error('Invalid weighted shard index/count');
     const list = path.join(directory, 'desktop-shard.txt');
-    writeFileSync(list, weightedSpecs(Number(match[1]), undefined, undefined, Number(match[2])).join('\n') + '\n');
+    writeFileSync(
+      list,
+      weightedSpecs(Number(match[1]), undefined, isMacos ? MACOS_RELEASE_WEIGHTS : undefined, Number(match[2])).join(
+        '\n'
+      ) + '\n'
+    );
     return ['--test-list', list];
   });
 }
@@ -55,7 +61,7 @@ function reportWeights(report) {
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-module.exports = { RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments };
+module.exports = { MACOS_RELEASE_WEIGHTS, RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments };
 if (require.main === module) {
   if (process.argv[2] === '--weights')
     console.log(JSON.stringify(reportWeights(JSON.parse(readFileSync(process.argv[3], 'utf8'))), null, 2));
