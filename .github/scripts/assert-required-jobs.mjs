@@ -9,6 +9,8 @@ function shardIndices(input = process.env.DESKTOP_SHARDS) {
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
+const releaseMacosShards = shardIndices(12);
+
 export function requiredJobs(classifierResult, outputs) {
   if (classifierResult !== "success") {
     throw new Error(
@@ -48,10 +50,15 @@ export function requiredJobs(classifierResult, outputs) {
       (index) => `Linux E2E shard ${index} of ${shards.length}`,
     ),
     "desktop-release-e2e": release
-      ? ["ubuntu-latest", "macos-latest", "windows-latest"].map(
-          (os) => `E2E Tests (${os})`,
+      ? ["ubuntu-latest", "windows-latest"].map((os) => `E2E Tests (${os})`)
+      : [],
+    "desktop-release-macos-e2e": release
+      ? releaseMacosShards.map(
+          (index) =>
+            `macOS E2E shard ${index} of ${releaseMacosShards.length}`,
         )
       : [],
+    "desktop-release-macos-gate": release ? ["E2E Tests (macos-latest)"] : [],
     "linux-package": desktop ? ["Linux Package Smoke Test"] : [],
     lint: desktop || website ? ["Lint & Type Check"] : [],
     "website-tests": website ? ["Website Unit Tests"] : [],

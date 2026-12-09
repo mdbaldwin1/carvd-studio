@@ -117,3 +117,36 @@ test("a single downloaded artifact still identifies its shard when Actions extra
   writeFileSync(join(dir, "worker-1.json"), "{");
   assert.equal(launchSummary(dir, ["Linux E2E shard 2 of 2"], 1).total, null);
 });
+
+test("release launch totals include all twelve macOS workers and exclude the aggregate gate", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ci-release-launches-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  function metrics(key) {
+    const name = `desktop-metrics-${key}-attempt-1`;
+    const path = join(directory, name);
+    mkdirSync(path);
+    writeFileSync(join(path, name + ".log"), "isolated\n");
+  }
+  metrics("ubuntu-24.04");
+  metrics("windows-latest");
+  for (let shard = 1; shard <= 12; shard++) metrics(`macos-shard-${shard}`);
+
+  const jobs = [
+    "E2E Tests (ubuntu-latest)",
+    "E2E Tests (windows-latest)",
+    ...Array.from(
+      { length: 12 },
+      (_, index) => `macOS E2E shard ${index + 1} of 12`,
+    ),
+    "E2E Tests (macos-latest)",
+  ];
+  assert.deepEqual(launchSummary(directory, jobs, 1), {
+    observedJobs: 14,
+    expectedJobs: 14,
+    total: 14,
+    isolated: 14,
+    reusable: 0,
+    workerAttempts: 0,
+    complete: true,
+  });
+});

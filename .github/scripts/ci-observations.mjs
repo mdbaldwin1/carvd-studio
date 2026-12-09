@@ -88,8 +88,11 @@ export function launchSummary(directory, required, attempt) {
   const expected = required.flatMap((name) => {
     const shard = /^Linux E2E shard (\d+) of \d+$/.exec(name);
     if (shard) return [`shard-${shard[1]}`];
-    const release =
-      /^E2E Tests \((ubuntu-latest|macos-latest|windows-latest)\)$/.exec(name);
+    const macosShard = /^macOS E2E shard (\d+) of \d+$/.exec(name);
+    if (macosShard) return [`macos-shard-${macosShard[1]}`];
+    const release = /^E2E Tests \((ubuntu-latest|windows-latest)\)$/.exec(
+      name,
+    );
     if (release)
       return [release[1] === "ubuntu-latest" ? "ubuntu-24.04" : release[1]];
     return [];

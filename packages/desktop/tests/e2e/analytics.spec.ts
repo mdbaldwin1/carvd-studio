@@ -2,6 +2,7 @@ import { waitForJsonFile } from './helpers/files';
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   closeElectronApp,
   createBlankProject,
@@ -53,7 +54,9 @@ async function performProductWorkflows(running: RunningElectronApp, suffix: stri
   await queueSavePath(window, reportPath);
   await dialog.getByRole('button', { name: 'Download Project Report' }).click();
   await expect
-    .poll(() => (fs.existsSync(reportPath) ? fs.statSync(reportPath).size : 0), { timeout: 5000 })
+    .poll(() => (fs.existsSync(reportPath) ? fs.statSync(reportPath).size : 0), {
+      timeout: scaleE2ETimeout(5000)
+    })
     .toBeGreaterThan(0);
 }
 
@@ -118,10 +121,16 @@ test.describe.serial('privacy-safe desktop analytics', () => {
     expect(firstProcess.exitCode !== null || firstProcess.signalCode !== null).toBe(true);
     running = await launchElectronApp({ analyticsMode: 'success', userDataDir });
     api = analyticsApi(running.window);
-    await api.flush();
-    await api.flush();
+    await expect
+      .poll(
+        async () => {
+          await api.flush();
+          return (await api.state()).queue;
+        },
+        { timeout: scaleE2ETimeout(35000), intervals: [1000] }
+      )
+      .toEqual([]);
     const flushed = await api.state();
-    expect(flushed.queue).toEqual([]);
     for (const queuedId of queuedIds) {
       expect(flushed.recordedEvents.filter(({ eventId }) => eventId === queuedId)).toHaveLength(1);
     }

@@ -27,7 +27,9 @@ The selected jobs are:
 
 The classifier runs Node contract tests in every profile. `PR Gate` always runs after its dependencies, explicitly requiring success for selected jobs and `skipped` for unselected jobs. An absent/invalid classification, missing required job, cancellation, unexpected skip, failure, or missing timing evidence blocks the gate. The gate also validates each expected matrix job independently using the current run attempt's Actions job records.
 
-The release profile selects **all** fast suites regardless of changes, including API, desktop unit/lint/typecheck/format/package smoke, and website unit/lint/typecheck/format/E2E/commerce/privacy. It skips the PR shards and runs exactly one unsharded Electron E2E suite per OS: Ubuntu 24.04 (displayed as `ubuntu-latest`), macOS, and Windows. Desktop Electron CI fails a test that passes only on retry. The release timing budget is informational, not a ten-minute cutoff.
+The release profile selects **all** fast suites regardless of changes, including API, desktop unit/lint/typecheck/format/package smoke, and website unit/lint/typecheck/format/E2E/commerce/privacy. It skips the Linux PR shards, runs one complete Electron E2E suite on Ubuntu 24.04 (displayed as `ubuntu-latest`) and Windows, and partitions the complete Intel macOS inventory across twelve weighted whole-spec shards. A lightweight aggregate job retains the protected `E2E Tests (macos-latest)` context and succeeds only when all twelve macOS shards succeed. Desktop Electron CI fails a test that passes only on retry. The release timing budget is informational, not a ten-minute cutoff.
+
+Intel macOS release shards set `CARVD_E2E_TIMEOUT_MULTIPLIER=4`. Playwright's test and expectation defaults, helper-level canvas readiness waits, export/file polls, and explicitly long scenarios use the validated multiplier, capped at four, so slower hosted rendering does not turn completed work into artificial test timeouts. Canvas handle tests additionally require the requested resize or rotate interaction session to start before synthetic pointer movement continues, and keyboard undo waits for a real history entry before sending the shortcut. This does not relax assertions, retry policy, inventory coverage, or the release gate.
 
 ### Validate release coverage without publishing
 
@@ -37,7 +39,7 @@ Select `Test` (not `Release`) in Actions, choose a ref containing the new workfl
 gh workflow run test.yml --ref develop -f profile=release
 ```
 
-Use the candidate branch/ref instead of `develop` when qualifying a specific commit; confirm its head SHA in the resulting run. Check that the three OS E2E jobs each execute once, the PR shard job is skipped, every fast suite passes, and `PR Gate` succeeds. `Test` has no publisher or tag-creation job; even the Linux package smoke test uses `--publish never`. Do not dispatch `release.yml`, push to `main`, or create a tag just to validate this profile. The release matrix and caller have been statically audited; the PR measurements below do not constitute a hosted three-OS release run.
+Use the candidate branch/ref instead of `develop` when qualifying a specific commit; confirm its head SHA in the resulting run. Check that Ubuntu and Windows each execute one complete suite, twelve `macOS E2E shard N of 12` jobs execute, `E2E Tests (macos-latest)` aggregates them successfully, the Linux PR shard job is skipped, every fast suite passes, and `PR Gate` succeeds. `Test` has no publisher or tag-creation job; even the Linux package smoke test uses `--publish never`. Do not dispatch `release.yml`, push to `main`, or create a tag just to validate this profile. The release matrix and caller have been statically audited; the PR measurements below do not constitute a hosted three-OS release run.
 
 ## Clocks and measured rollout
 
@@ -97,7 +99,7 @@ CI=true NODE_ENV=test PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/shard-2 PLAYWRIGHT_
   --weighted-shard=2/6 --output=test-results/shard-2
 ```
 
-On macOS or Windows, use the same npm command and environment variables for the desired shell, omitting `xvfb-run`. To run the full suite locally, run `npm run test:e2e --workspace=@carvd/desktop` (under Xvfb on headless Linux). The licensing runner [test-license-flow.cjs](../packages/desktop/scripts/test-license-flow.cjs) is required: every shard provisions a separate disposable PostgreSQL database, loopback HTTPS license service, CA/signing trust, and builds an E2E-specific Electron app before launching Playwright. Never reuse a built E2E app across shards, point the fixture at a live service, or invoke bare Playwright for actual E2E execution. CI uses one Playwright worker per shard. Local discovery only (does not execute the application or require fixture trust) can be checked with:
+On macOS or Windows, use the same npm command and environment variables for the desired shell, omitting `xvfb-run`. To reproduce a slow Intel macOS release shard, also set `CARVD_E2E_TIMEOUT_MULTIPLIER=4`, use `--weighted-shard=N/12`, and direct `--output` to a shard-specific directory. To run the full suite locally, run `npm run test:e2e --workspace=@carvd/desktop` (under Xvfb on headless Linux). The licensing runner [test-license-flow.cjs](../packages/desktop/scripts/test-license-flow.cjs) is required: every shard provisions a separate disposable PostgreSQL database, loopback HTTPS license service, CA/signing trust, and builds an E2E-specific Electron app before launching Playwright. Never reuse a built E2E app across shards, point the fixture at a live service, or invoke bare Playwright for actual E2E execution. CI uses one Playwright worker per shard. Local discovery only (does not execute the application or require fixture trust) can be checked with:
 
 ```bash
 cd packages/desktop
@@ -107,7 +109,7 @@ npx --no-install playwright test --list --test-list=/tmp/carvd-shard-2.txt
 node --test scripts/desktop-shard.node-test.cjs
 ```
 
-The Node test compares the six list outputs against the unsharded Playwright inventory and rejects any missing or repeated case. Counts other than six continue to use Playwright’s native sharding. To refresh the checked-in spec weights, download all six blob artifacts from the same successful Linux attempt into one directory. Run the following commands from `packages/desktop`, review the diff, and rerun discovery and a hosted desktop PR. The input should include all specs, platform skips and normal first-attempt durations.
+The Node test compares both the six-shard PR and twelve-shard release list outputs against the unsharded Playwright inventory and rejects any missing or repeated case. Every count uses the checked-in per-spec weights and assigns whole specs to the lightest predicted shard. To refresh the checked-in spec weights, download all six blob artifacts from the same successful Linux attempt into one directory. Run the following commands from `packages/desktop`, review the diff, and rerun discovery and a hosted desktop PR. The input should include all specs, platform skips and normal first-attempt durations.
 
 ```bash
 PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/carvd-hosted.json npx --no-install playwright merge-reports --reporter=json /path/to/all-blob-zips
@@ -120,12 +122,12 @@ node --test scripts/desktop-shard.node-test.cjs
 
 The local output paths below are relative to `packages/desktop`. GitHub stores these artifacts for seven days. Download artifacts for the correct **run attempt**, not a mixture of reruns.
 
-| Artifact in Actions                                                  | Source directory                                                               | Contents                                                     |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| `desktop-blob-shard-N-attempt-A`                                     | `blob-report/shard-N/`                                                         | Raw Playwright blob report (missing blob fails the upload)   |
-| `desktop-diagnostics-shard-N-attempt-A`                              | `test-results/shard-N/`                                                        | Failure output and launch records under `electron-launches/` |
-| `desktop-metrics-shard-N-attempt-A` / `desktop-metrics-OS-attempt-A` | `test-results/shard-N/electron-launches/` or `test-results/electron-launches/` | Successful launches and per-reusable-worker counters         |
-| `playwright-report-OS` (release profile only)                        | `playwright-report/`                                                           | Full OS-specific HTML report                                 |
+| Artifact in Actions                                                                                              | Source directory                                                | Contents                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------ |
+| `desktop-blob-shard-N-attempt-A`                                                                                 | `blob-report/shard-N/`                                          | Raw Playwright blob report (missing blob fails the upload)   |
+| `desktop-diagnostics-shard-N-attempt-A`                                                                          | `test-results/shard-N/`                                         | Failure output and launch records under `electron-launches/` |
+| `desktop-metrics-shard-N-attempt-A` / `desktop-metrics-OS-attempt-A` / `desktop-metrics-macos-shard-N-attempt-A` | The matching shard or full-suite `electron-launches/` directory | Successful launches and per-reusable-worker counters         |
+| `playwright-report-OS` / `playwright-report-macos-15-intel-shard-N` (release profile only)                       | `playwright-report/`                                            | Full-suite or shard-specific HTML report                     |
 
 Uploads are attempted even when tests fail; a timed-out or cancelled job may not reach its upload steps. For a combined PR report, download/unzip all blob artifacts from a single attempt into a directory, then run Playwright's report merger from the desktop workspace:
 

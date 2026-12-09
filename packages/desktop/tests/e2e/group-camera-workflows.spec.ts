@@ -51,9 +51,11 @@ test.describe('Group, camera, and workspace control workflows', () => {
 
   test('adds a part with the keyboard shortcut and then undoes it', async () => {
     await seedProject(running.window, 'empty');
+    await running.window.waitForFunction(() => window.useProjectStore.temporal.getState().pastStates.length === 0);
 
     await running.window.keyboard.press('P');
     await expect.poll(async () => (await getProjectSnapshot(running.window)).parts.length).toBe(1);
+    await running.window.waitForFunction(() => window.useProjectStore.temporal.getState().pastStates.length > 0);
 
     await running.window.keyboard.press(process.platform === 'darwin' ? 'Meta+Z' : 'Control+Z');
     await expect.poll(async () => (await getProjectSnapshot(running.window)).parts.length).toBe(0);

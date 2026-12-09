@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   closeElectronApp,
   getProjectSnapshot,
@@ -145,7 +146,9 @@ async function clickTabDownloadItem(cutListDialog: ReturnType<Page['locator']>, 
 
 async function expectSavedFile(filePath: string) {
   await expect
-    .poll(() => (fs.existsSync(filePath) ? fs.statSync(filePath).size : 0), { timeout: 5000 })
+    .poll(() => (fs.existsSync(filePath) ? fs.statSync(filePath).size : 0), {
+      timeout: scaleE2ETimeout(5000)
+    })
     .toBeGreaterThan(0);
 }
 

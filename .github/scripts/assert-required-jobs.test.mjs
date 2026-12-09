@@ -18,6 +18,8 @@ const desktopResults = {
   "unit-tests": "success",
   "desktop-pr-e2e": "success",
   "desktop-release-e2e": "skipped",
+  "desktop-release-macos-e2e": "skipped",
+  "desktop-release-macos-gate": "skipped",
   "linux-package": "success",
   lint: "success",
   "website-tests": "skipped",
@@ -107,6 +109,8 @@ test("release requires all fast suites and full desktop E2E", () => {
     "unit-tests": "success",
     "desktop-pr-e2e": "skipped",
     "desktop-release-e2e": "success",
+    "desktop-release-macos-e2e": "success",
+    "desktop-release-macos-gate": "success",
     "linux-package": "success",
     lint: "success",
     "website-tests": "success",
@@ -114,6 +118,31 @@ test("release requires all fast suites and full desktop E2E", () => {
     "website-commerce-privacy": "success",
   };
   assert.equal(runGate({ outputs, results }).status, 0);
+  const dir = mkdtempSync(join(tmpdir(), "ci-release-selected-"));
+  try {
+    const output = join(dir, "outputs");
+    assert.equal(
+      runGate({
+        outputs,
+        results,
+        env: { GITHUB_OUTPUT: output, DESKTOP_SHARDS: "1" },
+      }).status,
+      0,
+    );
+    const names = JSON.parse(readFileSync(output, "utf8").trim().split("=")[1]);
+    assert.deepEqual(
+      names.filter((name) => name.includes("macOS") || name.includes("macos")),
+      [
+        ...Array.from(
+          { length: 12 },
+          (_, index) => `macOS E2E shard ${index + 1} of 12`,
+        ),
+        "E2E Tests (macos-latest)",
+      ],
+    );
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
   const failed = runGate({
     outputs,
     results: { ...results, "api-tests": "skipped" },

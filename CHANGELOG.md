@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scale native library-import persistence waits on hosted Intel macOS release runners so successful imports are not rejected while storage catches up.
+- Apply scaled locator deadlines directly to manually launched Electron pages so hosted Intel macOS validation honors the configured action timeout.
+- Wait for offline analytics retry backoff to become eligible after restart so exhaustive release validation is deterministic across runner speeds.
+- Apply the hosted-runner timeout multiplier to Playwright locator actions so slow Intel macOS release validation receives the intended action deadline.
+- Scale exhaustive E2E action, assertion, and helper-level time budgets on slower Intel macOS release runners, synchronize undo with actual history readiness, require canvas drags to establish the intended interaction session, and split the complete macOS inventory across twelve isolated weighted shards while retaining the protected aggregate check.
+- Pin exhaustive macOS validation and release packaging to GitHub's Intel runner pool so ARM64 capacity shortages cannot cancel a release before tests start.
 - Load the ESM desktop preload bundle correctly so upgraded Electron builds expose the renderer API at startup.
 - Update vulnerable Electron, Vite, Vitest, DOM, WebSocket, archive, and HTTP client dependencies to patched releases.
 - Isolated unpackaged desktop profiles and automatic local development licensing from installed production apps and customer activation slots.

@@ -8,13 +8,17 @@ import { fileURLToPath } from 'url';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createTestElectronRuntime, removeTestElectronRuntime, type TestElectronRuntime } from './electron-runtime';
+import { scaleE2ETimeout } from './e2e-timeout';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 declare global {
   interface Window {
-    useProjectStore: { getState: () => any };
+    useProjectStore: {
+      getState: () => any;
+      temporal: { getState: () => { pastStates: unknown[] } };
+    };
     useSelectionStore: { getState: () => any; setState: (state: Record<string, unknown>) => void };
     useSnapStore: { getState: () => any };
     useUIStore: { getState: () => any };
@@ -204,6 +208,7 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     });
 
     const page = await getMainWindow(electronApp);
+    page.setDefaultTimeout(scaleE2ETimeout(30000));
     await page.setViewportSize({ width: 1400, height: 900 });
     await waitForAutomationHooks(page);
 
@@ -270,7 +275,7 @@ export async function waitForAutomationHooks(page: Page): Promise<void> {
       !!window.useLicenseStore &&
       !!window.useAssemblyEditingStore,
     null,
-    { timeout: 30000 }
+    { timeout: scaleE2ETimeout(30000) }
   );
 }
 
@@ -509,7 +514,9 @@ export async function getMainWindow(electronApp: ElectronApplication): Promise<P
         .catch(() => false);
 
       if (hasApp) {
-        await win.waitForFunction(() => document.readyState === 'complete', null, { timeout: 30000 });
+        await win.waitForFunction(() => document.readyState === 'complete', null, {
+          timeout: scaleE2ETimeout(30000)
+        });
         return win;
       }
     }
@@ -611,7 +618,7 @@ export async function createBlankProject(page: Page, name = 'E2E Project'): Prom
     state === 'start-screen' || startScreenVisible || (await page.locator('.new-project-dialog').isVisible());
 
   if (state === 'start-screen' || startScreenVisible) {
-    await expect(page.locator('.blank-template')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.blank-template')).toBeVisible({ timeout: scaleE2ETimeout(10000) });
     // querySelector()?.click() is a silent no-op when React has re-rendered the
     // tile between the visibility check above and this evaluate, and the loss
     // only surfaces ten seconds later as a missing dialog. Re-click until the
@@ -635,7 +642,7 @@ export async function createBlankProject(page: Page, name = 'E2E Project'): Prom
   }
 
   if (usesStockDialog) {
-    await expect(page.locator('.new-project-dialog')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.new-project-dialog')).toBeVisible({ timeout: scaleE2ETimeout(10000) });
     // The dialog only chooses starting stock; it has no name field. Its first
     // input is a stock checkbox, so naming happens through the header below.
     await page.evaluate(() => {
@@ -653,7 +660,7 @@ export async function createBlankProject(page: Page, name = 'E2E Project'): Prom
     await expect(page.getByText('No parts yet. Click + to add one.', { exact: true })).toBeVisible();
   }
 
-  await expect(page.locator('.app-header')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.app-header')).toBeVisible({ timeout: scaleE2ETimeout(15000) });
   await expect(page.locator('.sidebar')).toBeVisible();
   await expect(page.locator('canvas')).toBeVisible();
   await waitForCanvasLayout(page);
@@ -688,7 +695,7 @@ export async function renameProjectFromHeader(page: Page, name: string): Promise
         await input.press('Enter');
         return (await getProjectSnapshot(page)).projectName === name;
       },
-      { timeout: 15000, message: `header rename never committed "${name}"` }
+      { timeout: scaleE2ETimeout(15000), message: `header rename never committed "${name}"` }
     )
     .toBe(true);
 }
@@ -698,7 +705,7 @@ export async function ensureEditorReady(page: Page): Promise<void> {
   if (state === 'start-screen' || (await isElementVisible(page, '.start-screen'))) {
     await createBlankProject(page);
   }
-  await expect(page.locator('.app-header')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.app-header')).toBeVisible({ timeout: scaleE2ETimeout(15000) });
   await expect(page.locator('.sidebar')).toBeVisible();
   await expect(page.locator('canvas')).toBeVisible();
   await waitForCanvasLayout(page);
@@ -896,7 +903,7 @@ export async function waitForCanvasLayout(page: Page): Promise<void> {
       return rect.width > 400 && rect.height > 300;
     },
     null,
-    { timeout: 15000 }
+    { timeout: scaleE2ETimeout(15000) }
   );
 }
 
@@ -915,7 +922,9 @@ export async function getCanvasPoint(page: Page, xRatio = 0.5, yRatio = 0.5): Pr
 }
 
 export async function getSelectedPartCanvasPoint(page: Page): Promise<{ x: number; y: number }> {
-  await page.waitForFunction(() => !!window.__carvdE2E?.getPartScreenPoint(), null, { timeout: 10000 });
+  await page.waitForFunction(() => !!window.__carvdE2E?.getPartScreenPoint(), null, {
+    timeout: scaleE2ETimeout(10000)
+  });
   const point = await page.evaluate(() => window.__carvdE2E?.getPartScreenPoint() ?? null);
   if (!point) {
     throw new Error('No selected part screen point is available');
@@ -928,7 +937,7 @@ export async function getResizeHandleCanvasPoint(
   handle: { x: -1 | 0 | 1; y: -1 | 0 | 1; z: -1 | 0 | 1 }
 ): Promise<{ x: number; y: number }> {
   await page.waitForFunction(() => typeof window.__carvdE2E?.getResizeHandleScreenPoint === 'function', null, {
-    timeout: 10000
+    timeout: scaleE2ETimeout(10000)
   });
   const point = await page.evaluate(
     (targetHandle) => window.__carvdE2E?.getResizeHandleScreenPoint(targetHandle) ?? null,
@@ -992,7 +1001,7 @@ export async function getRotationHandleCanvasPoint(
   handle: { axis: 'x' | 'y' | 'z'; side: -1 | 1; target?: 'ring' | 'grab' }
 ): Promise<{ x: number; y: number }> {
   await page.waitForFunction(() => typeof window.__carvdE2E?.getRotationHandleScreenPoint === 'function', null, {
-    timeout: 10000
+    timeout: scaleE2ETimeout(10000)
   });
   const point = await page.evaluate(
     (targetHandle) => window.__carvdE2E?.getRotationHandleScreenPoint(targetHandle) ?? null,
@@ -1004,10 +1013,31 @@ export async function getRotationHandleCanvasPoint(
   return point;
 }
 
-export async function dragCanvas(page: Page, start: { x: number; y: number }, delta: { x: number; y: number }) {
-  await page.mouse.move(start.x, start.y);
-  await page.waitForTimeout(150);
-  await page.mouse.down();
+export async function dragCanvas(
+  page: Page,
+  start: { x: number; y: number },
+  delta: { x: number; y: number },
+  expectedSessionKind?: 'move' | 'resize' | 'rotate'
+) {
+  let started = !expectedSessionKind;
+  for (let attempt = 0; attempt < (expectedSessionKind ? 3 : 1); attempt += 1) {
+    await page.mouse.move(start.x, start.y);
+    await page.waitForTimeout(150);
+    await page.mouse.down();
+    if (!expectedSessionKind) break;
+    started = await page
+      .waitForFunction(
+        (kind) => window.useInteractionStore.getState().activeSession?.kind === kind,
+        expectedSessionKind,
+        { timeout: 3000 }
+      )
+      .then(() => true)
+      .catch(() => false);
+    if (started) break;
+    await page.mouse.up();
+    await page.mouse.move(start.x - 20, start.y - 20);
+  }
+  if (!started) throw new Error(`Canvas drag did not start a ${expectedSessionKind} interaction session.`);
   await page.waitForTimeout(250);
   for (let i = 1; i <= 12; i += 1) {
     await page.mouse.move(start.x + (delta.x * i) / 12, start.y + (delta.y * i) / 12);
@@ -1036,7 +1066,7 @@ export async function openSelectionContextMenu(page: Page, point = { x: 500, y: 
   await page.evaluate(({ x, y }) => {
     window.useUIStore.getState().openContextMenu({ x, y, type: 'part' });
   }, point);
-  await expect(page.locator('[role="menu"], .context-menu')).toBeVisible({ timeout: 5000 });
+  await expect(page.locator('[role="menu"], .context-menu')).toBeVisible({ timeout: scaleE2ETimeout(5000) });
 }
 
 /**

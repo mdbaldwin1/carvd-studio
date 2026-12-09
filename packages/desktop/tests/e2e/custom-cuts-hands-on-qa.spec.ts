@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from 'playwright';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   closeElectronApp,
   exitPartCutsFromHeader,
@@ -278,7 +279,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('authors representative joinery in metric, then re-edits it with fractional-inch input', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(120000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'metric-fractional-custom-cuts.carvd');
     const csvPath = path.join(userDataDir, 'metric-fractional-custom-cuts.csv');
@@ -472,7 +473,9 @@ test.describe('hands-on custom cuts qualification', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download CSV' }).click();
     await expect
-      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     const csv = fs.readFileSync(csvPath, 'utf8');
     for (const line of fabricationLines) expect(csv).toContain(line.replaceAll('"', '""'));
@@ -481,7 +484,9 @@ test.describe('hands-on custom cuts qualification', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download PDF' }).click();
     await expect
-      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     const normalizedPdfText = extractJsPdfLiteralText(pdfPath).replace(/\s+/g, ' ');
     for (const line of fabricationLines) {
@@ -496,7 +501,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps both mitre and bevel changes visible for a compound end layered with a dado', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(240000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'layered-compound-preview.carvd');
     await seedProject(window, 'stocked-one-part');
@@ -591,7 +596,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps a 20-feature part pickable through orbit, edit, reorder, history, save, reopen, and output', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(120000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'twenty-feature-stress.carvd');
     const stressFeatures = buildStressFeatures();
@@ -682,6 +687,11 @@ test.describe('hands-on custom cuts qualification', () => {
 
     const reopenedPartId = await window.evaluate(() => window.useProjectStore.getState().parts[0].id);
     await window.evaluate(() => window.useSelectionStore.getState().clearSelection());
+    await expect
+      .poll(() => window.evaluate((id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null, reopenedPartId), {
+        timeout: scaleE2ETimeout(10000)
+      })
+      .not.toBeNull();
     const reopenedPoint = await window.evaluate(
       (id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null,
       reopenedPartId
@@ -710,7 +720,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('qualifies a stopped shelf dado and edge and corner notches on a realistic cabinet panel', async () => {
-    test.setTimeout(150000);
+    test.setTimeout(scaleE2ETimeout(150000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'realistic-cabinet-panel-cuts.carvd');
     await seedProject(window, 'stocked-one-part');
