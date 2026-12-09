@@ -44,7 +44,8 @@ test('hosted Intel waits use the validated timeout multiplier', () => {
     'tests/e2e/analytics.spec.ts',
     'tests/e2e/part-cuts-lifecycle.spec.ts',
     'tests/e2e/custom-cuts-hands-on-qa.spec.ts',
-    'tests/e2e/canvas-selection-edge-cases.spec.ts'
+    'tests/e2e/canvas-selection-edge-cases.spec.ts',
+    'tests/e2e/native-import-export-matrix.spec.ts'
   ]) {
     const source = read(relative);
     assert.doesNotMatch(source, /\{ timeout: 5000 \}/, relative);

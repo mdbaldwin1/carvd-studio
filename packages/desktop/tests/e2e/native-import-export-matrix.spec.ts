@@ -9,6 +9,7 @@ import {
   waitForAppReady,
   type RunningElectronApp
 } from './helpers/electron-app';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 
 type ElectronAPIWithTestDialogs = Window['electronAPI'] & {
   queueTestSaveDialogPath: (filePath: string | null) => Promise<{ success: boolean; error?: string }>;
@@ -116,11 +117,11 @@ test.describe('native import/export round trips', () => {
     await expect(importDialog.getByText('Assemblies (1)')).toBeVisible();
     await expect(importDialog.getByText('Stock Materials (1)')).toBeVisible();
     await importDialog.getByRole('button', { name: 'Import' }).click();
-    await expect(importDialog.getByText('Import Complete')).toBeVisible({ timeout: 5000 });
+    await expect(importDialog.getByText('Import Complete')).toBeVisible({ timeout: scaleE2ETimeout(5000) });
     await importDialog.getByRole('button', { name: 'Done' }).click();
     await expect(importDialog).toHaveCount(0);
     await expect
-      .poll(async () => getLibraryNames(window), { timeout: 5000 })
+      .poll(async () => getLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
       .toMatchObject({
         stocks: [stock.name],
         templates: [template.name],
@@ -150,7 +151,9 @@ async function assertStockRoundTrip(window: import('@playwright/test').Page, out
   await window.evaluate(() => window.electronAPI.setPreference('stockLibrary', []));
   await queueOpenPaths(window, [stockPath]);
   await dialog.getByLabel('Import stocks').click();
-  await expect.poll(async () => getLibraryNames(window), { timeout: 5000 }).toMatchObject({ stocks: [stock.name] });
+  await expect
+    .poll(async () => getLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
+    .toMatchObject({ stocks: [stock.name] });
   await dialog.getByText('Close', { exact: true }).click();
 }
 
@@ -173,7 +176,7 @@ async function assertAssemblyRoundTrip(window: import('@playwright/test').Page, 
   await queueOpenPaths(window, [assemblyPath]);
   await dialog.getByLabel('Import assembly').click();
   await expect
-    .poll(async () => getLibraryNames(window), { timeout: 5000 })
+    .poll(async () => getLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
     .toMatchObject({ assemblies: [assembly.name] });
   await dialog.getByText('Close', { exact: true }).click();
 }
@@ -196,7 +199,7 @@ async function assertTemplateRoundTrip(window: import('@playwright/test').Page, 
   await queueOpenPaths(window, [templatePath]);
   await window.getByRole('button', { name: 'Import' }).click();
   await expect
-    .poll(async () => getLibraryNames(window), { timeout: 5000 })
+    .poll(async () => getLibraryNames(window), { timeout: scaleE2ETimeout(5000) })
     .toMatchObject({ templates: [template.name] });
   await expect(window.getByText(template.name).first()).toBeVisible();
 }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scale native library-import persistence waits on hosted Intel macOS release runners so successful imports are not rejected while storage catches up.
 - Apply scaled locator deadlines directly to manually launched Electron pages so hosted Intel macOS validation honors the configured action timeout.
 - Wait for offline analytics retry backoff to become eligible after restart so exhaustive release validation is deterministic across runner speeds.
 - Apply the hosted-runner timeout multiplier to Playwright locator actions so slow Intel macOS release validation receives the intended action deadline.
