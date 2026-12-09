@@ -122,7 +122,11 @@ test("release requires all fast suites and full desktop E2E", () => {
   try {
     const output = join(dir, "outputs");
     assert.equal(
-      runGate({ outputs, results, env: { GITHUB_OUTPUT: output } }).status,
+      runGate({
+        outputs,
+        results,
+        env: { GITHUB_OUTPUT: output, DESKTOP_SHARDS: "1" },
+      }).status,
       0,
     );
     const names = JSON.parse(readFileSync(output, "utf8").trim().split("=")[1]);

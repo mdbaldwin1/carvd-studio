@@ -303,9 +303,7 @@ describe("release publication gates", () => {
     const mac = tests.jobs["desktop-release-macos-e2e"];
     expect(mac.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(mac["runs-on"]).toBe("macos-15-intel");
-    expect(mac.strategy.matrix).toEqual({
-      shard: "${{ fromJSON(needs.changes.outputs.shard_indices) }}",
-    });
+    expect(mac.strategy.matrix).toEqual({ shard: [1, 2, 3, 4, 5, 6] });
     expect(mac.name).toBe(
       "macOS E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}",
     );

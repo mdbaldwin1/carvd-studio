@@ -332,7 +332,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shard_indices) }}
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Checkout code
