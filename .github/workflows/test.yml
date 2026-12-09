@@ -358,6 +358,8 @@ jobs:
           brew install postgresql@17 openssl@3
           brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
           brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
 
       - name: Run macOS desktop shard
         run: >-

@@ -320,6 +320,13 @@ describe("release publication gates", () => {
       SHARD: "${{ matrix.shard }}",
       COUNT: "${{ strategy.job-total }}",
     });
+    const fixtureTools = mac.steps.find(
+      (step: { name?: string }) =>
+        step.name === "Install local licensing fixture tools",
+    );
+    expect(fixtureTools.env).toMatchObject({
+      HOMEBREW_NO_AUTO_UPDATE: "1",
+    });
     const macArtifacts = mac.steps.filter((step: { uses?: string }) =>
       step.uses?.startsWith("actions/upload-artifact@"),
     );
