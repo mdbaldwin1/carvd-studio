@@ -364,7 +364,7 @@ jobs:
       - name: Run macOS desktop shard
         run: >-
           npm run test:e2e --workspace=@carvd/desktop --
-          --weighted-shard="$SHARD/$COUNT" --workers=2
+          --weighted-macos-shard="$SHARD/$COUNT" --workers=2
           --output="test-results/macos-shard-$SHARD"
         env:
           CI: true
