@@ -57,6 +57,7 @@ test.describe('native menu command workflows', () => {
     await queueSavePath(window, firstPath);
     await sendNativeMenuCommand(running, 'save-project');
     await waitForJsonFile(firstPath, 5000);
+    await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().filePath)).toBe(firstPath);
 
     await sendNativeMenuCommand(running, 'add-to-favorites');
     await expect.poll(async () => window.evaluate(() => window.electronAPI.getFavoriteProjects())).toContain(firstPath);

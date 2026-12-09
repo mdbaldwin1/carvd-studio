@@ -687,6 +687,11 @@ test.describe('hands-on custom cuts qualification', () => {
 
     const reopenedPartId = await window.evaluate(() => window.useProjectStore.getState().parts[0].id);
     await window.evaluate(() => window.useSelectionStore.getState().clearSelection());
+    await expect
+      .poll(() => window.evaluate((id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null, reopenedPartId), {
+        timeout: scaleE2ETimeout(10000)
+      })
+      .not.toBeNull();
     const reopenedPoint = await window.evaluate(
       (id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null,
       reopenedPartId
