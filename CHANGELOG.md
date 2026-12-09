@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apply the hosted-runner timeout multiplier to Playwright locator actions so slow Intel macOS release validation receives the intended action deadline.
 - Scale exhaustive E2E action, assertion, and helper-level time budgets on slower Intel macOS release runners, synchronize undo with actual history readiness, require canvas drags to establish the intended interaction session, and split the complete macOS inventory across twelve isolated weighted shards while retaining the protected aggregate check.
 - Pin exhaustive macOS validation and release packaging to GitHub's Intel runner pool so ARM64 capacity shortages cannot cancel a release before tests start.
 - Load the ESM desktop preload bundle correctly so upgraded Electron builds expose the renderer API at startup.
