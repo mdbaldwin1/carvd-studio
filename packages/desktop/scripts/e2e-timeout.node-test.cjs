@@ -35,6 +35,10 @@ test('hosted Intel waits use the validated timeout multiplier', () => {
   );
   assert.doesNotMatch(playwrightConfig, /use:\s*\{\s*actionTimeout:/);
   assert.match(playwrightConfig, /expect:\s*\{\s*timeout: scaleE2ETimeout\(30000\)/);
+  assert.match(
+    read('tests/e2e/helpers/electron-app.ts'),
+    /page\.setDefaultTimeout\(scaleE2ETimeout\(30000\)\)/
+  );
   assert.doesNotMatch(read('tests/e2e/helpers/electron-app.ts'), /\{ timeout: (?:10000|15000) \}/);
   for (const relative of [
     'tests/e2e/analytics.spec.ts',
