@@ -208,6 +208,7 @@ export async function launchElectronApp(options: LaunchElectronAppOptions = {}):
     });
 
     const page = await getMainWindow(electronApp);
+    page.setDefaultTimeout(scaleE2ETimeout(30000));
     await page.setViewportSize({ width: 1400, height: 900 });
     await waitForAutomationHooks(page);
 

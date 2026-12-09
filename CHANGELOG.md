@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apply scaled locator deadlines directly to manually launched Electron pages so hosted Intel macOS validation honors the configured action timeout.
 - Wait for offline analytics retry backoff to become eligible after restart so exhaustive release validation is deterministic across runner speeds.
 - Apply the hosted-runner timeout multiplier to Playwright locator actions so slow Intel macOS release validation receives the intended action deadline.
 - Scale exhaustive E2E action, assertion, and helper-level time budgets on slower Intel macOS release runners, synchronize undo with actual history readiness, require canvas drags to establish the intended interaction session, and split the complete macOS inventory across twelve isolated weighted shards while retaining the protected aggregate check.
