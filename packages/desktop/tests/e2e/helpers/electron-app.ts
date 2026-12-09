@@ -1004,10 +1004,31 @@ export async function getRotationHandleCanvasPoint(
   return point;
 }
 
-export async function dragCanvas(page: Page, start: { x: number; y: number }, delta: { x: number; y: number }) {
-  await page.mouse.move(start.x, start.y);
-  await page.waitForTimeout(150);
-  await page.mouse.down();
+export async function dragCanvas(
+  page: Page,
+  start: { x: number; y: number },
+  delta: { x: number; y: number },
+  expectedSessionKind?: 'move' | 'resize' | 'rotate'
+) {
+  let started = !expectedSessionKind;
+  for (let attempt = 0; attempt < (expectedSessionKind ? 3 : 1); attempt += 1) {
+    await page.mouse.move(start.x, start.y);
+    await page.waitForTimeout(150);
+    await page.mouse.down();
+    if (!expectedSessionKind) break;
+    started = await page
+      .waitForFunction(
+        (kind) => window.useInteractionStore.getState().activeSession?.kind === kind,
+        expectedSessionKind,
+        { timeout: 3000 }
+      )
+      .then(() => true)
+      .catch(() => false);
+    if (started) break;
+    await page.mouse.up();
+    await page.mouse.move(start.x - 20, start.y - 20);
+  }
+  if (!started) throw new Error(`Canvas drag did not start a ${expectedSessionKind} interaction session.`);
   await page.waitForTimeout(250);
   for (let i = 1; i <= 12; i += 1) {
     await page.mouse.move(start.x + (delta.x * i) / 12, start.y + (delta.y * i) / 12);

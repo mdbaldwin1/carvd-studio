@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { scaleE2ETimeout } from './tests/e2e/helpers/e2e-timeout';
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -21,7 +22,7 @@ export default defineConfig({
   ],
 
   // Timeout settings for Electron (slower to start than browser, especially on macOS CI)
-  timeout: 180000,
+  timeout: scaleE2ETimeout(180000),
   expect: {
     timeout: 30000
   }
