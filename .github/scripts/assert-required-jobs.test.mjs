@@ -133,12 +133,10 @@ test("release requires all fast suites and full desktop E2E", () => {
     assert.deepEqual(
       names.filter((name) => name.includes("macOS") || name.includes("macos")),
       [
-        "macOS E2E shard 1 of 6",
-        "macOS E2E shard 2 of 6",
-        "macOS E2E shard 3 of 6",
-        "macOS E2E shard 4 of 6",
-        "macOS E2E shard 5 of 6",
-        "macOS E2E shard 6 of 6",
+        ...Array.from(
+          { length: 12 },
+          (_, index) => `macOS E2E shard ${index + 1} of 12`,
+        ),
         "E2E Tests (macos-latest)",
       ],
     );

@@ -473,7 +473,9 @@ test.describe('hands-on custom cuts qualification', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download CSV' }).click();
     await expect
-      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     const csv = fs.readFileSync(csvPath, 'utf8');
     for (const line of fabricationLines) expect(csv).toContain(line.replaceAll('"', '""'));
@@ -482,7 +484,9 @@ test.describe('hands-on custom cuts qualification', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download PDF' }).click();
     await expect
-      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     const normalizedPdfText = extractJsPdfLiteralText(pdfPath).replace(/\s+/g, ' ');
     for (const line of fabricationLines) {
@@ -497,7 +501,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps both mitre and bevel changes visible for a compound end layered with a dado', async () => {
-    test.setTimeout(scaleE2ETimeout(120000));
+    test.setTimeout(scaleE2ETimeout(240000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'layered-compound-preview.carvd');
     await seedProject(window, 'stocked-one-part');

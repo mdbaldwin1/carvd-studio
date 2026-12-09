@@ -9,7 +9,7 @@ function shardIndices(input = process.env.DESKTOP_SHARDS) {
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
-const releaseMacosShards = shardIndices(6);
+const releaseMacosShards = shardIndices(12);
 
 export function requiredJobs(classifierResult, outputs) {
   if (classifierResult !== "success") {

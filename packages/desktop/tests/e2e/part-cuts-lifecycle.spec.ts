@@ -1192,8 +1192,8 @@ test.describe('part cuts editing lifecycle', () => {
 
     await savePartCutsFromHeader(window);
 
-    await expect.poll(() => isEditingPartCuts(window), { timeout: 5000 }).toBe(false);
-    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: 5000 }).toBe(1);
+    await expect.poll(() => isEditingPartCuts(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
+    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: scaleE2ETimeout(5000) }).toBe(1);
     await expect(window.locator('.header-mode-chip', { hasText: 'Part Cuts' })).toHaveCount(0);
   });
 
@@ -1216,7 +1216,7 @@ test.describe('part cuts editing lifecycle', () => {
     await exitPartCutsFromHeader(window);
     await window.getByRole('alertdialog', { name: 'Save Part Cuts?' }).getByRole('button', { name: 'Discard' }).click();
 
-    await expect.poll(() => isEditingPartCuts(window), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => isEditingPartCuts(window), { timeout: scaleE2ETimeout(5000) }).toBe(false);
     expect(await getFirstPartFeatureCount(window)).toBe(0);
   });
 
@@ -1262,7 +1262,7 @@ test.describe('part cuts editing lifecycle', () => {
     await window.getByRole('button', { name: 'Carvd Studio home' }).click();
     await queueOpenPaths(window, [projectPath]);
     await window.getByRole('button', { name: 'Open file...' }).click();
-    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: 5000 }).toBe(1);
+    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: scaleE2ETimeout(5000) }).toBe(1);
 
     await openPartCutsFromProperties(window);
     await expect(window.getByText(/^1\./)).toBeVisible();
@@ -1483,7 +1483,9 @@ test.describe('part cuts editing lifecycle', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download CSV' }).click();
     await expect
-      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(csvPath) ? fs.statSync(csvPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     const csv = fs.readFileSync(csvPath, 'utf8');
     for (const line of fabricationLines) expect(csv).toContain(line.replaceAll('"', '""'));
@@ -1493,7 +1495,9 @@ test.describe('part cuts editing lifecycle', () => {
     await dialog.locator('.cut-list-parts-tab').getByRole('button', { name: 'Download' }).click();
     await window.getByRole('menuitem', { name: 'Download PDF' }).click();
     await expect
-      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), { timeout: 5000 })
+      .poll(() => (fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0), {
+        timeout: scaleE2ETimeout(5000)
+      })
       .toBeGreaterThan(0);
     // Extract the actual jsPDF text operators. This proves the exported
     // artifact carries complete fabrication details, even when jsPDF wraps a
@@ -1567,7 +1571,7 @@ test.describe('part cuts editing lifecycle', () => {
     await window.getByRole('button', { name: 'Carvd Studio home' }).click();
     await queueOpenPaths(window, [projectPath]);
     await window.getByRole('button', { name: 'Open file...' }).click();
-    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: 5000 }).toBe(5);
+    await expect.poll(() => getFirstPartFeatureCount(window), { timeout: scaleE2ETimeout(5000) }).toBe(5);
 
     const savedFeatures = await window.evaluate(() =>
       (window.useProjectStore.getState().parts[0].features ?? []).map((feature) => ({

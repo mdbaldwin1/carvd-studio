@@ -7,11 +7,14 @@ function discoverSpecs(directory = path.join(desktop, 'tests/e2e')) {
   return globSync('**/*.spec.{ts,tsx}', { cwd: directory });
 }
 
-function weightedSpecs(index, files = discoverSpecs(), costs = weights) {
-  if (!Number.isInteger(index) || index < 1 || index > 6) throw new Error('Expected shard 1 to 6');
+function weightedSpecs(index, files = discoverSpecs(), costs = weights, count = 6) {
+  if (!Number.isInteger(count) || count < 1 || count > 256)
+    throw new Error('Expected a shard count from 1 to 256');
+  if (!Number.isInteger(index) || index < 1 || index > count)
+    throw new Error(`Expected shard 1 to ${count}`);
   const known = Object.values(costs).sort((a, b) => a - b);
   const weight = (file) => costs[file] ?? known[Math.floor(known.length / 2)] ?? 1;
-  const bins = Array.from({ length: 6 }, () => ({ cost: 0, files: [] }));
+  const bins = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
   const ordered = files
     .map((file) => file.split(path.sep).join('/'))
     .sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : 1));
@@ -29,9 +32,8 @@ function shardArguments(args, directory) {
     const spec = arg.slice('--weighted-shard='.length);
     const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(spec);
     if (!match || Number(match[1]) > Number(match[2])) throw new Error('Invalid weighted shard index/count');
-    if (match[2] !== '6') return [`--shard=${spec}`];
     const list = path.join(directory, 'desktop-shard.txt');
-    writeFileSync(list, weightedSpecs(Number(match[1])).join('\n') + '\n');
+    writeFileSync(list, weightedSpecs(Number(match[1]), undefined, undefined, Number(match[2])).join('\n') + '\n');
     return ['--test-list', list];
   });
 }

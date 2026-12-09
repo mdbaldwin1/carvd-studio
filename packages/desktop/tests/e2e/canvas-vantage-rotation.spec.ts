@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   closeElectronApp,
   dragCanvas,
@@ -44,7 +45,9 @@ test.describe('Canvas rotation from camera vantage points', () => {
 });
 
 async function setCameraView(window: import('@playwright/test').Page, view: 'isometric' | 'top' | 'front' | 'right') {
-  await window.waitForFunction(() => typeof window.__carvdE2E?.setCameraView === 'function', null, { timeout: 10000 });
+  await window.waitForFunction(() => typeof window.__carvdE2E?.setCameraView === 'function', null, {
+    timeout: scaleE2ETimeout(10000)
+  });
   await window.evaluate((targetView) => window.__carvdE2E!.setCameraView(targetView), view);
   await window.waitForTimeout(250);
 }
