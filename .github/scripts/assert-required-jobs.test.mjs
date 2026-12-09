@@ -134,8 +134,8 @@ test("release requires all fast suites and full desktop E2E", () => {
       names.filter((name) => name.includes("macOS") || name.includes("macos")),
       [
         ...Array.from(
-          { length: 12 },
-          (_, index) => `macOS E2E shard ${index + 1} of 12`,
+          { length: 5 },
+          (_, index) => `macOS E2E shard ${index + 1} of 5`,
         ),
         "E2E Tests (macos-latest)",
       ],
