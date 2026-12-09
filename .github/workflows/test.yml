@@ -335,7 +335,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5]
 
     steps:
       - name: Checkout code
@@ -362,7 +362,8 @@ jobs:
       - name: Run macOS desktop shard
         run: >-
           npm run test:e2e --workspace=@carvd/desktop --
-          --weighted-shard="$SHARD/$COUNT" --output="test-results/macos-shard-$SHARD"
+          --weighted-shard="$SHARD/$COUNT" --workers=2
+          --output="test-results/macos-shard-$SHARD"
         env:
           CI: true
           NODE_ENV: "test"

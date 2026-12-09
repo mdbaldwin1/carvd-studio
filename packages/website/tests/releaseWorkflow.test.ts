@@ -281,7 +281,7 @@ describe("release publication gates", () => {
     }
   });
 
-  it("runs complete Ubuntu and Windows suites plus twelve exhaustive Intel macOS shards", () => {
+  it("runs complete Ubuntu and Windows suites plus five two-worker Intel macOS shards", () => {
     const job = tests.jobs["desktop-release-e2e"];
     expect(job.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
@@ -304,7 +304,7 @@ describe("release publication gates", () => {
     expect(mac.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(mac["runs-on"]).toBe("macos-15-intel");
     expect(mac.strategy.matrix).toEqual({
-      shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      shard: [1, 2, 3, 4, 5],
     });
     expect(mac.name).toBe(
       "macOS E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}",
@@ -313,6 +313,7 @@ describe("release publication gates", () => {
       step.run?.includes("--weighted-shard"),
     );
     expect(shard.run).toContain('--weighted-shard="$SHARD/$COUNT"');
+    expect(shard.run).toContain("--workers=2");
     expect(shard.run).toContain('--output="test-results/macos-shard-$SHARD"');
     expect(shard.env).toMatchObject({
       CARVD_E2E_TIMEOUT_MULTIPLIER: "4",
