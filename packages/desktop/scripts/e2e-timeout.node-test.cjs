@@ -28,8 +28,13 @@ test('an omitted multiplier is isolated from the ambient environment', () => {
 test('hosted Intel waits use the validated timeout multiplier', () => {
   const desktop = path.resolve(__dirname, '..');
   const read = (relative) => fs.readFileSync(path.join(desktop, relative), 'utf8');
-  assert.match(read('playwright.config.ts'), /actionTimeout: scaleE2ETimeout\(30000\)/);
-  assert.match(read('playwright.config.ts'), /expect:\s*\{\s*timeout: scaleE2ETimeout\(30000\)/);
+  const playwrightConfig = read('playwright.config.ts');
+  assert.match(
+    playwrightConfig,
+    /reporter:[\s\S]*actionTimeout: scaleE2ETimeout\(30000\)[\s\S]*use:/
+  );
+  assert.doesNotMatch(playwrightConfig, /use:\s*\{\s*actionTimeout:/);
+  assert.match(playwrightConfig, /expect:\s*\{\s*timeout: scaleE2ETimeout\(30000\)/);
   assert.doesNotMatch(read('tests/e2e/helpers/electron-app.ts'), /\{ timeout: (?:10000|15000) \}/);
   for (const relative of [
     'tests/e2e/analytics.spec.ts',
