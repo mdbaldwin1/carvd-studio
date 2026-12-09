@@ -48,10 +48,14 @@ export function requiredJobs(classifierResult, outputs) {
       (index) => `Linux E2E shard ${index} of ${shards.length}`,
     ),
     "desktop-release-e2e": release
-      ? ["ubuntu-latest", "macos-latest", "windows-latest"].map(
-          (os) => `E2E Tests (${os})`,
+      ? ["ubuntu-latest", "windows-latest"].map((os) => `E2E Tests (${os})`)
+      : [],
+    "desktop-release-macos-e2e": release
+      ? shardIndices().map(
+          (index) => `macOS E2E shard ${index} of ${shardIndices().length}`,
         )
       : [],
+    "desktop-release-macos-gate": release ? ["E2E Tests (macos-latest)"] : [],
     "linux-package": desktop ? ["Linux Package Smoke Test"] : [],
     lint: desktop || website ? ["Lint & Type Check"] : [],
     "website-tests": website ? ["Website Unit Tests"] : [],
