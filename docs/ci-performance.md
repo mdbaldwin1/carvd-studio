@@ -31,7 +31,7 @@ The release profile selects **all** fast suites regardless of changes, including
 
 The five-job topology matches the observed hosted Intel capacity. Release v1.3.5 scheduled twelve jobs but only about five ran concurrently, forcing queue waves; its slowest whole-spec shard then ran 49.3 minutes with one worker. Five two-worker jobs preserve the inventory while removing seven repeated setup jobs and the one-worker critical path. The first hosted qualification exposed a Homebrew auto-update that compiled dependencies from source; the workflow now disables that update so the image's PostgreSQL bottle remains a sub-minute setup. The corrected exhaustive profile then passed in 50 minutes 44 seconds, down from about 75 minutes for validation, with macOS jobs completing in 27–50 minutes. Expect roughly a 40–55 minute validation critical path, subject to hosted runner and application contention, and record completed release-profile runs alongside this baseline.
 
-The successful hosted profile in Actions run `48356435366` is the source for `desktop-shard-macos-weights.json`. Its original assignments carried 90.9, 43.5, 60.5, 79.8, and 52.4 minutes of summed test duration. The hosted-weight partition carries 74.3, 63.3, 63.4, 63.0, and 63.1 minutes instead, isolating `part-cuts-lifecycle.spec.ts` because it is larger than a balanced bin by itself. The general `desktop-shard-weights.json` remains the source for Linux PR shards.
+The successful hosted profile in Actions run `48356435366` is the source for `desktop-shard-macos-test-weights.json`. A whole-spec experiment in run `48375019237` showed that similar summed durations can hide severe two-worker contention: it moved the critical path past an hour and timed out a heavy UI scenario. The macOS partition therefore balances individual test cases while keeping the analytics and release-authoring serial suites indivisible. Its five predicted workloads are 65.4 minutes each before two-worker parallelism. The general `desktop-shard-weights.json` remains the source for whole-spec Linux PR shards.
 
 Intel macOS release shards set `CARVD_E2E_TIMEOUT_MULTIPLIER=4`. Playwright's test and expectation defaults, helper-level canvas readiness waits, export/file polls, and explicitly long scenarios use the validated multiplier, capped at four, so slower hosted rendering does not turn completed work into artificial test timeouts. Canvas handle tests additionally require the requested resize or rotate interaction session to start before synthetic pointer movement continues, and keyboard undo waits for a real history entry before sending the shortcut. This does not relax assertions, retry policy, inventory coverage, or the release gate.
 
@@ -113,12 +113,20 @@ npx --no-install playwright test --list --test-list=/tmp/carvd-shard-2.txt
 node --test scripts/desktop-shard.node-test.cjs
 ```
 
-The Node test compares both the six-shard PR and five-shard release list outputs against the unsharded Playwright inventory and rejects any missing or repeated case. Every count uses its checked-in per-spec weights and assigns whole specs to the lightest predicted shard. To refresh the general weights, download all six blob artifacts from the same successful Linux attempt into one directory. Run the following commands from `packages/desktop`, review the diff, and rerun discovery and a hosted desktop PR. The input should include all specs, platform skips and normal first-attempt durations. Refresh the separate macOS table only from one complete successful five-shard Intel release-profile run, summing every test duration per spec across all five reports, then rerun the exact-union/load contract and another hosted release profile.
+The Node test compares both the six-shard PR and five-shard release list outputs against the unsharded Playwright inventory and rejects any missing or repeated case. Linux PR shards use checked-in per-spec weights and assign whole specs to the lightest predicted shard. macOS release shards use per-test weights and preserve the explicitly serial suites as indivisible units. To refresh the general weights, download all six blob artifacts from the same successful Linux attempt into one directory. Run the following commands from `packages/desktop`, review the diff, and rerun discovery and a hosted desktop PR. The input should include all specs, platform skips and normal first-attempt durations. Refresh the separate macOS table only from one complete successful five-shard Intel release-profile run, then rerun the exact-union/load contract and another hosted release profile.
 
 ```bash
 PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/carvd-hosted.json npx --no-install playwright merge-reports --reporter=json /path/to/all-blob-zips
 node scripts/desktop-shard.cjs --weights /tmp/carvd-hosted.json > /tmp/carvd-new-weights.json
 cp /tmp/carvd-new-weights.json scripts/desktop-shard-weights.json
+node --test scripts/desktop-shard.node-test.cjs
+```
+
+For macOS reports, merge the five successful blob artifacts the same way and generate case weights with:
+
+```bash
+node scripts/desktop-shard.cjs --test-weights /tmp/carvd-hosted-macos.json > /tmp/carvd-new-macos-test-weights.json
+cp /tmp/carvd-new-macos-test-weights.json scripts/desktop-shard-macos-test-weights.json
 node --test scripts/desktop-shard.node-test.cjs
 ```
 

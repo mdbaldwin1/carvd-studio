@@ -4,7 +4,7 @@
 
 **Goal:** Rebalance the five exhaustive Intel macOS jobs using measured hosted macOS durations while preserving exact coverage.
 
-**Architecture:** Keep the existing whole-spec greedy partitioner and give it an explicit macOS weight table selected by a new command argument. The release workflow opts into that table; PR/Linux behavior remains unchanged.
+**Architecture:** Keep the existing whole-spec greedy partitioner for Linux PRs and give macOS an explicit per-test weight table selected by a new command argument. The release workflow opts into that table and keeps serial suites indivisible; PR/Linux behavior remains unchanged.
 
 **Tech Stack:** Node.js CommonJS, Playwright, GitHub Actions YAML, Vitest.
 

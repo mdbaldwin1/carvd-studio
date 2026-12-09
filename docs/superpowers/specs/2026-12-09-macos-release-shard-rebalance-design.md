@@ -19,16 +19,16 @@ Reduce the exhaustive macOS release critical path after the five-job/two-worker 
 
 ## Approaches
 
-1. **Use hosted macOS per-spec weights (selected).** Check in a separate weight table captured from the successful five-shard run and add an explicit macOS weighted-shard argument. This directly addresses the measured imbalance without changing capacity or concurrency.
+1. **Use hosted macOS per-test weights (selected after qualification).** Check in a separate weight table captured from the successful five-shard run, keep serial suites indivisible, and add an explicit macOS weighted-shard argument. This addresses both the measured imbalance and the two-worker contention exposed by the whole-spec experiment without changing capacity or concurrency.
 2. **Add more macOS jobs.** Smaller assignments would reintroduce queue waves because hosted Intel capacity is limited, repeating the problem the previous change removed.
 3. **Increase workers per job.** Three or four Electron workers would compete on a four-core runner and increase timeout/resource risk; the two-worker topology is already proven.
 
 ## Design
 
-`desktop-shard.cjs` will load both the existing general weights and a new `desktop-shard-macos-weights.json`. `--weighted-shard=N/M` continues to serve PR/Linux behavior. `--weighted-macos-shard=N/M` uses hosted Intel weights. The release workflow changes only the macOS argument.
+`desktop-shard.cjs` will load both the existing general weights and a new `desktop-shard-macos-test-weights.json`. `--weighted-shard=N/M` continues to serve whole-spec PR/Linux behavior. `--weighted-macos-shard=N/M` discovers the Playwright inventory, balances independent test cases, and treats explicitly serial suites as indivisible units. The release workflow changes only the macOS argument.
 
 The inventory contract will prove that all five macOS assignments form an exact, duplicate-free union of the unsharded suite. It will also assert the hosted predicted loads and cap the max/min ratio, catching accidental fallback to the Linux weights. Workflow tests will require the explicit macOS flag. The CI runbook and changelog will record the source run and refresh procedure.
 
 ## Expected Effect
 
-The prior hosted assignments carried approximately 90.9, 43.5, 60.5, 79.8, and 52.4 minutes of summed test duration. The selected greedy rebalance produces approximately 74.3, 63.3, 63.4, 63.0, and 63.1 minutes. Because two workers execute each job, this should move the critical path toward roughly 38–42 minutes including setup, subject to hosted variability.
+The prior hosted assignments carried approximately 90.9, 43.5, 60.5, 79.8, and 52.4 minutes of summed test duration. The first whole-spec rebalance produced similar predicted bins but failed qualification because collocated UI-heavy specs slowed each other and caused timeouts. The selected case-level partition produces approximately 65.4 minutes per job before two-worker parallelism. Hosted qualification, rather than the static estimate, determines acceptance.

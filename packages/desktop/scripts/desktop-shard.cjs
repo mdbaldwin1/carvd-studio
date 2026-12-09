@@ -1,9 +1,12 @@
 const { globSync, readFileSync, writeFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const weights = require('./desktop-shard-weights.json');
-const MACOS_RELEASE_WEIGHTS = require('./desktop-shard-macos-weights.json');
+const MACOS_RELEASE_TEST_WEIGHTS = require('./desktop-shard-macos-test-weights.json');
 const desktop = path.resolve(__dirname, '..');
 const RELEASE_MACOS_SHARDS = 5;
+const MACOS_SERIAL_SPECS = new Set(['analytics.spec.ts', 'release-joinery-authoring.spec.ts']);
+let discoveredCases;
 
 function discoverSpecs(directory = path.join(desktop, 'tests/e2e')) {
   return globSync('**/*.spec.{ts,tsx}', { cwd: directory });
@@ -26,6 +29,65 @@ function weightedSpecs(index, files = discoverSpecs(), costs = weights, count = 
   return bins[index - 1].files;
 }
 
+function discoverCases() {
+  if (discoveredCases) return discoveredCases;
+  discoveredCases = execFileSync(
+    process.execPath,
+    [require.resolve('@playwright/test/cli'), 'test', '--list', '--reporter=list'],
+    { cwd: desktop, encoding: 'utf8' }
+  )
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^\[[^\]]+\]\s+›\s+/.test(line));
+  return discoveredCases;
+}
+
+function caseParts(testCase) {
+  const match = /^\[[^\]]+\]\s+›\s+(.+?):\d+:\d+\s+›\s+(.+)$/.exec(testCase.trim());
+  if (!match) throw new Error(`Invalid Playwright case: ${testCase}`);
+  return { file: match[1], title: match[2] };
+}
+
+function caseKey(testCase) {
+  const { file, title } = caseParts(testCase);
+  return `${file} › ${title}`;
+}
+
+function weightedCases(
+  index,
+  cases = discoverCases(),
+  costs = MACOS_RELEASE_TEST_WEIGHTS,
+  count = RELEASE_MACOS_SHARDS
+) {
+  if (!Number.isInteger(count) || count < 1 || count > 256) throw new Error('Expected a shard count from 1 to 256');
+  if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Expected shard 1 to ${count}`);
+  const known = Object.values(costs).sort((a, b) => a - b);
+  const defaultWeight = known[Math.floor(known.length / 2)] ?? 1;
+  const weight = (testCase) => costs[caseKey(testCase)] ?? defaultWeight;
+  const serial = new Map();
+  const units = [];
+  for (const testCase of cases) {
+    const file = caseParts(testCase).file;
+    if (MACOS_SERIAL_SPECS.has(file)) {
+      if (!serial.has(file)) serial.set(file, []);
+      serial.get(file).push(testCase);
+    } else units.push([testCase]);
+  }
+  units.push(...serial.values());
+  units.sort(
+    (a, b) =>
+      b.reduce((sum, testCase) => sum + weight(testCase), 0) - a.reduce((sum, testCase) => sum + weight(testCase), 0) ||
+      caseKey(a[0]).localeCompare(caseKey(b[0]))
+  );
+  const bins = Array.from({ length: count }, () => ({ cost: 0, cases: [] }));
+  for (const unit of units) {
+    const lightest = bins.reduce((best, bin) => (bin.cost < best.cost ? bin : best));
+    lightest.cases.push(...unit);
+    lightest.cost += unit.reduce((sum, testCase) => sum + weight(testCase), 0);
+  }
+  return bins[index - 1].cases;
+}
+
 function shardArguments(args, directory) {
   return args.flatMap((arg) => {
     const isMacos = arg.startsWith('--weighted-macos-shard=');
@@ -37,9 +99,10 @@ function shardArguments(args, directory) {
     const list = path.join(directory, 'desktop-shard.txt');
     writeFileSync(
       list,
-      weightedSpecs(Number(match[1]), undefined, isMacos ? MACOS_RELEASE_WEIGHTS : undefined, Number(match[2])).join(
-        '\n'
-      ) + '\n'
+      (isMacos
+        ? weightedCases(Number(match[1]), undefined, undefined, Number(match[2]))
+        : weightedSpecs(Number(match[1]), undefined, undefined, Number(match[2]))
+      ).join('\n') + '\n'
     );
     return ['--test-list', list];
   });
@@ -61,9 +124,43 @@ function reportWeights(report) {
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-module.exports = { MACOS_RELEASE_WEIGHTS, RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments };
+function reportTestWeights(report) {
+  const result = {};
+  function collect(suite, parents = []) {
+    const nextParents = /\.spec\.[cm]?[jt]sx?$/.test(suite.title ?? '')
+      ? parents
+      : [...parents, suite.title].filter(Boolean);
+    for (const spec of suite.specs) {
+      for (const test of spec.tests) {
+        if (test.results.length !== 1 || test.results[0].status !== test.expectedStatus)
+          throw new Error('Use a complete successful single-attempt desktop report');
+        const key = `${spec.file} › ${[...nextParents, spec.title].join(' › ')}`;
+        if (result[key] !== undefined) throw new Error(`Duplicate desktop test key: ${key}`);
+        result[key] = test.results[0].duration;
+      }
+    }
+    for (const child of suite.suites ?? []) collect(child, nextParents);
+  }
+  for (const suite of report.suites) collect(suite);
+  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+module.exports = {
+  MACOS_RELEASE_TEST_WEIGHTS,
+  MACOS_SERIAL_SPECS,
+  RELEASE_MACOS_SHARDS,
+  caseKey,
+  discoverCases,
+  discoverSpecs,
+  weightedCases,
+  weightedSpecs,
+  shardArguments,
+  reportTestWeights
+};
 if (require.main === module) {
   if (process.argv[2] === '--weights')
     console.log(JSON.stringify(reportWeights(JSON.parse(readFileSync(process.argv[3], 'utf8'))), null, 2));
+  else if (process.argv[2] === '--test-weights')
+    console.log(JSON.stringify(reportTestWeights(JSON.parse(readFileSync(process.argv[3], 'utf8'))), null, 2));
   else console.log(weightedSpecs(Number(process.argv[2])).join('\n'));
 }
