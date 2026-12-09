@@ -9,6 +9,7 @@ import type {
 } from '../../src/renderer/src/types';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   addPartFromSidebar,
   clickMenuItem,
@@ -1162,7 +1163,7 @@ test.describe('part cuts editing lifecycle', () => {
         // A group deliberately covers every operation in its family through
         // its own native project save/close/reopen and fabrication-output
         // cycle. The rectangular family performs eleven such round trips.
-        test.setTimeout(600000);
+        test.setTimeout(scaleE2ETimeout(600000));
         const { window, userDataDir } = running;
         await prepareLifecycleStockedPart(window);
         const projectPath = path.join(userDataDir, `${group.replaceAll(' ', '-')}-lifecycle.carvd`);

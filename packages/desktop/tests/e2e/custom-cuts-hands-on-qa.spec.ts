@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from 'playwright';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   closeElectronApp,
   exitPartCutsFromHeader,
@@ -278,7 +279,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('authors representative joinery in metric, then re-edits it with fractional-inch input', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(120000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'metric-fractional-custom-cuts.carvd');
     const csvPath = path.join(userDataDir, 'metric-fractional-custom-cuts.csv');
@@ -496,7 +497,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps both mitre and bevel changes visible for a compound end layered with a dado', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(120000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'layered-compound-preview.carvd');
     await seedProject(window, 'stocked-one-part');
@@ -591,7 +592,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps a 20-feature part pickable through orbit, edit, reorder, history, save, reopen, and output', async () => {
-    test.setTimeout(120000);
+    test.setTimeout(scaleE2ETimeout(120000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'twenty-feature-stress.carvd');
     const stressFeatures = buildStressFeatures();
@@ -710,7 +711,7 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('qualifies a stopped shelf dado and edge and corner notches on a realistic cabinet panel', async () => {
-    test.setTimeout(150000);
+    test.setTimeout(scaleE2ETimeout(150000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'realistic-cabinet-panel-cuts.carvd');
     await seedProject(window, 'stocked-one-part');

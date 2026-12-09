@@ -147,6 +147,8 @@ describe("release publication gates", () => {
       "unit-tests",
       "desktop-pr-e2e",
       "desktop-release-e2e",
+      "desktop-release-macos-e2e",
+      "desktop-release-macos-gate",
       "linux-package",
       "lint",
       "website-tests",
@@ -262,7 +264,11 @@ describe("release publication gates", () => {
     expect(current.run).toContain("/attempts/$GITHUB_RUN_ATTEMPT/jobs");
     expect(current.run).toContain("steps");
     expect(current["continue-on-error"]).not.toBe(true);
-    for (const name of ["desktop-pr-e2e", "desktop-release-e2e"]) {
+    for (const name of [
+      "desktop-pr-e2e",
+      "desktop-release-e2e",
+      "desktop-release-macos-e2e",
+    ]) {
       const metric = tests.jobs[name].steps.find(
         (s: { with?: { name?: string } }) =>
           s.with?.name?.startsWith("desktop-metrics-"),
@@ -275,12 +281,12 @@ describe("release publication gates", () => {
     }
   });
 
-  it("runs the complete desktop suite once on each release platform", () => {
+  it("runs complete Ubuntu and Windows suites plus six exhaustive Intel macOS shards", () => {
     const job = tests.jobs["desktop-release-e2e"];
     expect(job.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
     expect(job.strategy.matrix).toEqual({
-      os: ["ubuntu-24.04", "macos-15-intel", "windows-latest"],
+      os: ["ubuntu-24.04", "windows-latest"],
     });
     const runs = job.steps.filter((step: { run?: string }) =>
       step.run?.includes("npm run test:e2e"),
@@ -294,6 +300,46 @@ describe("release publication gates", () => {
       ],
       ["runner.os != 'Linux'", "npm run test:e2e --workspace=@carvd/desktop"],
     ]);
+    const mac = tests.jobs["desktop-release-macos-e2e"];
+    expect(mac.if).toBe("needs.changes.outputs.profile == 'release'");
+    expect(mac["runs-on"]).toBe("macos-15-intel");
+    expect(mac.strategy.matrix).toEqual({ shard: [1, 2, 3, 4, 5, 6] });
+    expect(mac.name).toBe(
+      "macOS E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}",
+    );
+    const shard = mac.steps.find((step: { run?: string }) =>
+      step.run?.includes("--weighted-shard"),
+    );
+    expect(shard.run).toContain('--weighted-shard="$SHARD/$COUNT"');
+    expect(shard.run).toContain('--output="test-results/macos-shard-$SHARD"');
+    expect(shard.env).toMatchObject({
+      CARVD_E2E_TIMEOUT_MULTIPLIER: "4",
+      SHARD: "${{ matrix.shard }}",
+      COUNT: "${{ strategy.job-total }}",
+    });
+    const macArtifacts = mac.steps.filter((step: { uses?: string }) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+    expect(macArtifacts).toHaveLength(2);
+    for (const artifact of macArtifacts) {
+      expect(artifact.with.name).toContain("${{ matrix.shard }}");
+    }
+    expect(
+      macArtifacts.map(
+        (artifact: { with: { path: string } }) => artifact.with.path,
+      ),
+    ).toEqual([
+      "packages/desktop/test-results/macos-shard-${{ matrix.shard }}/electron-launches/",
+      "packages/desktop/playwright-report/",
+    ]);
+    const macGate = tests.jobs["desktop-release-macos-gate"];
+    expect(macGate.name).toBe("E2E Tests (macos-latest)");
+    expect(macGate.needs).toEqual(["changes", "desktop-release-macos-e2e"]);
+    expect(macGate.if).toContain("always()");
+    expect(macGate.steps[0].env.RESULT).toBe(
+      "${{ needs.desktop-release-macos-e2e.result }}",
+    );
+    expect(macGate.steps[0].run).toContain('test "$RESULT" = success');
     expect(
       job.steps.some((step: { run?: string }) =>
         step.run?.includes("playwright install-deps"),
@@ -371,7 +417,11 @@ describe("release publication gates", () => {
         expect(binary.integrity).toMatch(/^sha512-/);
       }
     }
-    for (const job of ["desktop-pr-e2e", "desktop-release-e2e"]) {
+    for (const job of [
+      "desktop-pr-e2e",
+      "desktop-release-e2e",
+      "desktop-release-macos-e2e",
+    ]) {
       const steps = tests.jobs[job].steps;
       const setup = steps.find((step: { uses?: string }) =>
         step.uses?.startsWith("actions/setup-node@"),

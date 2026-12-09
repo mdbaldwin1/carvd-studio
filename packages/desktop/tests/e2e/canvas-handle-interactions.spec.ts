@@ -27,7 +27,7 @@ test.describe('Canvas resize and rotation handles', () => {
 
     const handle = await getActionableResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 }, 'ew-resize');
     await expect.poll(() => running.window.evaluate(() => document.body.style.cursor)).toBe('ew-resize');
-    await dragCanvas(running.window, handle, { x: 95, y: -25 });
+    await dragCanvas(running.window, handle, { x: 95, y: -25 }, 'resize');
 
     const after = await getProjectSnapshot(running.window);
     expect([after.parts[0].length, after.parts[0].width, after.parts[0].thickness]).not.toEqual([
@@ -51,7 +51,7 @@ test.describe('Canvas resize and rotation handles', () => {
     });
 
     const handle = await getActionableResizeHandleCanvasPoint(running.window, { x: 1, y: 0, z: 1 }, 'ew-resize');
-    await dragCanvas(running.window, handle, { x: 240, y: -80 });
+    await dragCanvas(running.window, handle, { x: 240, y: -80 }, 'resize');
 
     const after = await getProjectSnapshot(running.window);
     expect(after.parts[0].length).toBeLessThanOrEqual(26);
@@ -67,7 +67,7 @@ test.describe('Canvas resize and rotation handles', () => {
     await seedProject(running.window, 'one-part');
     const grab = await getRotationHandleCanvasPoint(running.window, { axis: 'y', side: 1, target: 'grab' });
 
-    await dragCanvas(running.window, grab, { x: 80, y: -95 });
+    await dragCanvas(running.window, grab, { x: 80, y: -95 }, 'rotate');
 
     const rotation = (await getProjectSnapshot(running.window)).parts[0].rotation;
     const changedAxes = [rotation.x, rotation.y, rotation.z].map((value) => Math.abs(value));
