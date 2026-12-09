@@ -45,6 +45,10 @@ test('hosted Intel waits use the validated timeout multiplier', () => {
     const source = read(relative);
     assert.doesNotMatch(source, /\{ timeout: 5000 \}/, relative);
   }
+  assert.match(
+    read('tests/e2e/analytics.spec.ts'),
+    /expect[\s\S]*poll\(\s*async \(\) => \{[\s\S]*await api\.flush\(\)[\s\S]*scaleE2ETimeout\(35000\)/
+  );
   assert.match(read('tests/e2e/helpers/files.ts'), /toPass\(\{ timeout: scaleE2ETimeout\(timeout\) \}\)/);
   assert.doesNotMatch(read('tests/e2e/canvas-selection-edge-cases.spec.ts'), /timeout: 10000/);
   assert.doesNotMatch(read('tests/e2e/cut-list-export-validation-matrix.spec.ts'), /timeout: 5000/);
