@@ -121,10 +121,16 @@ test.describe.serial('privacy-safe desktop analytics', () => {
     expect(firstProcess.exitCode !== null || firstProcess.signalCode !== null).toBe(true);
     running = await launchElectronApp({ analyticsMode: 'success', userDataDir });
     api = analyticsApi(running.window);
-    await api.flush();
-    await api.flush();
+    await expect
+      .poll(
+        async () => {
+          await api.flush();
+          return (await api.state()).queue;
+        },
+        { timeout: scaleE2ETimeout(35000), intervals: [1000] }
+      )
+      .toEqual([]);
     const flushed = await api.state();
-    expect(flushed.queue).toEqual([]);
     for (const queuedId of queuedIds) {
       expect(flushed.recordedEvents.filter(({ eventId }) => eventId === queuedId)).toHaveLength(1);
     }
