@@ -118,7 +118,7 @@ test("a single downloaded artifact still identifies its shard when Actions extra
   assert.equal(launchSummary(dir, ["Linux E2E shard 2 of 2"], 1).total, null);
 });
 
-test("release launch totals include all six macOS workers and exclude the aggregate gate", (t) => {
+test("release launch totals include all twelve macOS workers and exclude the aggregate gate", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ci-release-launches-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   function metrics(key) {
@@ -129,22 +129,22 @@ test("release launch totals include all six macOS workers and exclude the aggreg
   }
   metrics("ubuntu-24.04");
   metrics("windows-latest");
-  for (let shard = 1; shard <= 6; shard++) metrics(`macos-shard-${shard}`);
+  for (let shard = 1; shard <= 12; shard++) metrics(`macos-shard-${shard}`);
 
   const jobs = [
     "E2E Tests (ubuntu-latest)",
     "E2E Tests (windows-latest)",
     ...Array.from(
-      { length: 6 },
-      (_, index) => `macOS E2E shard ${index + 1} of 6`,
+      { length: 12 },
+      (_, index) => `macOS E2E shard ${index + 1} of 12`,
     ),
     "E2E Tests (macos-latest)",
   ];
   assert.deepEqual(launchSummary(directory, jobs, 1), {
-    observedJobs: 8,
-    expectedJobs: 8,
-    total: 8,
-    isolated: 8,
+    observedJobs: 14,
+    expectedJobs: 14,
+    total: 14,
+    isolated: 14,
     reusable: 0,
     workerAttempts: 0,
     complete: true,

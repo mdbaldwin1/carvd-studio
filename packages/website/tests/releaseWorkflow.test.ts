@@ -281,7 +281,7 @@ describe("release publication gates", () => {
     }
   });
 
-  it("runs complete Ubuntu and Windows suites plus six exhaustive Intel macOS shards", () => {
+  it("runs complete Ubuntu and Windows suites plus twelve exhaustive Intel macOS shards", () => {
     const job = tests.jobs["desktop-release-e2e"];
     expect(job.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
@@ -303,7 +303,9 @@ describe("release publication gates", () => {
     const mac = tests.jobs["desktop-release-macos-e2e"];
     expect(mac.if).toBe("needs.changes.outputs.profile == 'release'");
     expect(mac["runs-on"]).toBe("macos-15-intel");
-    expect(mac.strategy.matrix).toEqual({ shard: [1, 2, 3, 4, 5, 6] });
+    expect(mac.strategy.matrix).toEqual({
+      shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    });
     expect(mac.name).toBe(
       "macOS E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}",
     );

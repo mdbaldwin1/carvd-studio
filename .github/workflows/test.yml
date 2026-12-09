@@ -168,7 +168,10 @@ jobs:
         run: npm ci
 
       - name: Verify weighted desktop shard discovery
-        run: node --test packages/desktop/scripts/desktop-shard.node-test.cjs
+        run: >-
+          node --test
+          packages/desktop/scripts/desktop-shard.node-test.cjs
+          packages/desktop/scripts/e2e-timeout.node-test.cjs
       - name: Run unit tests
         run: npm run test:unit --workspace=@carvd/desktop
         env:
@@ -332,7 +335,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
     steps:
       - name: Checkout code

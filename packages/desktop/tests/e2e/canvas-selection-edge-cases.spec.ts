@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 import {
   clickMenuItem,
   closeElectronApp,
@@ -105,13 +106,13 @@ test.describe('canvas selection and context edge cases', () => {
     await queueSavePath(window, imagePath);
     await rightClickCanvas(window, background);
     await clickMenuItem(window, 'Export as Image');
-    await expect.poll(() => fs.existsSync(imagePath), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => fs.existsSync(imagePath), { timeout: scaleE2ETimeout(5000) }).toBe(true);
 
     await rightClickCanvas(window, background);
     await clickMenuItem(window, 'Capture Thumbnail');
     await expect
       .poll(async () => window.evaluate(() => window.useUIStore.getState().manualThumbnail?.manuallySet ?? false), {
-        timeout: 5000
+        timeout: scaleE2ETimeout(5000)
       })
       .toBe(true);
   });
@@ -142,7 +143,7 @@ test.describe('canvas selection and context edge cases', () => {
 
 async function getPartPoint(window: import('@playwright/test').Page, partId: string) {
   await window.waitForFunction(() => typeof window.__carvdE2E?.getPartScreenPoint === 'function', null, {
-    timeout: 10000
+    timeout: scaleE2ETimeout(10000)
   });
   const point = await window.evaluate((id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null, partId);
   if (!point) throw new Error(`No screen point for part ${partId}`);
