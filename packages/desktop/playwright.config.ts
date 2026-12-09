@@ -10,6 +10,7 @@ export default defineConfig({
   workers: process.env.CI ? 1 : 4,
   reporter: [['html', { open: 'never' }]],
   use: {
+    actionTimeout: scaleE2ETimeout(30000),
     trace: 'on-first-retry',
     screenshot: 'only-on-failure'
   },
