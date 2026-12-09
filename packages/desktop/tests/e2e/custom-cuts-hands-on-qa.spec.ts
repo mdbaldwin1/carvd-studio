@@ -596,7 +596,9 @@ test.describe('hands-on custom cuts qualification', () => {
   });
 
   test('keeps a 20-feature part pickable through orbit, edit, reorder, history, save, reopen, and output', async () => {
-    test.setTimeout(scaleE2ETimeout(120000));
+    // This geometry stress case completes near the hosted Intel limit when a
+    // second Electron worker is exercising the renderer concurrently.
+    test.setTimeout(scaleE2ETimeout(180000));
     const { window, userDataDir } = running;
     const projectPath = path.join(userDataDir, 'twenty-feature-stress.carvd');
     const stressFeatures = buildStressFeatures();

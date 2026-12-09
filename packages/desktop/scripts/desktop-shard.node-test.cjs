@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { discoverSpecs, weightedSpecs, shardArguments } = require('./desktop-shard.cjs');
+const { RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments } = require('./desktop-shard.cjs');
 const weights = require('./desktop-shard-weights.json');
 const desktop = path.join(__dirname, '..');
 
@@ -59,7 +59,7 @@ test('new specs receive a shard and arbitrary shard counts retain weighted whole
   assert.throws(() => shardArguments(['--weighted-shard=1/257'], dir), /1 to 256/);
 });
 
-test('twelve release shards cover the complete inventory exactly once', (t) => {
+test('release shards match Intel capacity and cover the complete inventory exactly once', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desktop-release-shards-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const list = (args) =>
@@ -71,8 +71,9 @@ test('twelve release shards cover the complete inventory exactly once', (t) => {
       .split('\n')
       .filter((line) => line.trim().startsWith('[electron]'));
   const all = list([]);
-  const union = Array.from({ length: 12 }, (_, index) =>
-    list(shardArguments([`--weighted-shard=${index + 1}/12`], dir))
+  assert.equal(RELEASE_MACOS_SHARDS, 5);
+  const union = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
+    list(shardArguments([`--weighted-shard=${index + 1}/${RELEASE_MACOS_SHARDS}`], dir))
   ).flat();
   assert.equal(new Set(union).size, union.length);
   assert.deepEqual(union.sort(), all.sort());

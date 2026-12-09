@@ -1,5 +1,8 @@
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import desktopShard from "../../packages/desktop/scripts/desktop-shard.cjs";
+
+const { RELEASE_MACOS_SHARDS } = desktopShard;
 
 function shardIndices(input = process.env.DESKTOP_SHARDS) {
   const count = Number(input || 6);
@@ -9,7 +12,7 @@ function shardIndices(input = process.env.DESKTOP_SHARDS) {
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
-const releaseMacosShards = shardIndices(12);
+const releaseMacosShards = shardIndices(RELEASE_MACOS_SHARDS);
 
 export function requiredJobs(classifierResult, outputs) {
   if (classifierResult !== "success") {

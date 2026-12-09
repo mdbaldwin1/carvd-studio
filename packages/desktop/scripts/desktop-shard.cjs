@@ -2,6 +2,7 @@ const { globSync, readFileSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const weights = require('./desktop-shard-weights.json');
 const desktop = path.resolve(__dirname, '..');
+const RELEASE_MACOS_SHARDS = 5;
 
 function discoverSpecs(directory = path.join(desktop, 'tests/e2e')) {
   return globSync('**/*.spec.{ts,tsx}', { cwd: directory });
@@ -54,7 +55,7 @@ function reportWeights(report) {
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-module.exports = { discoverSpecs, weightedSpecs, shardArguments };
+module.exports = { RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments };
 if (require.main === module) {
   if (process.argv[2] === '--weights')
     console.log(JSON.stringify(reportWeights(JSON.parse(readFileSync(process.argv[3], 'utf8'))), null, 2));
