@@ -28,7 +28,13 @@ async function setProjectUnits(window: Page, units: 'imperial' | 'metric'): Prom
 }
 
 async function openSelectedPartCuts(window: Page): Promise<void> {
-  await window.getByRole('button', { name: 'Edit Part Cuts' }).click();
+  const editPartCuts = window.getByRole('button', { name: 'Edit Part Cuts' });
+  await expect(editPartCuts).toBeVisible();
+  await expect(editPartCuts).toBeEnabled();
+  // The 20-feature stress board can keep the canvas moving by subpixels while
+  // React Three Fiber settles. Qualify the control state, then invoke it
+  // without waiting indefinitely for Playwright's geometric-stability gate.
+  await editPartCuts.evaluate((button: HTMLButtonElement) => button.click());
   await expect(window.locator('.header-mode-chip', { hasText: 'Part Cuts' })).toBeVisible();
 }
 
