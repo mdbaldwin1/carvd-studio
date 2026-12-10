@@ -353,13 +353,39 @@ jobs:
       - name: Check isolated licensing test trust
         run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Install local licensing fixture tools
+      - name: Locate hosted licensing fixture tools
         run: |
-          brew install postgresql@17 openssl@3
-          brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
-          brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
+          postgres_bin=""
+          if command -v pg_config >/dev/null; then
+            candidate="$(pg_config --bindir)"
+            if [[ -x "$candidate/initdb" ]]; then
+              postgres_bin="$candidate"
+            fi
+          fi
+
+          if [[ -z "$postgres_bin" ]]; then
+            for formula in postgresql@17 postgresql@16 postgresql@15 postgresql@14 postgresql; do
+              prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
+              if [[ -n "$prefix" && -x "$prefix/bin/initdb" ]]; then
+                postgres_bin="$prefix/bin"
+                break
+              fi
+            done
+          fi
+
+          if [[ -z "$postgres_bin" ]]; then
+            echo "::error::The hosted macOS image does not provide PostgreSQL fixture tools."
+            exit 1
+          fi
+
+          openssl_prefix="$(brew --prefix openssl@3 2>/dev/null || true)"
+          if [[ -z "$openssl_prefix" || ! -x "$openssl_prefix/bin/openssl" ]]; then
+            echo "::error::The hosted macOS image does not provide OpenSSL 3."
+            exit 1
+          fi
+
+          echo "$postgres_bin" >> "$GITHUB_PATH"
+          echo "$openssl_prefix/bin" >> "$GITHUB_PATH"
 
       - name: Run macOS desktop shard
         run: >-

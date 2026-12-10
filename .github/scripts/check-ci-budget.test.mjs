@@ -212,6 +212,25 @@ test("the final gate runs with missing required-job output and exits unsuccessfu
   }
 });
 
+test("macOS release shards reuse hosted licensing fixture tools without Homebrew installs", () => {
+  const workflow = readFileSync(
+    new URL("../workflows/test.yml", import.meta.url),
+    "utf8",
+  );
+  const macosJob = workflow
+    .split(/^  desktop-release-macos-e2e:$/m)[1]
+    .split(/^  [\w-]+:$/m)[0];
+  const fixtureStep = macosJob
+    .split(/^      - name: Locate hosted licensing fixture tools$/m)[1]
+    .split(/^      - name:/m)[0];
+
+  assert.doesNotMatch(fixtureStep, /brew install/);
+  assert.match(fixtureStep, /pg_config --bindir/);
+  assert.match(fixtureStep, /postgresql@14/);
+  assert.match(fixtureStep, /brew --prefix openssl@3/);
+  assert.match(fixtureStep, /GITHUB_PATH/);
+});
+
 test("partial reruns fail closed and explain the full-attempt recovery", () => {
   assert.throws(
     () => checkBudget({ ...fixture, jobs: [fixture.jobs[0]] }),
