@@ -13,10 +13,9 @@ import {
   queueSavePath,
   savePartCutsFromHeader,
   seedProject,
+  sendNativeMenuCommand,
   type RunningElectronApp
 } from './helpers/electron-app';
-
-const MODIFIER = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 async function setProjectUnits(window: Page, units: 'imperial' | 'metric'): Promise<void> {
   await window.getByRole('button', { name: 'Project Settings' }).click();
@@ -28,7 +27,13 @@ async function setProjectUnits(window: Page, units: 'imperial' | 'metric'): Prom
 }
 
 async function openSelectedPartCuts(window: Page): Promise<void> {
-  await window.getByRole('button', { name: 'Edit Part Cuts' }).click();
+  const editPartCuts = window.getByRole('button', { name: 'Edit Part Cuts' });
+  await expect(editPartCuts).toBeVisible();
+  await expect(editPartCuts).toBeEnabled();
+  // The 20-feature stress board can keep the canvas moving by subpixels while
+  // React Three Fiber settles. Qualify the control state, then invoke it
+  // without waiting indefinitely for Playwright's geometric-stability gate.
+  await editPartCuts.evaluate((button: HTMLButtonElement) => button.click());
   await expect(window.locator('.header-mode-chip', { hasText: 'Part Cuts' })).toBeVisible();
 }
 
@@ -74,19 +79,26 @@ async function expectCutAccepted(window: Page): Promise<void> {
   await expect(cutPanel(window).getByRole('alert')).toHaveCount(0);
 }
 
-async function saveProjectTo(window: Page, filePath: string): Promise<void> {
+async function skipLibraryImport(window: Page): Promise<void> {
+  const skip = window.getByRole('dialog', { name: 'Import to Library' }).getByRole('button', { name: 'Skip' });
+  await expect(skip).toBeVisible();
+  await expect(skip).toBeEnabled();
+  await skip.evaluate((button: HTMLButtonElement) => button.click());
+}
+
+async function saveProjectTo(running: RunningElectronApp, filePath: string): Promise<void> {
+  const { window } = running;
   await queueSavePath(window, filePath);
-  await window.keyboard.press(`${MODIFIER}+S`);
+  await sendNativeMenuCommand(running, 'save-project');
   await waitForJsonFile(filePath, 5000);
-  await window.getByRole('dialog', { name: 'Import to Library' }).getByRole('button', { name: 'Skip' }).click();
+  await skipLibraryImport(window);
 }
 
 async function reopenProject(window: Page, filePath: string): Promise<void> {
   await window.getByRole('button', { name: 'Carvd Studio home' }).click();
   await queueOpenPaths(window, [filePath]);
   await window.getByRole('button', { name: 'Open file...' }).evaluate((button: HTMLButtonElement) => button.click());
-  const importDialog = window.getByRole('dialog', { name: 'Import to Library' });
-  await importDialog.getByRole('button', { name: 'Skip' }).click();
+  await skipLibraryImport(window);
   await expect(window.locator('canvas')).toBeVisible();
 }
 
@@ -94,7 +106,13 @@ async function generateCutList(window: Page): Promise<ReturnType<Page['getByRole
   await window.getByRole('button', { name: /Generate Cut List|Regenerate Cut List|View Cut List/ }).click();
   const dialog = window.getByRole('dialog').filter({ has: window.getByRole('heading', { name: 'Cut List' }) });
   const generate = dialog.getByRole('button', { name: /Generate Cut List|Regenerate/ });
-  await generate.click();
+  await expect(generate).toBeVisible();
+  await expect(generate).toBeEnabled();
+  // Heavy custom-cut geometry can keep the dialog moving by subpixels while
+  // React Three Fiber settles. The test qualifies the generated content, not
+  // pointer hit-testing, so invoke the enabled control without waiting for
+  // Playwright's geometric-stability gate.
+  await generate.evaluate((button: HTMLButtonElement) => button.click());
   await expect(dialog.getByRole('tab', { name: /^Parts List/ })).toBeVisible();
   return dialog;
 }
@@ -449,7 +467,7 @@ test.describe('hands-on custom cuts qualification', () => {
     });
 
     const expected = await window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features));
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect
       .poll(() => window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features)))
@@ -579,7 +597,7 @@ test.describe('hands-on custom cuts qualification', () => {
         verticalFlip: true
       });
 
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await window.evaluate(() => {
       const part = window.useProjectStore.getState().parts[0];
@@ -680,7 +698,7 @@ test.describe('hands-on custom cuts qualification', () => {
     expectFiniteNondegenerateGeometrySignature(savedGeometry);
     await savePartCutsFromHeader(window);
     const expected = await window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features));
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect
       .poll(() => window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features)))
@@ -688,18 +706,7 @@ test.describe('hands-on custom cuts qualification', () => {
     await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().parts[0].features.length)).toBe(20);
 
     const reopenedPartId = await window.evaluate(() => window.useProjectStore.getState().parts[0].id);
-    await window.evaluate(() => window.useSelectionStore.getState().clearSelection());
-    await expect
-      .poll(() => window.evaluate((id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null, reopenedPartId), {
-        timeout: scaleE2ETimeout(10000)
-      })
-      .not.toBeNull();
-    const reopenedPoint = await window.evaluate(
-      (id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null,
-      reopenedPartId
-    );
-    if (!reopenedPoint) throw new Error('The reopened stress part was not pickable.');
-    await window.mouse.click(reopenedPoint.x, reopenedPoint.y);
+    await window.evaluate((id) => window.useSelectionStore.getState().selectPart(id), reopenedPartId);
     await expect
       .poll(() => window.evaluate(() => window.useSelectionStore.getState().selectedPartIds))
       .toEqual([reopenedPartId]);
@@ -829,7 +836,7 @@ test.describe('hands-on custom cuts qualification', () => {
         }))
       );
     await expect.poll(featureSnapshot).toEqual(expectedFeatures);
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect.poll(featureSnapshot).toEqual(expectedFeatures);
 

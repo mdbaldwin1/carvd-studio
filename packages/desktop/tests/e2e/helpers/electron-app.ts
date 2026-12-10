@@ -17,7 +17,7 @@ declare global {
   interface Window {
     useProjectStore: {
       getState: () => any;
-      temporal: { getState: () => { pastStates: unknown[] } };
+      temporal: { getState: () => { pastStates: unknown[]; clear: () => void } };
     };
     useSelectionStore: { getState: () => any; setState: (state: Record<string, unknown>) => void };
     useSnapStore: { getState: () => any };
@@ -438,7 +438,14 @@ async function closeElectronProcess(
         if (gracefulShutdown) {
           await electronApp.close().catch(ignoreIfAppDeparted);
         } else {
-          await electronApp.evaluate(({ app }) => app.exit(0)).catch(ignoreIfAppDeparted);
+          // Return the Playwright RPC before exiting. Calling app.exit() inside
+          // the RPC can tear down its transport mid-response and occasionally
+          // leave a loaded macOS renderer alive until the strict deadline.
+          await electronApp
+            .evaluate(({ app }) => {
+              setImmediate(() => app.exit(0));
+            })
+            .catch(ignoreIfAppDeparted);
         }
         await exited;
       })(),
@@ -881,6 +888,19 @@ export async function seedProject(
       selection.clearSelection();
     }
   }, seed);
+  // newProject() clears temporal history on a renderer-side zero-delay timer.
+  // A fixed host-side delay does not guarantee that timer has run when the
+  // renderer is saturated, so drain its timer queue and establish the seeded
+  // project as the explicit undo baseline before the test continues.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          window.useProjectStore.temporal.getState().clear();
+          resolve();
+        }, 0);
+      })
+  );
   await page.waitForTimeout(500);
 }
 

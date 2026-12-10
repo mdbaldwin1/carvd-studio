@@ -10,6 +10,7 @@ import {
   waitForAppReady,
   type RunningElectronApp
 } from './helpers/electron-app';
+import { scaleE2ETimeout } from './helpers/e2e-timeout';
 
 type SeedTemplate = {
   id: string;
@@ -47,8 +48,12 @@ test.describe('template editing lifecycle', () => {
     await addPartFromSidebar(window);
     await window.getByTitle('Save (Cmd+S)').click();
 
-    await expect.poll(() => getTemplatePartCount(window, 'E2E Editable Template'), { timeout: 10000 }).toBe(2);
-    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(() => getTemplatePartCount(window, 'E2E Editable Template'), { timeout: scaleE2ETimeout(10000) })
+      .toBe(2);
+    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({
+      timeout: scaleE2ETimeout(10000)
+    });
   });
 
   test('template exit dialog supports cancel, discard, and save', async () => {
@@ -67,14 +72,22 @@ test.describe('template editing lifecycle', () => {
     await clickEditingCancel(window);
     const discardDialog = window.getByRole('alertdialog', { name: 'Discard Changes?' });
     await discardDialog.getByRole('button', { name: 'Discard Changes' }).click();
-    await expect.poll(() => getTemplatePartCount(window, 'E2E Exit Template'), { timeout: 5000 }).toBe(1);
-    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(() => getTemplatePartCount(window, 'E2E Exit Template'), { timeout: scaleE2ETimeout(5000) })
+      .toBe(1);
+    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({
+      timeout: scaleE2ETimeout(10000)
+    });
 
     await openCustomTemplateForEditing(running, 'E2E Exit Template');
     await addPartFromSidebar(window);
     await window.getByTitle('Save (Cmd+S)').click();
-    await expect.poll(() => getTemplatePartCount(window, 'E2E Exit Template'), { timeout: 10000 }).toBe(2);
-    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(() => getTemplatePartCount(window, 'E2E Exit Template'), { timeout: scaleE2ETimeout(10000) })
+      .toBe(2);
+    await expect(window.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible({
+      timeout: scaleE2ETimeout(10000)
+    });
   });
 
   test('duplicates built-in and custom templates into My Templates', async () => {
@@ -83,14 +96,18 @@ test.describe('template editing lifecycle', () => {
     await openTemplatesScreen(running);
 
     await window.getByTitle('Duplicate to My Templates').first().click();
-    await expect.poll(() => getUserTemplateNames(window), { timeout: 10000 }).toContain('Simple Writing Desk (Copy)');
+    await expect
+      .poll(() => getUserTemplateNames(window), { timeout: scaleE2ETimeout(10000) })
+      .toContain('Simple Writing Desk (Copy)');
     await expect(window.getByRole('button', { name: 'Exit', exact: true })).toBeVisible();
     await clickEditingCancel(window);
 
     await openTemplatesScreen(running);
     await window.getByText('E2E Custom Template').first().hover();
     await window.getByLabel('Duplicate E2E Custom Template').click();
-    await expect.poll(() => getUserTemplateNames(window), { timeout: 10000 }).toContain('E2E Custom Template (Copy)');
+    await expect
+      .poll(() => getUserTemplateNames(window), { timeout: scaleE2ETimeout(10000) })
+      .toContain('E2E Custom Template (Copy)');
   });
 
   test('template import duplicate path keeps existing and creates imported copy when not replacing', async () => {
@@ -115,12 +132,14 @@ test.describe('template editing lifecycle', () => {
     await openTemplatesScreen(running);
     await queueOpenPaths(window, [templatePath]);
     await window.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect.poll(() => getUserTemplateNames(window), { timeout: 10000 }).toEqual(['E2E Imported Template']);
+    await expect
+      .poll(() => getUserTemplateNames(window), { timeout: scaleE2ETimeout(10000) })
+      .toEqual(['E2E Imported Template']);
 
     await queueOpenPaths(window, [templatePath]);
     await window.getByRole('button', { name: 'Import', exact: true }).click();
     await expect
-      .poll(() => getUserTemplateNames(window), { timeout: 10000 })
+      .poll(() => getUserTemplateNames(window), { timeout: scaleE2ETimeout(10000) })
       .toEqual(['E2E Imported Template', 'E2E Imported Template (Imported)']);
   });
 });
@@ -129,8 +148,10 @@ async function openTemplatesScreen(runningApp: RunningElectronApp) {
   const { window } = runningApp;
   await sendNativeMenuCommand(runningApp, 'new-from-template');
   const templatesHeading = window.getByRole('heading', { name: 'Templates', exact: true });
-  await expect(templatesHeading).toBeVisible({ timeout: 10000 });
-  await expect(window.getByRole('heading', { name: 'My Templates' })).toBeVisible({ timeout: 10000 });
+  await expect(templatesHeading).toBeVisible({ timeout: scaleE2ETimeout(10000) });
+  await expect(window.getByRole('heading', { name: 'My Templates' })).toBeVisible({
+    timeout: scaleE2ETimeout(10000)
+  });
 }
 
 async function openCustomTemplateForEditing(runningApp: RunningElectronApp, templateName: string) {
@@ -138,7 +159,9 @@ async function openCustomTemplateForEditing(runningApp: RunningElectronApp, temp
   await openTemplatesScreen(runningApp);
   await window.getByText(templateName).first().hover();
   await window.getByLabel(`Edit ${templateName}`).click();
-  await expect(window.locator('.header-mode-chip', { hasText: 'Template' })).toBeVisible({ timeout: 10000 });
+  await expect(window.locator('.header-mode-chip', { hasText: 'Template' })).toBeVisible({
+    timeout: scaleE2ETimeout(10000)
+  });
   await expect(window.getByRole('button', { name: new RegExp(templateName) })).toBeVisible();
 }
 

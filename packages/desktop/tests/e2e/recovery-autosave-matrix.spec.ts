@@ -30,10 +30,12 @@ test.describe('recovery and autosave flows', () => {
     await expect(dialog.getByText('Recovered E2E Project')).toBeVisible();
     await dialog.getByRole('button', { name: 'Restore' }).click();
 
+    // Success toasts auto-dismiss after two seconds. Assert the immediate UI
+    // response before slower project-state and filesystem convergence checks.
+    await expect(window.getByText('Project restored from auto-save')).toBeVisible();
     await expect.poll(async () => (await getProjectSnapshot(window)).projectName).toBe('Recovered E2E Project');
     await expect.poll(async () => (await getProjectSnapshot(window)).parts.length).toBe(1);
     await expect.poll(async () => window.evaluate(() => window.electronAPI.listRecoveryFiles())).toEqual([]);
-    await expect(window.getByText('Project restored from auto-save')).toBeVisible();
   });
 
   test('discards a valid recovery file and remains on the start screen', async () => {

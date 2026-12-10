@@ -44,6 +44,7 @@ async function performProductWorkflows(running: RunningElectronApp, suffix: stri
   const importDialog = window.getByRole('dialog', { name: /Import to Library/i });
   await expect(importDialog).toBeVisible();
   await importDialog.getByRole('button', { name: 'Skip' }).click();
+  await expect(importDialog).toBeHidden();
 
   await window.getByRole('button', { name: /Generate Cut List|View Cut List/ }).click();
   const dialog = window.getByRole('dialog').filter({ has: window.getByRole('heading', { name: 'Cut List' }) });
@@ -86,25 +87,30 @@ test.describe.serial('privacy-safe desktop analytics', () => {
   });
 
   test('denied consent never queues product outcome events', async () => {
-    // Unknown consent is resolved by the onboarding sequence, so keep the tutorial.
-    running = await launchElectronApp({ analyticsConsent: 'unknown', hasCompletedWelcome: false });
+    // Product workflows need an unobstructed workspace; consent itself is set
+    // explicitly below and is independent of the tutorial-only test above.
+    running = await launchElectronApp({ analyticsConsent: 'unknown', hasCompletedWelcome: true });
     const { window } = running;
     const api = analyticsApi(window);
-    await window.evaluate(() => window.electronAPI.setAnalyticsConsent('denied', 'onboarding'));
+    const consentDialog = window.getByRole('dialog', { name: /help improve carvd studio/i });
+    await consentDialog.getByRole('button', { name: "Don't share" }).click();
+    await expect(consentDialog).toBeHidden();
     await performProductWorkflows(running, 'denied');
     await api.flush();
     expect(await api.state()).toMatchObject({ consent: 'denied', queue: [], recordedEvents: [] });
   });
 
   test('offline events survive restart once, keep UUIDs, sanitize properties, and revoke synchronously', async () => {
-    // Unknown consent is resolved by the onboarding sequence, so keep the tutorial.
+    // Keep onboarding out of the product workflows exercised by this test.
     running = await launchElectronApp({
       analyticsMode: 'offline',
       analyticsConsent: 'unknown',
-      hasCompletedWelcome: false
+      hasCompletedWelcome: true
     });
     let api = analyticsApi(running.window);
-    await running.window.evaluate(() => window.electronAPI.setAnalyticsConsent('granted', 'onboarding'));
+    const consentDialog = running.window.getByRole('dialog', { name: /help improve carvd studio/i });
+    await consentDialog.getByRole('button', { name: 'Share anonymous usage data' }).click();
+    await expect(consentDialog).toBeHidden();
     await performProductWorkflows(running, 'offline');
     const offline = await api.state();
     expect(offline.queue.length).toBeGreaterThanOrEqual(4);

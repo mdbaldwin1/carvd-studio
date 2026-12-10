@@ -309,10 +309,11 @@ describe("release publication gates", () => {
     expect(mac.name).toBe(
       "macOS E2E shard ${{ matrix.shard }} of ${{ strategy.job-total }}",
     );
-    const shard = mac.steps.find((step: { run?: string }) =>
-      step.run?.includes("--weighted-shard"),
+    const shard = mac.steps.find(
+      (step: { name?: string }) => step.name === "Run macOS desktop shard",
     );
-    expect(shard.run).toContain('--weighted-shard="$SHARD/$COUNT"');
+    expect(shard.run).toContain('--weighted-macos-shard="$SHARD/$COUNT"');
+    expect(shard.run).not.toContain('--weighted-shard="$SHARD/$COUNT"');
     expect(shard.run).toContain("--workers=2");
     expect(shard.run).toContain('--output="test-results/macos-shard-$SHARD"');
     expect(shard.env).toMatchObject({
@@ -322,11 +323,15 @@ describe("release publication gates", () => {
     });
     const fixtureTools = mac.steps.find(
       (step: { name?: string }) =>
-        step.name === "Install local licensing fixture tools",
+        step.name === "Install pinned licensing fixture tools",
     );
-    expect(fixtureTools.env).toMatchObject({
-      HOMEBREW_NO_AUTO_UPDATE: "1",
-    });
+    expect(fixtureTools.run).toContain("embedded_postgres-18.6.3");
+    expect(fixtureTools.run).toContain(
+      "embedded-postgres-binaries-darwin-amd64-17.12.0",
+    );
+    expect(fixtureTools.run).toContain("shasum -a 256 -c");
+    expect(fixtureTools.run).toContain("pgcrypto.control");
+    expect(fixtureTools.run).not.toContain("brew install");
     const macArtifacts = mac.steps.filter((step: { uses?: string }) =>
       step.uses?.startsWith("actions/upload-artifact@"),
     );

@@ -1,10 +1,22 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { RELEASE_MACOS_SHARDS, discoverSpecs, weightedSpecs, shardArguments } = require('./desktop-shard.cjs');
+const {
+  MACOS_RELEASE_TEST_WEIGHTS,
+  MACOS_RELEASE_SHARD_CAPACITY_RATIOS,
+  MACOS_SERIAL_LANES,
+  MACOS_SERIAL_SPECS,
+  RELEASE_MACOS_SHARDS,
+  caseKey,
+  discoverSpecs,
+  reportTestWeights,
+  weightedCases,
+  weightedSpecs,
+  shardArguments
+} = require('./desktop-shard.cjs');
 const weights = require('./desktop-shard-weights.json');
 const desktop = path.join(__dirname, '..');
 
@@ -59,7 +71,7 @@ test('new specs receive a shard and arbitrary shard counts retain weighted whole
   assert.throws(() => shardArguments(['--weighted-shard=1/257'], dir), /1 to 256/);
 });
 
-test('release shards match Intel capacity and cover the complete inventory exactly once', (t) => {
+test('release shards balance independently retryable cases and cover the inventory', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desktop-release-shards-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const list = (args) =>
@@ -72,11 +84,55 @@ test('release shards match Intel capacity and cover the complete inventory exact
       .filter((line) => line.trim().startsWith('[electron]'));
   const all = list([]);
   assert.equal(RELEASE_MACOS_SHARDS, 5);
-  const union = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
-    list(shardArguments([`--weighted-shard=${index + 1}/${RELEASE_MACOS_SHARDS}`], dir))
-  ).flat();
+  const loads = [];
+  const assignments = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) => {
+    const shard = index + 1;
+    const cases = weightedCases(shard, all, MACOS_RELEASE_TEST_WEIGHTS, RELEASE_MACOS_SHARDS);
+    loads.push(cases.reduce((sum, testCase) => sum + MACOS_RELEASE_TEST_WEIGHTS[caseKey(testCase)], 0));
+    return cases;
+  });
+  const union = assignments.flat();
   assert.equal(new Set(union).size, union.length);
   assert.deepEqual(union.sort(), all.sort());
+  assert.deepEqual(MACOS_RELEASE_SHARD_CAPACITY_RATIOS, [1, 1, 1, 1, 1]);
+  assert.ok(Math.max(...loads) / Math.min(...loads) < 1.05);
+  const lifecyclePrefix =
+    'part-cuts-lifecycle.spec.ts › part cuts editing lifecycle › complete custom-cut author, edit, delete, and draft-history matrix › qualifies ';
+  assert.equal(all.filter((testCase) => caseKey(testCase).startsWith(lifecyclePrefix)).length, 20);
+  for (const serialSpec of MACOS_SERIAL_SPECS) {
+    assert.equal(
+      assignments.filter((cases) => cases.some((testCase) => testCase.includes(`› ${serialSpec}:`))).length,
+      1
+    );
+  }
+  for (const [serialSpec, laneNames] of MACOS_SERIAL_LANES) {
+    const containingAssignments = assignments.filter((cases) =>
+      cases.some((testCase) => testCase.includes(`› ${serialSpec}:`))
+    );
+    assert.equal(containingAssignments.length, laneNames.length);
+    for (const laneName of laneNames) {
+      assert.equal(
+        containingAssignments.filter((cases) => cases.some((testCase) => caseKey(testCase).includes(`› ${laneName} ›`)))
+          .length,
+        1
+      );
+    }
+  }
+  const unknown = '[electron] › future-hosted.spec.ts:1:1 › future hosted case';
+  assert.equal(
+    Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
+      weightedCases(index + 1, [...all, unknown], MACOS_RELEASE_TEST_WEIGHTS, RELEASE_MACOS_SHARDS)
+    )
+      .flat()
+      .filter((testCase) => testCase === unknown).length,
+    1
+  );
+  const cliUnion = Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
+    list(shardArguments([`--weighted-macos-shard=${index + 1}/${RELEASE_MACOS_SHARDS}`], dir))
+  ).flat();
+  assert.deepEqual(cliUnion.sort(), all.sort());
+  assert.throws(() => shardArguments(['--weighted-macos-shard=6/5'], dir), /Invalid weighted shard/);
+  t.diagnostic(`predicted hosted test milliseconds ${loads.join('/')}`);
 });
 
 test('discovers both TypeScript spec extensions accepted by the Electron project', (t) => {
@@ -84,4 +140,42 @@ test('discovers both TypeScript spec extensions accepted by the Electron project
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const file of ['legacy.spec.ts', 'new.spec.tsx', 'helper.ts']) writeFileSync(path.join(dir, file), '');
   assert.deepEqual(discoverSpecs(dir).sort(), ['legacy.spec.ts', 'new.spec.tsx']);
+});
+
+test('generates stable nested case keys from a successful single-attempt report', () => {
+  assert.deepEqual(
+    reportTestWeights({
+      suites: [
+        {
+          title: 'sample.spec.ts',
+          specs: [],
+          suites: [
+            {
+              title: 'nested workflow',
+              specs: [
+                {
+                  file: 'sample.spec.ts',
+                  title: 'does the work',
+                  tests: [{ expectedStatus: 'passed', results: [{ status: 'passed', duration: 1234 }] }]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }),
+    { 'sample.spec.ts › nested workflow › does the work': 1234 }
+  );
+});
+
+test('every declared serial Playwright spec has an explicit macOS sharding policy', () => {
+  const declared = discoverSpecs()
+    .filter((file) => {
+      const source = readFileSync(path.join(desktop, 'tests/e2e', file), 'utf8');
+      return (
+        source.includes('test.describe.serial') || /test\.describe\.configure\(\{\s*mode:\s*['"]serial['"]/.test(source)
+      );
+    })
+    .sort();
+  assert.deepEqual([...MACOS_SERIAL_SPECS, ...MACOS_SERIAL_LANES.keys()].sort(), declared);
 });

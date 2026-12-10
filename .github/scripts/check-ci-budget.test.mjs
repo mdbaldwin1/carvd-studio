@@ -212,6 +212,38 @@ test("the final gate runs with missing required-job output and exits unsuccessfu
   }
 });
 
+test("macOS release shards install pinned fixture binaries without Homebrew installs", () => {
+  const workflow = readFileSync(
+    new URL("../workflows/test.yml", import.meta.url),
+    "utf8",
+  );
+  const macosJob = workflow
+    .split(/^  desktop-release-macos-e2e:$/m)[1]
+    .split(/^  [\w-]+:$/m)[0];
+  const fixtureStep = macosJob
+    .split(/^      - name: Install pinned licensing fixture tools$/m)[1]
+    .split(/^      - name:/m)[0];
+
+  assert.doesNotMatch(fixtureStep, /brew install/);
+  assert.match(fixtureStep, /embedded_postgres-18\.6\.3/);
+  assert.match(
+    fixtureStep,
+    /embedded-postgres-binaries-darwin-amd64-17\.12\.0/,
+  );
+  assert.match(
+    fixtureStep,
+    /49d00adef73bf29d310faae6f39fc95e47ab4d490246f867a7eeffaff9342e9e/,
+  );
+  assert.match(
+    fixtureStep,
+    /aa639f96ffc1358a6191364835d93a8739289cee01d95ff1eab54ffe365625a8/,
+  );
+  assert.match(fixtureStep, /pgcrypto\.control/);
+  assert.match(fixtureStep, /shasum -a 256 -c/);
+  assert.match(fixtureStep, /brew --prefix openssl@3/);
+  assert.match(fixtureStep, /GITHUB_PATH/);
+});
+
 test("partial reruns fail closed and explain the full-attempt recovery", () => {
   assert.throws(
     () => checkBudget({ ...fixture, jobs: [fixture.jobs[0]] }),

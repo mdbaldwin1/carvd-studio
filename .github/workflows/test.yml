@@ -353,18 +353,51 @@ jobs:
       - name: Check isolated licensing test trust
         run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Install local licensing fixture tools
+      - name: Install pinned licensing fixture tools
         run: |
-          brew install postgresql@17 openssl@3
-          brew --prefix postgresql@17 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
-          brew --prefix openssl@3 | xargs -I {} echo '{}/bin' >> "$GITHUB_PATH"
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
+          postgres_client_root="$RUNNER_TEMP/embedded-postgres-client"
+          postgres_server_root="$RUNNER_TEMP/embedded-postgres-server"
+          postgres_bin="$RUNNER_TEMP/postgres-fixture-bin"
+          postgres_wheel="$RUNNER_TEMP/embedded_postgres-18.6.3-py3-none-macosx_11_0_x86_64.whl"
+          postgres_server="$RUNNER_TEMP/embedded-postgres-binaries-darwin-amd64-17.12.0.jar"
+          curl --fail --location --retry 3 --retry-all-errors \
+            'https://files.pythonhosted.org/packages/e6/a3/578dc64d98b01d68e415c74915126ea25f60f0f5a7272de514ab6ef17de9/embedded_postgres-18.6.3-py3-none-macosx_11_0_x86_64.whl' \
+            --output "$postgres_wheel"
+          curl --fail --location --retry 3 --retry-all-errors \
+            'https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-darwin-amd64/17.12.0/embedded-postgres-binaries-darwin-amd64-17.12.0.jar' \
+            --output "$postgres_server"
+          echo '49d00adef73bf29d310faae6f39fc95e47ab4d490246f867a7eeffaff9342e9e  '"$postgres_wheel" | shasum -a 256 -c -
+          echo 'aa639f96ffc1358a6191364835d93a8739289cee01d95ff1eab54ffe365625a8  '"$postgres_server" | shasum -a 256 -c -
+          mkdir -p "$postgres_client_root" "$postgres_server_root" "$postgres_bin"
+          unzip -q "$postgres_wheel" -d "$postgres_client_root"
+          unzip -p "$postgres_server" postgres-darwin-x86_64.txz | tar -xJf - -C "$postgres_server_root"
+
+          client_bin="$postgres_client_root/embedded_postgres/pginstall/bin"
+          if [[ ! -x "$postgres_server_root/bin/initdb" || ! -x "$postgres_server_root/bin/pg_ctl" || \
+                ! -x "$client_bin/createdb" || ! -x "$client_bin/psql" || \
+                ! -f "$postgres_server_root/share/postgresql/extension/pgcrypto.control" ]]; then
+            echo "::error::The pinned PostgreSQL fixture archives are incomplete."
+            exit 1
+          fi
+
+          ln -s "$postgres_server_root/bin/initdb" "$postgres_bin/initdb"
+          ln -s "$postgres_server_root/bin/pg_ctl" "$postgres_bin/pg_ctl"
+          ln -s "$client_bin/createdb" "$postgres_bin/createdb"
+          ln -s "$client_bin/psql" "$postgres_bin/psql"
+
+          openssl_prefix="$(brew --prefix openssl@3 2>/dev/null || true)"
+          if [[ -z "$openssl_prefix" || ! -x "$openssl_prefix/bin/openssl" ]]; then
+            echo "::error::The hosted macOS image does not provide OpenSSL 3."
+            exit 1
+          fi
+
+          echo "$postgres_bin" >> "$GITHUB_PATH"
+          echo "$openssl_prefix/bin" >> "$GITHUB_PATH"
 
       - name: Run macOS desktop shard
         run: >-
           npm run test:e2e --workspace=@carvd/desktop --
-          --weighted-shard="$SHARD/$COUNT" --workers=2
+          --weighted-macos-shard="$SHARD/$COUNT" --workers=2
           --output="test-results/macos-shard-$SHARD"
         env:
           CI: true
