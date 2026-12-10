@@ -8,7 +8,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   failOnFlakyTests: !!process.env.CI,
   workers: process.env.CI ? 1 : 4,
-  reporter: [['html', { open: 'never' }]],
+  reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : [['html', { open: 'never' }]],
   actionTimeout: scaleE2ETimeout(30000),
   use: {
     trace: 'on-first-retry',

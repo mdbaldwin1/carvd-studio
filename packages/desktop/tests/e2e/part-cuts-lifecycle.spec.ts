@@ -1151,32 +1151,15 @@ test.describe('part cuts editing lifecycle', () => {
   });
 
   test.describe('complete custom-cut author, edit, delete, and draft-history matrix', () => {
-    const scenarioGroups = [
-      ['end operations', (scenario: OperationScenario) => scenario.initial.kind === 'end_cut'],
-      ['rectangular operations', (scenario: OperationScenario) => scenario.initial.kind === 'rect_cut'],
-      ['circular operations', (scenario: OperationScenario) => scenario.initial.kind === 'circular_cut'],
-      ['rounded operations', (scenario: OperationScenario) => scenario.initial.kind === 'rounded_cut']
-    ] as const;
-
-    for (const [group, includes] of scenarioGroups) {
-      test(`qualifies ${group} through real Part Cuts controls`, async () => {
-        // A group deliberately covers every operation in its family through
-        // its own native project save/close/reopen and fabrication-output
-        // cycle. The rectangular family performs eleven such round trips.
-        test.setTimeout(scaleE2ETimeout(600000));
+    for (const scenario of CUSTOM_CUT_LIFECYCLE_SCENARIOS) {
+      test(`qualifies ${scenario.title} through real Part Cuts controls`, async () => {
+        // Keep each operation independently schedulable and retryable. A
+        // failure must not replay an entire 14–31 minute operation family.
         const { window, userDataDir } = running;
         await prepareLifecycleStockedPart(window);
-        const projectPath = path.join(userDataDir, `${group.replaceAll(' ', '-')}-lifecycle.carvd`);
+        const projectPath = path.join(userDataDir, `${scenario.title.replaceAll(' ', '-')}-lifecycle.carvd`);
         await openPartCutsFromProperties(window);
-        const scenarios = CUSTOM_CUT_LIFECYCLE_SCENARIOS.filter(includes);
-        for (const [index, scenario] of scenarios.entries()) {
-          await test.step(scenario.title, () => qualifyOperationLifecycle(window, scenario, projectPath));
-          // The save above returns to the project. Each scenario starts from a
-          // fresh Part Cuts session so its undo/redo assertion is one logical operation.
-          if (index < scenarios.length - 1) {
-            await openPartCutsFromProperties(window);
-          }
-        }
+        await qualifyOperationLifecycle(window, scenario, projectPath);
       });
     }
   });

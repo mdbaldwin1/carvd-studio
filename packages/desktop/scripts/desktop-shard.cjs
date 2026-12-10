@@ -5,11 +5,9 @@ const weights = require('./desktop-shard-weights.json');
 const MACOS_RELEASE_TEST_WEIGHTS = require('./desktop-shard-macos-test-weights.json');
 const desktop = path.resolve(__dirname, '..');
 const RELEASE_MACOS_SHARDS = 5;
-// One shard protects the largest indivisible worker-lane case. The other four
-// can carry roughly twice the aggregate work because Playwright can keep both
-// workers busy with independent cases or the release-authoring suite's two
-// explicitly serial lanes.
-const MACOS_RELEASE_SHARD_CAPACITY_RATIOS = [1, 2, 2, 2, 2];
+// Every release shard has two workers. Long Part Cuts lifecycle families are
+// individual cases, so no shard needs a protected single-worker lane.
+const MACOS_RELEASE_SHARD_CAPACITY_RATIOS = [1, 1, 1, 1, 1];
 const MACOS_SERIAL_SPECS = new Set(['analytics.spec.ts', 'release-joinery-authoring.spec.ts']);
 let discoveredCases;
 
