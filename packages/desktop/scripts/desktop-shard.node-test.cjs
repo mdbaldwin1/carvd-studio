@@ -70,7 +70,7 @@ test('new specs receive a shard and arbitrary shard counts retain weighted whole
   assert.throws(() => shardArguments(['--weighted-shard=1/257'], dir), /1 to 256/);
 });
 
-test('release shards reserve two worker lanes for heavyweight indivisible units and cover the inventory', (t) => {
+test('release shards reserve one worker lane for the heavyweight indivisible case and cover the inventory', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desktop-release-shards-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const list = (args) =>
@@ -93,12 +93,11 @@ test('release shards reserve two worker lanes for heavyweight indivisible units 
   const union = assignments.flat();
   assert.equal(new Set(union).size, union.length);
   assert.deepEqual(union.sort(), all.sort());
-  assert.deepEqual(MACOS_RELEASE_SHARD_CAPACITY_RATIOS, [1, 1, 2, 2, 2]);
-  assert.ok(Math.max(...loads.slice(2)) / Math.min(...loads.slice(2)) < 1.05);
-  assert.ok(Math.max(...loads.slice(0, 2)) < Math.min(...loads.slice(2)) * 0.6);
+  assert.deepEqual(MACOS_RELEASE_SHARD_CAPACITY_RATIOS, [1, 2, 2, 2, 2]);
+  assert.ok(Math.max(...loads.slice(1)) / Math.min(...loads.slice(1)) < 1.05);
+  assert.ok(loads[0] < Math.min(...loads.slice(1)) * 0.6);
   const protectedUnits = [
-    'part-cuts-lifecycle.spec.ts › part cuts editing lifecycle › complete custom-cut author, edit, delete, and draft-history matrix › qualifies rectangular operations through real Part Cuts controls',
-    'release-joinery-authoring.spec.ts'
+    'part-cuts-lifecycle.spec.ts › part cuts editing lifecycle › complete custom-cut author, edit, delete, and draft-history matrix › qualifies rectangular operations through real Part Cuts controls'
   ];
   for (const protectedUnit of protectedUnits) {
     assert.equal(
@@ -113,7 +112,7 @@ test('release shards reserve two worker lanes for heavyweight indivisible units 
     );
     assert.ok(
       assignments
-        .slice(0, 2)
+        .slice(0, 1)
         .some((cases) =>
           cases.some((testCase) =>
             protectedUnit.endsWith('.spec.ts')

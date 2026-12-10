@@ -5,10 +5,11 @@ const weights = require('./desktop-shard-weights.json');
 const MACOS_RELEASE_TEST_WEIGHTS = require('./desktop-shard-macos-test-weights.json');
 const desktop = path.resolve(__dirname, '..');
 const RELEASE_MACOS_SHARDS = 5;
-// Two shards protect the two largest indivisible worker-lane units. The other
-// three can carry roughly twice the aggregate work because Playwright can keep
-// both workers busy with independent cases.
-const MACOS_RELEASE_SHARD_CAPACITY_RATIOS = [1, 1, 2, 2, 2];
+// One shard protects the largest indivisible worker-lane case. The other four
+// can carry roughly twice the aggregate work because Playwright can keep both
+// workers busy with independent cases or the release-authoring suite's two
+// explicitly serial lanes.
+const MACOS_RELEASE_SHARD_CAPACITY_RATIOS = [1, 2, 2, 2, 2];
 const MACOS_SERIAL_SPECS = new Set(['analytics.spec.ts', 'release-joinery-authoring.spec.ts']);
 let discoveredCases;
 
@@ -91,9 +92,7 @@ function weightedCases(
     cases: []
   }));
   for (const unit of units) {
-    const lightest = bins.reduce((best, bin) =>
-      bin.cost / bin.capacity < best.cost / best.capacity ? bin : best
-    );
+    const lightest = bins.reduce((best, bin) => (bin.cost / bin.capacity < best.cost / best.capacity ? bin : best));
     lightest.cases.push(...unit);
     lightest.cost += unit.reduce((sum, testCase) => sum + weight(testCase), 0);
   }
