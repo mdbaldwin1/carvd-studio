@@ -13,10 +13,9 @@ import {
   queueSavePath,
   savePartCutsFromHeader,
   seedProject,
+  sendNativeMenuCommand,
   type RunningElectronApp
 } from './helpers/electron-app';
-
-const MODIFIER = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 async function setProjectUnits(window: Page, units: 'imperial' | 'metric'): Promise<void> {
   await window.getByRole('button', { name: 'Project Settings' }).click();
@@ -87,9 +86,10 @@ async function skipLibraryImport(window: Page): Promise<void> {
   await skip.evaluate((button: HTMLButtonElement) => button.click());
 }
 
-async function saveProjectTo(window: Page, filePath: string): Promise<void> {
+async function saveProjectTo(running: RunningElectronApp, filePath: string): Promise<void> {
+  const { window } = running;
   await queueSavePath(window, filePath);
-  await window.keyboard.press(`${MODIFIER}+S`);
+  await sendNativeMenuCommand(running, 'save-project');
   await waitForJsonFile(filePath, 5000);
   await skipLibraryImport(window);
 }
@@ -467,7 +467,7 @@ test.describe('hands-on custom cuts qualification', () => {
     });
 
     const expected = await window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features));
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect
       .poll(() => window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features)))
@@ -597,7 +597,7 @@ test.describe('hands-on custom cuts qualification', () => {
         verticalFlip: true
       });
 
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await window.evaluate(() => {
       const part = window.useProjectStore.getState().parts[0];
@@ -698,7 +698,7 @@ test.describe('hands-on custom cuts qualification', () => {
     expectFiniteNondegenerateGeometrySignature(savedGeometry);
     await savePartCutsFromHeader(window);
     const expected = await window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features));
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect
       .poll(() => window.evaluate(() => JSON.stringify(window.useProjectStore.getState().parts[0].features)))
@@ -836,7 +836,7 @@ test.describe('hands-on custom cuts qualification', () => {
         }))
       );
     await expect.poll(featureSnapshot).toEqual(expectedFeatures);
-    await saveProjectTo(window, projectPath);
+    await saveProjectTo(running, projectPath);
     await reopenProject(window, projectPath);
     await expect.poll(featureSnapshot).toEqual(expectedFeatures);
 
