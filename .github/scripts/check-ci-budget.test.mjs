@@ -228,8 +228,17 @@ test("macOS release shards install pinned fixture binaries without Homebrew inst
   assert.match(fixtureStep, /embedded_postgres-18\.6\.3/);
   assert.match(
     fixtureStep,
+    /embedded-postgres-binaries-darwin-amd64-17\.12\.0/,
+  );
+  assert.match(
+    fixtureStep,
     /49d00adef73bf29d310faae6f39fc95e47ab4d490246f867a7eeffaff9342e9e/,
   );
+  assert.match(
+    fixtureStep,
+    /aa639f96ffc1358a6191364835d93a8739289cee01d95ff1eab54ffe365625a8/,
+  );
+  assert.match(fixtureStep, /pgcrypto\.control/);
   assert.match(fixtureStep, /shasum -a 256 -c/);
   assert.match(fixtureStep, /brew --prefix openssl@3/);
   assert.match(fixtureStep, /GITHUB_PATH/);
