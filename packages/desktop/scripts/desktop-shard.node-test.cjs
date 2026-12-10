@@ -7,6 +7,7 @@ const path = require('node:path');
 const {
   MACOS_RELEASE_TEST_WEIGHTS,
   MACOS_RELEASE_SHARD_CAPACITY_RATIOS,
+  MACOS_SERIAL_LANES,
   MACOS_SERIAL_SPECS,
   RELEASE_MACOS_SHARDS,
   caseKey,
@@ -104,6 +105,19 @@ test('release shards balance independently retryable cases and cover the invento
       1
     );
   }
+  for (const [serialSpec, laneNames] of MACOS_SERIAL_LANES) {
+    const containingAssignments = assignments.filter((cases) =>
+      cases.some((testCase) => testCase.includes(`› ${serialSpec}:`))
+    );
+    assert.equal(containingAssignments.length, laneNames.length);
+    for (const laneName of laneNames) {
+      assert.equal(
+        containingAssignments.filter((cases) => cases.some((testCase) => caseKey(testCase).includes(`› ${laneName} ›`)))
+          .length,
+        1
+      );
+    }
+  }
   const unknown = '[electron] › future-hosted.spec.ts:1:1 › future hosted case';
   assert.equal(
     Array.from({ length: RELEASE_MACOS_SHARDS }, (_, index) =>
@@ -154,7 +168,7 @@ test('generates stable nested case keys from a successful single-attempt report'
   );
 });
 
-test('every declared serial Playwright spec remains an indivisible macOS shard unit', () => {
+test('every declared serial Playwright spec has an explicit macOS sharding policy', () => {
   const declared = discoverSpecs()
     .filter((file) => {
       const source = readFileSync(path.join(desktop, 'tests/e2e', file), 'utf8');
@@ -163,5 +177,5 @@ test('every declared serial Playwright spec remains an indivisible macOS shard u
       );
     })
     .sort();
-  assert.deepEqual([...MACOS_SERIAL_SPECS].sort(), declared);
+  assert.deepEqual([...MACOS_SERIAL_SPECS, ...MACOS_SERIAL_LANES.keys()].sort(), declared);
 });

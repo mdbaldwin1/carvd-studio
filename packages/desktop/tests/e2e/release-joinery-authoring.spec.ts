@@ -151,8 +151,8 @@ const scenarios: Scenario[] = [
 ];
 test.describe('release operation-family authoring', () => {
   const lanes = [scenarios.filter((_, index) => index % 2 === 0), scenarios.filter((_, index) => index % 2 === 1)];
-  for (const lane of lanes)
-    test.describe(() => {
+  for (const [laneIndex, lane] of lanes.entries())
+    test.describe(`authoring lane ${laneIndex + 1}`, () => {
       test.describe.configure({ mode: 'serial' });
       let running: RunningElectronApp;
       const failedBrandingRequests: string[] = [];

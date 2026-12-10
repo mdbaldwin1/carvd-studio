@@ -8,7 +8,10 @@ const RELEASE_MACOS_SHARDS = 5;
 // Every release shard has two workers. Long Part Cuts lifecycle families are
 // individual cases, so no shard needs a protected single-worker lane.
 const MACOS_RELEASE_SHARD_CAPACITY_RATIOS = [1, 1, 1, 1, 1];
-const MACOS_SERIAL_SPECS = new Set(['analytics.spec.ts', 'release-joinery-authoring.spec.ts']);
+const MACOS_SERIAL_SPECS = new Set(['analytics.spec.ts']);
+// Release authoring declares two independent named serial describes. Preserve
+// each lane atomically while allowing the lanes to run on separate runners.
+const MACOS_SERIAL_LANES = new Map([['release-joinery-authoring.spec.ts', ['authoring lane 1', 'authoring lane 2']]]);
 let discoveredCases;
 
 function discoverSpecs(directory = path.join(desktop, 'tests/e2e')) {
@@ -68,15 +71,29 @@ function weightedCases(
   const defaultWeight = known[Math.floor(known.length / 2)] ?? 1;
   const weight = (testCase) => costs[caseKey(testCase)] ?? defaultWeight;
   const serial = new Map();
+  const serialLanes = new Map();
   const units = [];
   for (const testCase of cases) {
     const file = caseParts(testCase).file;
     if (MACOS_SERIAL_SPECS.has(file)) {
       if (!serial.has(file)) serial.set(file, []);
       serial.get(file).push(testCase);
+    } else if (MACOS_SERIAL_LANES.has(file)) {
+      if (!serialLanes.has(file))
+        serialLanes.set(file, new Map(MACOS_SERIAL_LANES.get(file).map((laneName) => [laneName, []])));
+      const lanes = serialLanes.get(file);
+      const matches = [...lanes].filter(([laneName]) => caseKey(testCase).includes(`› ${laneName} ›`));
+      if (matches.length !== 1) throw new Error(`Expected one declared serial lane for ${caseKey(testCase)}`);
+      matches[0][1].push(testCase);
     } else units.push([testCase]);
   }
   units.push(...serial.values());
+  for (const lanes of serialLanes.values()) {
+    for (const [laneName, laneCases] of lanes) {
+      if (laneCases.length === 0) throw new Error(`Declared serial lane has no cases: ${laneName}`);
+      units.push(laneCases);
+    }
+  }
   units.sort(
     (a, b) =>
       b.reduce((sum, testCase) => sum + weight(testCase), 0) - a.reduce((sum, testCase) => sum + weight(testCase), 0) ||
@@ -157,6 +174,7 @@ function reportTestWeights(report) {
 module.exports = {
   MACOS_RELEASE_TEST_WEIGHTS,
   MACOS_RELEASE_SHARD_CAPACITY_RATIOS,
+  MACOS_SERIAL_LANES,
   MACOS_SERIAL_SPECS,
   RELEASE_MACOS_SHARDS,
   caseKey,
