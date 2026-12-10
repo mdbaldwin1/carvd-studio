@@ -378,14 +378,15 @@ async function dragSelectedToWorld(
         throw new Error(`Material drag started ${String(pointerSessionKind)} instead of a move session.`);
       }
       let altPreviewDelta: { x: number; y: number; z: number } | null = null;
-      for (let index = 1; index <= 40; index += 1) {
-        if (index === 39) await window.keyboard.up('Alt');
+      const dragSteps = 12;
+      for (let index = 1; index <= dragSteps; index += 1) {
+        if (index === dragSteps - 1) await window.keyboard.up('Alt');
         await window.mouse.move(
-          start.x + ((points.destination.x - points.current.x) * index) / 40,
-          start.y + ((points.destination.y - points.current.y) * index) / 40
+          start.x + ((points.destination.x - points.current.x) * index) / dragSteps,
+          start.y + ((points.destination.y - points.current.y) * index) / dragSteps
         );
         await window.waitForTimeout(20);
-        if (index === 38) {
+        if (index === dragSteps - 2) {
           altPreviewDelta = await window.evaluate(() => {
             const session = window.useInteractionStore.getState().activeSession;
             return session?.kind === 'move' ? { ...session.delta } : null;
