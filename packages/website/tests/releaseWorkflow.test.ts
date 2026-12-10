@@ -323,11 +323,15 @@ describe("release publication gates", () => {
     });
     const fixtureTools = mac.steps.find(
       (step: { name?: string }) =>
-        step.name === "Install local licensing fixture tools",
+        step.name === "Install pinned licensing fixture tools",
     );
-    expect(fixtureTools.env).toMatchObject({
-      HOMEBREW_NO_AUTO_UPDATE: "1",
-    });
+    expect(fixtureTools.run).toContain("embedded_postgres-18.6.3");
+    expect(fixtureTools.run).toContain(
+      "embedded-postgres-binaries-darwin-amd64-17.12.0",
+    );
+    expect(fixtureTools.run).toContain("shasum -a 256 -c");
+    expect(fixtureTools.run).toContain("pgcrypto.control");
+    expect(fixtureTools.run).not.toContain("brew install");
     const macArtifacts = mac.steps.filter((step: { uses?: string }) =>
       step.uses?.startsWith("actions/upload-artifact@"),
     );
