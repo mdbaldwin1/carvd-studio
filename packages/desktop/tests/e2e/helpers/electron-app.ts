@@ -438,7 +438,14 @@ async function closeElectronProcess(
         if (gracefulShutdown) {
           await electronApp.close().catch(ignoreIfAppDeparted);
         } else {
-          await electronApp.evaluate(({ app }) => app.exit(0)).catch(ignoreIfAppDeparted);
+          // Return the Playwright RPC before exiting. Calling app.exit() inside
+          // the RPC can tear down its transport mid-response and occasionally
+          // leave a loaded macOS renderer alive until the strict deadline.
+          await electronApp
+            .evaluate(({ app }) => {
+              setImmediate(() => app.exit(0));
+            })
+            .catch(ignoreIfAppDeparted);
         }
         await exited;
       })(),
