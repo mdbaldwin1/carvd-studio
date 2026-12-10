@@ -353,28 +353,19 @@ jobs:
       - name: Check isolated licensing test trust
         run: node --test packages/desktop/scripts/license-e2e-build.node-test.cjs
 
-      - name: Locate hosted licensing fixture tools
+      - name: Install pinned licensing fixture tools
         run: |
-          postgres_bin=""
-          if command -v pg_config >/dev/null; then
-            candidate="$(pg_config --bindir)"
-            if [[ -x "$candidate/initdb" ]]; then
-              postgres_bin="$candidate"
-            fi
-          fi
-
-          if [[ -z "$postgres_bin" ]]; then
-            for formula in postgresql@17 postgresql@16 postgresql@15 postgresql@14 postgresql; do
-              prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
-              if [[ -n "$prefix" && -x "$prefix/bin/initdb" ]]; then
-                postgres_bin="$prefix/bin"
-                break
-              fi
-            done
-          fi
-
-          if [[ -z "$postgres_bin" ]]; then
-            echo "::error::The hosted macOS image does not provide PostgreSQL fixture tools."
+          postgres_root="$RUNNER_TEMP/embedded-postgres"
+          postgres_wheel="$RUNNER_TEMP/embedded_postgres-18.6.3-py3-none-macosx_11_0_x86_64.whl"
+          curl --fail --location --retry 3 --retry-all-errors \
+            'https://files.pythonhosted.org/packages/e6/a3/578dc64d98b01d68e415c74915126ea25f60f0f5a7272de514ab6ef17de9/embedded_postgres-18.6.3-py3-none-macosx_11_0_x86_64.whl' \
+            --output "$postgres_wheel"
+          echo '49d00adef73bf29d310faae6f39fc95e47ab4d490246f867a7eeffaff9342e9e  '"$postgres_wheel" | shasum -a 256 -c -
+          mkdir -p "$postgres_root"
+          unzip -q "$postgres_wheel" -d "$postgres_root"
+          postgres_bin="$postgres_root/embedded_postgres/pginstall/bin"
+          if [[ ! -x "$postgres_bin/initdb" || ! -x "$postgres_bin/pg_ctl" ]]; then
+            echo "::error::The pinned PostgreSQL fixture archive is incomplete."
             exit 1
           fi
 

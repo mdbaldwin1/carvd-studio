@@ -212,7 +212,7 @@ test("the final gate runs with missing required-job output and exits unsuccessfu
   }
 });
 
-test("macOS release shards reuse hosted licensing fixture tools without Homebrew installs", () => {
+test("macOS release shards install pinned fixture binaries without Homebrew installs", () => {
   const workflow = readFileSync(
     new URL("../workflows/test.yml", import.meta.url),
     "utf8",
@@ -221,12 +221,16 @@ test("macOS release shards reuse hosted licensing fixture tools without Homebrew
     .split(/^  desktop-release-macos-e2e:$/m)[1]
     .split(/^  [\w-]+:$/m)[0];
   const fixtureStep = macosJob
-    .split(/^      - name: Locate hosted licensing fixture tools$/m)[1]
+    .split(/^      - name: Install pinned licensing fixture tools$/m)[1]
     .split(/^      - name:/m)[0];
 
   assert.doesNotMatch(fixtureStep, /brew install/);
-  assert.match(fixtureStep, /pg_config --bindir/);
-  assert.match(fixtureStep, /postgresql@14/);
+  assert.match(fixtureStep, /embedded_postgres-18\.6\.3/);
+  assert.match(
+    fixtureStep,
+    /49d00adef73bf29d310faae6f39fc95e47ab4d490246f867a7eeffaff9342e9e/,
+  );
+  assert.match(fixtureStep, /shasum -a 256 -c/);
   assert.match(fixtureStep, /brew --prefix openssl@3/);
   assert.match(fixtureStep, /GITHUB_PATH/);
 });
