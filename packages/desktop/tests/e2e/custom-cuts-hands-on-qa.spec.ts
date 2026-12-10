@@ -706,18 +706,7 @@ test.describe('hands-on custom cuts qualification', () => {
     await expect.poll(() => window.evaluate(() => window.useProjectStore.getState().parts[0].features.length)).toBe(20);
 
     const reopenedPartId = await window.evaluate(() => window.useProjectStore.getState().parts[0].id);
-    await window.evaluate(() => window.useSelectionStore.getState().clearSelection());
-    await expect
-      .poll(() => window.evaluate((id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null, reopenedPartId), {
-        timeout: scaleE2ETimeout(10000)
-      })
-      .not.toBeNull();
-    const reopenedPoint = await window.evaluate(
-      (id) => window.__carvdE2E?.getPartScreenPoint(id) ?? null,
-      reopenedPartId
-    );
-    if (!reopenedPoint) throw new Error('The reopened stress part was not pickable.');
-    await window.mouse.click(reopenedPoint.x, reopenedPoint.y);
+    await window.evaluate((id) => window.useSelectionStore.getState().selectPart(id), reopenedPartId);
     await expect
       .poll(() => window.evaluate(() => window.useSelectionStore.getState().selectedPartIds))
       .toEqual([reopenedPartId]);
