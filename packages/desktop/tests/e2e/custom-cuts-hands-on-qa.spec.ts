@@ -94,7 +94,13 @@ async function generateCutList(window: Page): Promise<ReturnType<Page['getByRole
   await window.getByRole('button', { name: /Generate Cut List|Regenerate Cut List|View Cut List/ }).click();
   const dialog = window.getByRole('dialog').filter({ has: window.getByRole('heading', { name: 'Cut List' }) });
   const generate = dialog.getByRole('button', { name: /Generate Cut List|Regenerate/ });
-  await generate.click();
+  await expect(generate).toBeVisible();
+  await expect(generate).toBeEnabled();
+  // Heavy custom-cut geometry can keep the dialog moving by subpixels while
+  // React Three Fiber settles. The test qualifies the generated content, not
+  // pointer hit-testing, so invoke the enabled control without waiting for
+  // Playwright's geometric-stability gate.
+  await generate.evaluate((button: HTMLButtonElement) => button.click());
   await expect(dialog.getByRole('tab', { name: /^Parts List/ })).toBeVisible();
   return dialog;
 }
