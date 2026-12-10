@@ -80,19 +80,25 @@ async function expectCutAccepted(window: Page): Promise<void> {
   await expect(cutPanel(window).getByRole('alert')).toHaveCount(0);
 }
 
+async function skipLibraryImport(window: Page): Promise<void> {
+  const skip = window.getByRole('dialog', { name: 'Import to Library' }).getByRole('button', { name: 'Skip' });
+  await expect(skip).toBeVisible();
+  await expect(skip).toBeEnabled();
+  await skip.evaluate((button: HTMLButtonElement) => button.click());
+}
+
 async function saveProjectTo(window: Page, filePath: string): Promise<void> {
   await queueSavePath(window, filePath);
   await window.keyboard.press(`${MODIFIER}+S`);
   await waitForJsonFile(filePath, 5000);
-  await window.getByRole('dialog', { name: 'Import to Library' }).getByRole('button', { name: 'Skip' }).click();
+  await skipLibraryImport(window);
 }
 
 async function reopenProject(window: Page, filePath: string): Promise<void> {
   await window.getByRole('button', { name: 'Carvd Studio home' }).click();
   await queueOpenPaths(window, [filePath]);
   await window.getByRole('button', { name: 'Open file...' }).evaluate((button: HTMLButtonElement) => button.click());
-  const importDialog = window.getByRole('dialog', { name: 'Import to Library' });
-  await importDialog.getByRole('button', { name: 'Skip' }).click();
+  await skipLibraryImport(window);
   await expect(window.locator('canvas')).toBeVisible();
 }
 
