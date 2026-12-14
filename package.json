@@ -106,7 +106,7 @@
     "lint-staged": "^16.2.7",
     "prettier": "^3.8.1",
     "three-mesh-bvh": "^0.9.7",
-    "vite": "7.3.8",
+    "vite": "8.4.2",
     "ws": "8.23.1"
   },
   "optionalDependencies": {
