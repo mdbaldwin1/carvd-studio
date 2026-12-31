@@ -1,9 +1,12 @@
-name: Carvd job watchdog sandbox
+name: Carvd job watchdog
 on:
   push:
     branches: [codex/watchdog-sandbox-rehearsal]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
 
-concurrency: carvd-job-watchdog-sandbox
+concurrency: carvd-job-watchdog-${{ github.ref_name == 'codex/watchdog-sandbox-rehearsal' && 'sandbox' || 'scheduled' }}
 
 permissions:
   contents: read
@@ -13,19 +16,20 @@ jobs:
   watchdog:
     runs-on: ubuntu-latest
     environment:
-      name: watchdog-sandbox
+      name: ${{ github.ref_name == 'codex/watchdog-sandbox-rehearsal' && 'watchdog-sandbox' || 'watchdog' }}
       deployment: false
     steps:
       - name: Check independent job monitor
         uses: actions/github-script@v7
         env:
+          SANDBOX: ${{ github.ref_name == 'codex/watchdog-sandbox-rehearsal' }}
           MONITOR_URL: ${{ vars.CARVD_JOB_MONITOR_URL }}
           MONITOR_SECRET: ${{ secrets.CARVD_JOB_MONITOR_SECRET }}
         with:
           script: |
             const { MONITOR_URL: url, MONITOR_SECRET: secret } = process.env;
             if (!url || !secret) {
-              core.setFailed('Sandbox watchdog configuration is missing.');
+              core.setFailed('Configure the Carvd monitor URL and dedicated secret.');
               return;
             }
             let issue;
@@ -43,11 +47,12 @@ jobs:
               issue = 'The independent runner could not verify Carvd worker health.';
             }
             const { owner, repo } = context.repo;
-            const title = '[Sandbox rehearsal] Carvd background jobs need attention';
+            const prefix = process.env.SANDBOX === 'true' ? '[Sandbox rehearsal] ' : '';
+            const title = prefix + 'Carvd background jobs need attention';
             const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open' });
             const previous = open.find(row => row.title === title && row.user?.login === 'github-actions[bot]');
             if (issue) {
-              if (!previous) await github.rest.issues.create({ owner, repo, title, body: issue + '\n\nSandbox watchdog rehearsal. This alert checks a disposable test endpoint.' });
+              if (!previous) await github.rest.issues.create({ owner, repo, title, body: issue });
               core.setFailed(issue);
             } else if (previous) {
               await github.rest.issues.update({ owner, repo, issue_number: previous.number, state: 'closed', state_reason: 'completed' });
